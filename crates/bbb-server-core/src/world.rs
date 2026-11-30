@@ -490,6 +490,7 @@ pub(in crate::world) struct WorldCold {
     /// moves the value into the session.
     pub(super) restored_warden_trackers: BTreeMap<Uuid, crate::entity::WardenSpawnTracker>,
     pub(super) autosave_staging: Option<save::AutosaveStaging>,
+    pub(super) tick_started: Option<std::time::Instant>,
     #[cfg(test)]
     pub(super) publication: Arc<WorldSnapshot>,
 }
@@ -954,6 +955,7 @@ impl ServerWorld {
                 departed_player_snapshots: BTreeMap::new(),
                 restored_warden_trackers: BTreeMap::new(),
                 autosave_staging: None,
+                tick_started: None,
                 #[cfg(test)]
                 publication: Arc::new(WorldSnapshot {
                     tick: 0,
@@ -1002,6 +1004,7 @@ impl ServerWorld {
     }
 
     pub fn tick(&mut self, commands: Vec<CommandEnvelope>) -> TickResult {
+        self.cold.tick_started = Some(std::time::Instant::now());
         if self.light_failed {
             return self.finish_tick(0, Vec::new());
         }
@@ -1127,6 +1130,7 @@ impl ServerWorld {
     }
 
     fn finish_tick(&mut self, processed_commands: usize, events: Vec<WorldEvent>) -> TickResult {
+        self.cold.tick_started = None;
         #[cfg(test)]
         self.publish();
         let player_list_revision = self.levels.player_list_revision();

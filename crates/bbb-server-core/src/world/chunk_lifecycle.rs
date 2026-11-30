@@ -72,6 +72,12 @@ pub(super) struct ChunkLifecycle {
     pub(super) resident_spawn_column: Option<ChunkKey>,
     pub(super) storage_bound: bool,
     pub(super) generation: generation_queue::GenerationQueue,
+    /// Accessible chunks whose confirmed status is still below their desired ticket status.
+    pub(super) pending_promotion: BTreeSet<ChunkKey>,
+    /// Chunks advanced by `commit_generation` since the last promotion pass.
+    pub(super) committed_since_promotion: Vec<ChunkKey>,
+    /// Forces a full promotion/unload check on the next refresh (e.g. after source or storage updates).
+    pub(super) promotion_rescan_needed: bool,
     /// `(resident_spawn_column, loaded_chunk_count)` once every desired chunk
     /// has reached both its generation and confirmation targets and unloads are
     /// filed, allowing idle ticks with unchanged sources to skip re-scanning.
@@ -191,6 +197,14 @@ impl ChunkLifecycle {
         }
         self.column_unloads
             .retain(|chunk| !self.loading_levels.contains_key(chunk));
+        self.pending_promotion.clear();
+        for (&chunk, &level) in self.loading_levels.iter() {
+            let desired = FullChunkStatus::from_level(level);
+            if desired > self.confirmed.get(&chunk).copied().unwrap_or_default() {
+                self.pending_promotion.insert(chunk);
+            }
+        }
+        self.promotion_rescan_needed = true;
         true
     }
 }

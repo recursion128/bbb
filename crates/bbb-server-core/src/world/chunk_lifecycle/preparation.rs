@@ -1,4 +1,4 @@
-use super::generation_queue::{Commit, COMMIT_BUDGET};
+use super::generation_queue::{Commit, COMMIT_BUDGET, COMMIT_BUDGET_MAX, COMMIT_TICK_HEADROOM};
 use super::{ChunkLifecycle, FullChunkStatus};
 use crate::chunk_sender::ChunkKey;
 use crate::entity::EntityVisibility;
@@ -8,12 +8,33 @@ use bbb_protocol::packets::BlockPos;
 use bbb_server_persistence::Java26ChunkStatus;
 use bbb_server_types::save::SaveResult;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The reach of a FULL column's generation, which the resident spawn column
 /// keeps loaded with it.
 const SPAWN_RESIDENT_RADIUS: u32 = 3;
 
 impl ServerWorld {
+    fn generation_commit_deadline(&self) -> Instant {
+        let now = Instant::now();
+        let Some(tick_started) = self.cold.tick_started else {
+            return now + COMMIT_BUDGET;
+        };
+        let target_nanos = self.tick_rate.nanoseconds_per_tick().max(0) as u64;
+        let target = Duration::from_nanos(target_nanos);
+        let remaining = target
+            .saturating_sub(tick_started.elapsed())
+            .saturating_sub(COMMIT_TICK_HEADROOM);
+        let active_dims = self
+            .levels
+            .values()
+            .filter(|level| !level.chunk_lifecycle.generation.is_empty())
+            .count()
+            .max(1) as u32;
+        let budget = (remaining / active_dims).clamp(COMMIT_BUDGET, COMMIT_BUDGET_MAX);
+        now + budget
+    }
+
     pub(in crate::world) fn refresh_loading_chunks(
         &mut self,
         dimension: &LevelId,
@@ -47,7 +68,8 @@ impl ServerWorld {
             sources.push((chunk, chunk, ticket_level));
         }
         // DistanceManager.java:257-284: server view distance files PLAYER_LOADING at level 31.
-        for (x, z) in level.player_chunk_membership.centres() {
+        let player_centers = level.player_chunk_membership.centres().collect::<Vec<_>>();
+        for &(x, z) in &player_centers {
             sources.push(((x - view, z - view), (x + view, z + view), 31));
         }
         let level = self.level_mut_by_id(dimension);
@@ -58,6 +80,8 @@ impl ServerWorld {
         );
         if !wait
             && !sources_changed
+            && !level.chunk_lifecycle.promotion_rescan_needed
+            && level.chunk_lifecycle.committed_since_promotion.is_empty()
             && level.chunk_lifecycle.generation.is_empty()
             && level.chunk_lifecycle.settled == Some(settled_key)
         {
@@ -67,29 +91,37 @@ impl ServerWorld {
         if wait {
             self.read_pending_columns_now(dimension);
         }
+        let full_scan = wait
+            || sources_changed
+            || self
+                .level_by_id(dimension)
+                .chunk_lifecycle
+                .promotion_rescan_needed;
         let level = self.level_by_id(dimension);
         let desired = Arc::clone(&level.chunk_lifecycle.loading_levels);
-        let mut known = level.chunks.loaded_chunks().collect::<Vec<_>>();
-        known.extend(level.chunk_lifecycle.confirmed.keys().copied());
-        known.sort_unstable();
-        known.dedup();
-        for chunk in known {
-            let next = FullChunkStatus::from_level(desired.get(&chunk).copied().unwrap_or(45));
-            if next < self.level_by_id(dimension).chunk_lifecycle.status(chunk) {
-                self.confirm_chunk_status(dimension, chunk, next);
-            }
-            let level = self.level_mut_by_id(dimension);
-            if !desired.contains_key(&chunk)
-                && !level.chunks.is_old_generation(chunk)
-                && !level
-                    .chunk_lifecycle
-                    .resident_spawn_column
-                    .is_some_and(|(x, z)| {
-                        chunk.0.abs_diff(x) <= SPAWN_RESIDENT_RADIUS
-                            && chunk.1.abs_diff(z) <= SPAWN_RESIDENT_RADIUS
-                    })
-            {
-                level.chunk_lifecycle.column_unloads.insert(chunk);
+        if full_scan || level.chunk_lifecycle.generation.is_empty() {
+            let mut known = level.chunks.loaded_chunks().collect::<Vec<_>>();
+            known.extend(level.chunk_lifecycle.confirmed.keys().copied());
+            known.sort_unstable();
+            known.dedup();
+            for chunk in known {
+                let next = FullChunkStatus::from_level(desired.get(&chunk).copied().unwrap_or(45));
+                if next < self.level_by_id(dimension).chunk_lifecycle.status(chunk) {
+                    self.confirm_chunk_status(dimension, chunk, next);
+                }
+                let level = self.level_mut_by_id(dimension);
+                if !desired.contains_key(&chunk)
+                    && !level.chunks.is_old_generation(chunk)
+                    && !level
+                        .chunk_lifecycle
+                        .resident_spawn_column
+                        .is_some_and(|(x, z)| {
+                            chunk.0.abs_diff(x) <= SPAWN_RESIDENT_RADIUS
+                                && chunk.1.abs_diff(z) <= SPAWN_RESIDENT_RADIUS
+                        })
+                {
+                    level.chunk_lifecycle.column_unloads.insert(chunk);
+                }
             }
         }
         let level = self.level_by_id(dimension);
@@ -107,29 +139,87 @@ impl ServerWorld {
                     .keys()
                     .any(|&chunk| level.chunks.is_stored_unread(chunk)))
         {
-            let generation = desired
-                .iter()
-                .filter_map(|(&chunk, &level)| {
-                    ChunkLifecycle::generation_status(level).map(|status| (chunk, status))
-                })
-                .collect::<Vec<_>>();
-            self.queue_generation(dimension, generation);
+            if sources_changed {
+                self.reprioritize_unstaged_generation(dimension, &player_centers);
+            }
+            if full_scan
+                || self
+                    .level_by_id(dimension)
+                    .chunk_lifecycle
+                    .generation
+                    .is_empty()
+            {
+                let generation = desired
+                    .iter()
+                    .filter_map(|(&chunk, &level)| {
+                        ChunkLifecycle::generation_status(level).map(|status| (chunk, status))
+                    })
+                    .collect::<Vec<_>>();
+                self.queue_generation(dimension, generation, &player_centers);
+            }
             let commit = if wait {
                 Commit::Wait(usize::MAX)
             } else {
-                Commit::Until(std::time::Instant::now() + COMMIT_BUDGET)
+                Commit::Until(self.generation_commit_deadline())
             };
             self.commit_generation(dimension, commit)?;
         }
-        let mut accessible = desired
-            .iter()
-            .filter_map(|(&chunk, &ticket_level)| {
-                let next = FullChunkStatus::from_level(ticket_level);
-                (next != FullChunkStatus::Inaccessible).then_some((chunk, next))
-            })
-            .collect::<Vec<_>>();
-        accessible.sort_unstable_by_key(|&(chunk, _)| chunk);
-        for (chunk, next) in accessible {
+        let candidates = {
+            let level = self.level_mut_by_id(dimension);
+            level.chunk_lifecycle.promotion_rescan_needed = false;
+            let committed_chunks =
+                std::mem::take(&mut level.chunk_lifecycle.committed_since_promotion);
+            if full_scan {
+                level
+                    .chunk_lifecycle
+                    .pending_promotion
+                    .iter()
+                    .copied()
+                    .filter(|&(x, z)| {
+                        level.chunks.generation_status(x, z) == Some(Java26ChunkStatus::Full)
+                    })
+                    .filter_map(|chunk| {
+                        let next = desired
+                            .get(&chunk)
+                            .copied()
+                            .map(FullChunkStatus::from_level)?;
+                        (next != FullChunkStatus::Inaccessible).then_some((chunk, next))
+                    })
+                    .collect::<Vec<_>>()
+            } else if committed_chunks.is_empty()
+                || level.chunk_lifecycle.pending_promotion.is_empty()
+            {
+                Vec::new()
+            } else {
+                let mut nearby = Vec::with_capacity(committed_chunks.len() * 9);
+                for (cx, cz) in committed_chunks {
+                    for dx in -2_i32..=2 {
+                        for dz in -2_i32..=2 {
+                            let chunk = (cx + dx, cz + dz);
+                            if level.chunk_lifecycle.pending_promotion.contains(&chunk)
+                                && level.chunks.generation_status(chunk.0, chunk.1)
+                                    == Some(Java26ChunkStatus::Full)
+                            {
+                                nearby.push(chunk);
+                            }
+                        }
+                    }
+                }
+                nearby.sort_unstable();
+                nearby.dedup();
+                nearby
+                    .into_iter()
+                    .filter_map(|chunk| {
+                        let next = desired
+                            .get(&chunk)
+                            .copied()
+                            .map(FullChunkStatus::from_level)?;
+                        (next != FullChunkStatus::Inaccessible).then_some((chunk, next))
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        for (chunk, next) in candidates {
             if self.level_by_id(dimension).chunk_lifecycle.status(chunk) < FullChunkStatus::Full
                 && self.accessible_chunk_prepared(dimension, chunk)
             {
@@ -213,6 +303,18 @@ impl ServerWorld {
             return;
         }
         level.chunk_lifecycle.confirmed.insert(chunk, status);
+        let desired_status = level
+            .chunk_lifecycle
+            .loading_levels
+            .get(&chunk)
+            .copied()
+            .map(FullChunkStatus::from_level)
+            .unwrap_or_default();
+        if status < desired_status {
+            level.chunk_lifecycle.pending_promotion.insert(chunk);
+        } else {
+            level.chunk_lifecycle.pending_promotion.remove(&chunk);
+        }
         let visibility = match status {
             FullChunkStatus::Inaccessible => EntityVisibility::Hidden,
             FullChunkStatus::Full | FullChunkStatus::BlockTicking => EntityVisibility::Tracked,

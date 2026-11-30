@@ -141,6 +141,7 @@ impl ServerWorld {
                 continue;
             }
             level.chunk_lifecycle.settled = None;
+            level.chunk_lifecycle.promotion_rescan_needed = true;
             let record = match record {
                 Ok(record) => record,
                 Err(error) => {

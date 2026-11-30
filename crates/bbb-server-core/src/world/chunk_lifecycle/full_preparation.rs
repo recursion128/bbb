@@ -295,6 +295,7 @@ impl ServerWorld {
         }
         let prepared = self.prepare_full_chunk_columns(dimension, chunks);
         let level = self.level_mut_by_id(dimension);
+        level.chunk_lifecycle.promotion_rescan_needed = true;
         super::generation_queue::clear_unclaimed_prefetch(
             &mut level.chunks,
             &level.chunk_lifecycle.generation,

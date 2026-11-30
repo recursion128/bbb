@@ -1,9 +1,9 @@
-//! Ticket-driven generation off the world thread. Each refresh files the
-//! targets it newly wants as small spatial batches and starts each batch's
-//! pure stages on the rayon pool; the world thread commits batches strictly in
-//! filing order once their stages are back. A batch commits one target at a
-//! time, so a tick spends a bounded slice on the serial pipeline and resumes
-//! the same batch on the next tick.
+//! Ticket-driven generation off the world thread. Each refresh files newly
+//! wanted targets as spatial tiles ordered nearest-to-player first and stages a
+//! bounded prefetch window on the rayon pool. The world thread commits batches
+//! in filing order while allowing spatially independent (`> BATCH_REACH`) ready
+//! batches to proceed past a waiting head so terrain stays deterministic without
+//! head-of-line stalls.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -22,8 +22,12 @@ const BATCH_REACH: i32 = 8;
 
 /// The side of the chunk tile one batch covers. Size 6 gives four pairwise
 /// non-overlapping (`abs_diff > 2`) targets per residue class for parallel
-/// FEATURES waves while keeping batch staging bounded.
+/// FEATURES waves while keeping single-wave tick spikes and low-core staging bounded.
 const BATCH_TILE: i32 = 6;
+
+/// Maximum batches staged concurrently on the rayon pool to prevent first-tick
+/// flooding and avoid wasted work when players move past queued tiles.
+const MAX_STAGED_BATCHES: usize = 6;
 
 /// Upper bound on non-overlapping targets committed in one budgeted parallel wave.
 fn parallel_wave_limit() -> usize {
@@ -34,14 +38,46 @@ fn targets_non_overlapping(a: ChunkKey, b: ChunkKey) -> bool {
     a.0.abs_diff(b.0) > 2 || a.1.abs_diff(b.1) > 2
 }
 
-/// Stop between serial generation targets once this much world-thread time has elapsed.
+fn boxes_within_reach(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    a.0 - BATCH_REACH <= b.2
+        && b.0 <= a.2 + BATCH_REACH
+        && a.1 - BATCH_REACH <= b.3
+        && b.1 <= a.3 + BATCH_REACH
+}
+
+fn tile_distance_sq(tile: ChunkKey, centers: &[ChunkKey]) -> i64 {
+    if centers.is_empty() {
+        return 0;
+    }
+    let tile_cx = i64::from(tile.0) * i64::from(BATCH_TILE) + i64::from(BATCH_TILE) / 2;
+    let tile_cz = i64::from(tile.1) * i64::from(BATCH_TILE) + i64::from(BATCH_TILE) / 2;
+    centers
+        .iter()
+        .map(|&(px, pz)| {
+            let dx = tile_cx - i64::from(px);
+            let dz = tile_cz - i64::from(pz);
+            dx * dx + dz * dz
+        })
+        .min()
+        .unwrap_or(0)
+}
+
+/// Base world-thread commit budget per tick when no tick headroom is tracked.
 pub(in crate::world) const COMMIT_BUDGET: Duration = Duration::from_millis(10);
+/// Upper bound on adaptive world-thread commit budget when tick headroom permits.
+pub(in crate::world) const COMMIT_BUDGET_MAX: Duration = Duration::from_millis(24);
+/// Headroom reserved inside each tick for post-generation simulation and I/O.
+pub(in crate::world) const COMMIT_TICK_HEADROOM: Duration = Duration::from_millis(14);
 
 struct Batch {
+    tile: ChunkKey,
+    best_status: Option<Java26ChunkStatus>,
     requests: Vec<(ChunkKey, Java26ChunkStatus)>,
     full: VecDeque<ChunkKey>,
     loading: VecDeque<(ChunkKey, Java26ChunkStatus)>,
     stages: Option<PendingGeneration>,
+    /// Whether `plan_generation` has already been invoked for this batch.
+    staged: bool,
     /// The stage output is installed and the serial targets are being drained.
     installed: bool,
     dependency_stages: Option<PendingGeneration>,
@@ -227,8 +263,8 @@ impl GenerationQueue {
         self.batches.push_back(batch);
     }
 
-    fn pop(&mut self) {
-        let batch = self.batches.pop_front().unwrap();
+    fn remove_at(&mut self, index: usize) {
+        let batch = self.batches.remove(index).unwrap();
         for (chunk, status) in batch.requests {
             let bits = self.requested.get_mut(&chunk).unwrap();
             *bits &= !status_bit(status);
@@ -241,6 +277,10 @@ impl GenerationQueue {
                 self.in_flight.remove(chunk);
             }
         }
+    }
+
+    fn staged_count(&self) -> usize {
+        self.batches.iter().filter(|batch| batch.staged).count()
     }
 
     /// Moves the batches work on `chunks` could interleave with to the
@@ -257,13 +297,7 @@ impl GenerationQueue {
             let Some(bounds) = batch.bounds() else {
                 continue;
             };
-            let near = |other: &(i32, i32, i32, i32)| {
-                bounds.0 - BATCH_REACH <= other.2
-                    && other.0 <= bounds.2 + BATCH_REACH
-                    && bounds.1 - BATCH_REACH <= other.3
-                    && other.1 <= bounds.3 + BATCH_REACH
-            };
-            if reach.iter().any(near) {
+            if reach.iter().any(|other| boxes_within_reach(bounds, *other)) {
                 reaching[index] = true;
                 reach.push(bounds);
             }
@@ -298,13 +332,25 @@ fn generation_met(chunks: &ChunkStore, (x, z): ChunkKey, status: Java26ChunkStat
     }
 }
 
+fn record_step_chunks(step: &Step, out: &mut Vec<ChunkKey>) {
+    match step {
+        Step::Dependencies(targets) | Step::LoadingBatch(targets) => {
+            out.extend(targets.iter().map(|&(chunk, _)| chunk));
+        }
+        Step::FullBatch(chunks) => {
+            out.extend(chunks.iter().copied());
+        }
+    }
+}
+
 impl ServerWorld {
-    /// Files the targets no earlier batch covers, one batch per tile, the
-    /// tiles holding the most advanced targets first, and starts their stages.
+    /// Files the targets no earlier batch covers, one batch per tile, ordered
+    /// nearest-to-player first, and stages a bounded prefetch window.
     pub(super) fn queue_generation(
         &mut self,
         dimension: &LevelId,
         targets: Vec<(ChunkKey, Java26ChunkStatus)>,
+        player_centers: &[ChunkKey],
     ) {
         let level = self.level_mut_by_id(dimension);
         let queue = &level.chunk_lifecycle.generation;
@@ -321,43 +367,192 @@ impl ServerWorld {
                 tiles.entry(tile).or_default().push((chunk, status));
             }
         }
-        if tiles.is_empty() {
-            return;
-        }
-        let mut tiles = tiles.into_iter().collect::<Vec<_>>();
-        tiles.sort_by_key(|(tile, targets)| {
-            let best = targets.iter().map(|&(_, status)| status).max();
-            (std::cmp::Reverse(best), *tile)
-        });
-        for (_, mut targets) in tiles {
-            targets.sort_unstable();
-            let (full, loading): (Vec<_>, Vec<_>) = targets
-                .iter()
-                .copied()
-                .partition(|&(_, status)| status == Java26ChunkStatus::Full);
-            let full = full.into_iter().map(|(chunk, _)| chunk).collect::<Vec<_>>();
-            // A planning failure leaves every stage to the commit, which reports it.
-            let stages = level
-                .chunks
-                .plan_generation(&full, &loading, &level.chunk_lifecycle.generation.in_flight)
-                .ok()
-                .flatten()
-                .map(GenerationBatch::spawn);
-            level.chunk_lifecycle.generation.push(Batch {
-                requests: targets,
-                full: full.into(),
-                loading: loading.into(),
-                stages,
-                installed: false,
-                dependency_stages: None,
-                attempted_dependencies: FxHashSet::default(),
+        let pushed_any = !tiles.is_empty();
+        if pushed_any {
+            let mut tiles = tiles.into_iter().collect::<Vec<_>>();
+            tiles.sort_by_key(|(tile, targets)| {
+                let best = targets.iter().map(|&(_, status)| status).max();
+                (
+                    std::cmp::Reverse(best),
+                    tile_distance_sq(*tile, player_centers),
+                    *tile,
+                )
             });
+            for (tile, mut targets) in tiles {
+                targets.sort_unstable();
+                let best_status = targets.iter().map(|&(_, status)| status).max();
+                let (full, loading): (Vec<_>, Vec<_>) = targets
+                    .iter()
+                    .copied()
+                    .partition(|&(_, status)| status == Java26ChunkStatus::Full);
+                let full = full.into_iter().map(|(chunk, _)| chunk).collect::<Vec<_>>();
+                level.chunk_lifecycle.generation.push(Batch {
+                    tile,
+                    best_status,
+                    requests: targets,
+                    full: full.into(),
+                    loading: loading.into(),
+                    stages: None,
+                    staged: false,
+                    installed: false,
+                    dependency_stages: None,
+                    attempted_dependencies: FxHashSet::default(),
+                });
+            }
+            self.reprioritize_unstaged_generation(dimension, player_centers);
         }
-        // Planning restores the saved columns the batches read.
-        self.reconcile_saved_column_accesses(dimension);
+        self.pump_generation_prefetch(dimension, MAX_STAGED_BATCHES);
     }
 
-    /// Commits filed batches in order, one serial target at a time.
+    /// Re-sorts unstaged tiles nearest-to-player first and drops unstaged tiles
+    /// whose targets are no longer covered by any ticket.
+    pub(super) fn reprioritize_unstaged_generation(
+        &mut self,
+        dimension: &LevelId,
+        player_centers: &[ChunkKey],
+    ) {
+        let level = self.level_mut_by_id(dimension);
+        let levels = &level.chunk_lifecycle.loading_levels;
+        let queue = &mut level.chunk_lifecycle.generation;
+        if queue.batches.is_empty() {
+            return;
+        }
+        if !levels.is_empty() {
+            let mut idx = 0;
+            while idx < queue.batches.len() {
+                let drop_unstaged = {
+                    let batch = &queue.batches[idx];
+                    if batch.staged {
+                        false
+                    } else {
+                        let any_full = batch.full.iter().any(|chunk| {
+                            levels
+                                .get(chunk)
+                                .and_then(|&lvl| super::ChunkLifecycle::generation_status(lvl))
+                                .is_some_and(|wanted| wanted >= Java26ChunkStatus::Full)
+                        });
+                        let any_loading = batch.loading.iter().any(|&(chunk, status)| {
+                            levels
+                                .get(&chunk)
+                                .and_then(|&lvl| super::ChunkLifecycle::generation_status(lvl))
+                                .is_some_and(|wanted| wanted >= status)
+                        });
+                        !any_full && !any_loading
+                    }
+                };
+                if drop_unstaged {
+                    queue.remove_at(idx);
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        let mut staged = VecDeque::with_capacity(queue.batches.len());
+        let mut unstaged = Vec::new();
+        for batch in std::mem::take(&mut queue.batches) {
+            if batch.staged {
+                staged.push_back(batch);
+            } else {
+                unstaged.push(batch);
+            }
+        }
+        unstaged.sort_by_key(|batch| {
+            (
+                std::cmp::Reverse(batch.best_status),
+                tile_distance_sq(batch.tile, player_centers),
+                batch.tile,
+            )
+        });
+        staged.extend(unstaged);
+        queue.batches = staged;
+    }
+
+    fn stage_batch_at(&mut self, dimension: &LevelId, index: usize, prune_unwanted: bool) -> bool {
+        let level = self.level_mut_by_id(dimension);
+        let levels = &level.chunk_lifecycle.loading_levels;
+        let queue = &mut level.chunk_lifecycle.generation;
+        let Some(batch) = queue.batches.get(index) else {
+            return false;
+        };
+        if batch.staged {
+            return false;
+        }
+        let (full, loading) = if prune_unwanted && !levels.is_empty() {
+            let full = batch
+                .full
+                .iter()
+                .copied()
+                .filter(|chunk| {
+                    levels
+                        .get(chunk)
+                        .and_then(|&lvl| super::ChunkLifecycle::generation_status(lvl))
+                        .is_some_and(|wanted| wanted >= Java26ChunkStatus::Full)
+                })
+                .collect::<Vec<_>>();
+            let loading = batch
+                .loading
+                .iter()
+                .copied()
+                .filter(|&(chunk, status)| {
+                    levels
+                        .get(&chunk)
+                        .and_then(|&lvl| super::ChunkLifecycle::generation_status(lvl))
+                        .is_some_and(|wanted| wanted >= status)
+                })
+                .collect::<Vec<_>>();
+            if full.is_empty() && loading.is_empty() {
+                queue.remove_at(index);
+                return false;
+            }
+            (full, loading)
+        } else {
+            (
+                batch.full.iter().copied().collect::<Vec<_>>(),
+                batch.loading.iter().copied().collect::<Vec<_>>(),
+            )
+        };
+        // A planning failure leaves every stage to the commit, which reports it.
+        let stages = level
+            .chunks
+            .plan_generation(&full, &loading, &queue.in_flight)
+            .ok()
+            .flatten()
+            .map(GenerationBatch::spawn);
+        if let Some(pending) = &stages {
+            queue.in_flight.extend(pending.columns());
+        }
+        let batch = &mut queue.batches[index];
+        batch.stages = stages;
+        batch.staged = true;
+        true
+    }
+
+    fn pump_generation_prefetch(&mut self, dimension: &LevelId, max_staged: usize) {
+        let mut any_staged = false;
+        loop {
+            let next_unstaged = {
+                let queue = &self.level_by_id(dimension).chunk_lifecycle.generation;
+                if queue.staged_count() >= max_staged {
+                    break;
+                }
+                queue.batches.iter().position(|batch| !batch.staged)
+            };
+            let Some(index) = next_unstaged else {
+                break;
+            };
+            if self.stage_batch_at(dimension, index, true) {
+                any_staged = true;
+            }
+        }
+        if any_staged {
+            // Planning restores the saved columns the batches read.
+            self.reconcile_saved_column_accesses(dimension);
+        }
+    }
+
+    /// Commits filed batches in order (skipping blocked heads for spatially
+    /// independent ready batches in budgeted mode) and records advanced chunks
+    /// for incremental promotion.
     pub(in crate::world) fn commit_generation(
         &mut self,
         dimension: &LevelId,
@@ -368,10 +563,10 @@ impl ServerWorld {
             Commit::Until(_) => usize::MAX,
         };
         let mut stepped = false;
+        self.pump_generation_prefetch(dimension, MAX_STAGED_BATCHES);
         while batches > 0 {
-            let level = self.level_mut_by_id(dimension);
-            let queue = &mut level.chunk_lifecycle.generation;
             if let Commit::Until(deadline) = commit {
+                let queue = &self.level_by_id(dimension).chunk_lifecycle.generation;
                 let estimate = if stepped {
                     queue.step_estimate
                 } else {
@@ -381,61 +576,173 @@ impl ServerWorld {
                     return Ok(());
                 }
             }
-            let Some(front) = queue.batches.front_mut() else {
-                return Ok(());
-            };
-            if !front.installed {
-                if !commit.install(front.stages.as_ref(), &mut level.chunks) {
-                    return Ok(());
+            let (idx, resumed_dependencies) = match commit {
+                Commit::Wait(_) => {
+                    let mut staged_head = false;
+                    loop {
+                        let head_state = self
+                            .level_by_id(dimension)
+                            .chunk_lifecycle
+                            .generation
+                            .batches
+                            .front()
+                            .map(|batch| batch.staged);
+                        match head_state {
+                            None => return Ok(()),
+                            Some(true) => break,
+                            Some(false) => {
+                                staged_head |= self.stage_batch_at(dimension, 0, false);
+                            }
+                        }
+                    }
+                    if staged_head {
+                        self.reconcile_saved_column_accesses(dimension);
+                    }
+                    let level = self.level_mut_by_id(dimension);
+                    let front = level
+                        .chunk_lifecycle
+                        .generation
+                        .batches
+                        .front_mut()
+                        .unwrap();
+                    if !front.installed {
+                        commit.install(front.stages.as_ref(), &mut level.chunks);
+                        front.installed = true;
+                    }
+                    let resumed = front.dependency_stages.is_some();
+                    if resumed {
+                        commit.install(front.dependency_stages.as_ref(), &mut level.chunks);
+                        front.dependency_stages = None;
+                    }
+                    (0, resumed)
                 }
-                front.installed = true;
-            }
-            let resumed_dependencies = front.dependency_stages.is_some();
-            if resumed_dependencies {
-                if !commit.install(front.dependency_stages.as_ref(), &mut level.chunks) {
-                    return Ok(());
+                Commit::Until(_) => {
+                    // Never starve batch 0 even if `front_reaching` moved an unstaged batch there.
+                    let mut staged_head = false;
+                    while self
+                        .level_by_id(dimension)
+                        .chunk_lifecycle
+                        .generation
+                        .batches
+                        .front()
+                        .is_some_and(|batch| !batch.staged)
+                    {
+                        staged_head |= self.stage_batch_at(dimension, 0, true);
+                    }
+                    if staged_head {
+                        self.reconcile_saved_column_accesses(dimension);
+                    }
+                    let level = self.level_mut_by_id(dimension);
+                    let queue = &mut level.chunk_lifecycle.generation;
+                    if queue.batches.is_empty() {
+                        return Ok(());
+                    }
+                    let mut blocked_bounds = Vec::new();
+                    let mut selected = None;
+                    for index in 0..queue.batches.len() {
+                        let batch = &mut queue.batches[index];
+                        if !batch.staged {
+                            break;
+                        }
+                        let bounds = batch.bounds();
+                        if bounds.is_some_and(|b| {
+                            blocked_bounds
+                                .iter()
+                                .any(|other| boxes_within_reach(b, *other))
+                        }) {
+                            if let Some(b) = bounds {
+                                blocked_bounds.push(b);
+                            }
+                            continue;
+                        }
+                        if !batch.installed {
+                            if !commit.install(batch.stages.as_ref(), &mut level.chunks) {
+                                if let Some(b) = bounds {
+                                    blocked_bounds.push(b);
+                                }
+                                continue;
+                            }
+                            batch.installed = true;
+                        }
+                        let resumed = batch.dependency_stages.is_some();
+                        if resumed {
+                            if !commit.install(batch.dependency_stages.as_ref(), &mut level.chunks)
+                            {
+                                if let Some(b) = bounds {
+                                    blocked_bounds.push(b);
+                                }
+                                continue;
+                            }
+                            batch.dependency_stages = None;
+                        }
+                        selected = Some((index, resumed));
+                        break;
+                    }
+                    match selected {
+                        Some(choice) => choice,
+                        None => return Ok(()),
+                    }
                 }
-                front.dependency_stages = None;
-            }
-            let levels = &level.chunk_lifecycle.loading_levels;
-            let wanted = |chunk, status| {
-                levels
-                    .get(&chunk)
-                    .and_then(|&level| super::ChunkLifecycle::generation_status(level))
-                    .is_some_and(|wanted| wanted >= status)
             };
-            let target_limit = match commit {
-                Commit::Until(_) => parallel_wave_limit(),
-                Commit::Wait(_) => usize::MAX,
+            let step = {
+                let level = self.level_mut_by_id(dimension);
+                let levels = &level.chunk_lifecycle.loading_levels;
+                let wanted = |chunk, status| {
+                    levels
+                        .get(&chunk)
+                        .and_then(|&level| super::ChunkLifecycle::generation_status(level))
+                        .is_some_and(|wanted| wanted >= status)
+                };
+                let target_limit = match commit {
+                    Commit::Until(_) => parallel_wave_limit(),
+                    Commit::Wait(_) => usize::MAX,
+                };
+                let queue = &mut level.chunk_lifecycle.generation;
+                let batch = &mut queue.batches[idx];
+                batch.next_step(&level.chunks, &queue.requested, target_limit, wanted)
             };
-            let Some(step) = front.next_step(&level.chunks, &queue.requested, target_limit, wanted)
-            else {
-                queue.pop();
+            let Some(step) = step else {
+                let level = self.level_mut_by_id(dimension);
+                let queue = &mut level.chunk_lifecycle.generation;
+                queue.remove_at(idx);
                 clear_unclaimed_prefetch(&mut level.chunks, queue);
                 batches -= 1;
+                self.pump_generation_prefetch(dimension, MAX_STAGED_BATCHES);
                 continue;
             };
             if matches!(commit, Commit::Until(_)) && !resumed_dependencies {
                 if let Step::Dependencies(targets) = &step {
                     // Earlier commits may have advanced these columns since filing.
                     // Stage the current inputs before running their serial FEATURES.
-                    if let Ok(Some(batch)) =
+                    let spawned = {
+                        let level = self.level_mut_by_id(dimension);
                         level
                             .chunks
                             .plan_generation(&[], targets, &FxHashSet::default())
-                    {
-                        front.dependency_stages = Some(batch.spawn());
+                            .ok()
+                            .flatten()
+                            .map(GenerationBatch::spawn)
+                    };
+                    if let Some(pending) = spawned {
+                        let batch = &mut self
+                            .level_mut_by_id(dimension)
+                            .chunk_lifecycle
+                            .generation
+                            .batches[idx];
+                        batch.dependency_stages = Some(pending);
                         for (chunk, _) in targets {
-                            front.attempted_dependencies.remove(chunk);
+                            batch.attempted_dependencies.remove(chunk);
                         }
-                        return Ok(());
+                        self.reconcile_saved_column_accesses(dimension);
+                        continue;
                     }
                 }
             }
             let started = Instant::now();
             // Live writes since filing leave lit columns uncorrected; relighting
             // them first lets the batch demote and relight its neighbours.
-            let committed = level
+            let committed = self
+                .level_mut_by_id(dimension)
                 .chunks
                 .flush_live_relights()
                 .and_then(|()| match &step {
@@ -465,8 +772,11 @@ impl ServerWorld {
                 });
             let elapsed = started.elapsed();
             stepped = true;
-            let queue = &mut self.level_mut_by_id(dimension).chunk_lifecycle.generation;
-            queue.step_estimate = (queue.step_estimate * 7 + elapsed) / 8;
+            let lifecycle = &mut self.level_mut_by_id(dimension).chunk_lifecycle;
+            record_step_chunks(&step, &mut lifecycle.committed_since_promotion);
+            lifecycle.settled = None;
+            lifecycle.generation.step_estimate =
+                (lifecycle.generation.step_estimate * 7 + elapsed) / 8;
             // A column the pipeline refuses is not filed again; a budgeted
             // commit leaves it unloaded instead of stopping the level's tick.
             if let Err(error) = committed {
@@ -474,7 +784,7 @@ impl ServerWorld {
                     Step::Dependencies(_) => {}
                     Step::FullBatch(chunks) => {
                         if chunks.len() <= 1 {
-                            self.fail_generation_target(dimension, commit, chunks[0], error)?;
+                            self.fail_generation_target(dimension, commit, idx, chunks[0], error)?;
                         } else {
                             let mut any_failed = false;
                             for &chunk in &chunks {
@@ -483,18 +793,26 @@ impl ServerWorld {
                                 {
                                     any_failed = true;
                                     self.fail_generation_target(
-                                        dimension, commit, chunk, single_err,
+                                        dimension, commit, idx, chunk, single_err,
                                     )?;
                                 }
                             }
                             if !any_failed {
-                                self.fail_generation_target(dimension, commit, chunks[0], error)?;
+                                self.fail_generation_target(
+                                    dimension, commit, idx, chunks[0], error,
+                                )?;
                             }
                         }
                     }
                     Step::LoadingBatch(targets) => {
                         if targets.len() <= 1 {
-                            self.fail_generation_target(dimension, commit, targets[0].0, error)?;
+                            self.fail_generation_target(
+                                dimension,
+                                commit,
+                                idx,
+                                targets[0].0,
+                                error,
+                            )?;
                         } else {
                             let mut any_failed = false;
                             for &target in &targets {
@@ -505,7 +823,7 @@ impl ServerWorld {
                                 {
                                     any_failed = true;
                                     self.fail_generation_target(
-                                        dimension, commit, target.0, single_err,
+                                        dimension, commit, idx, target.0, single_err,
                                     )?;
                                 }
                             }
@@ -513,6 +831,7 @@ impl ServerWorld {
                                 self.fail_generation_target(
                                     dimension,
                                     commit,
+                                    idx,
                                     targets[0].0,
                                     error,
                                 )?;
@@ -529,13 +848,14 @@ impl ServerWorld {
         &mut self,
         dimension: &LevelId,
         commit: Commit,
+        batch_index: usize,
         target: ChunkKey,
         error: bbb_server_types::save::SaveError,
     ) -> SaveResult<()> {
         let level = self.level_mut_by_id(dimension);
         level.chunk_lifecycle.generation.failed.insert(target);
         if let Commit::Wait(_) = commit {
-            level.chunk_lifecycle.generation.pop();
+            level.chunk_lifecycle.generation.remove_at(batch_index);
             clear_unclaimed_prefetch(&mut level.chunks, &level.chunk_lifecycle.generation);
             return Err(error);
         }
@@ -564,7 +884,11 @@ impl ServerWorld {
         dimension: bbb_server_types::save::Java26BuiltinDimension,
         chunk: ChunkKey,
     ) {
-        self.queue_generation(&dimension.into(), vec![(chunk, Java26ChunkStatus::Full)]);
+        self.queue_generation(
+            &dimension.into(),
+            vec![(chunk, Java26ChunkStatus::Full)],
+            &[],
+        );
     }
 
     #[cfg(test)]
@@ -584,11 +908,17 @@ mod tests {
     fn promoted_requests_remain_queued_when_an_earlier_batch_retires() {
         let mut queue = GenerationQueue::default();
         for (chunk, status) in [
-            ((-100, -100), Java26ChunkStatus::Full),
-            ((2, 2), Java26ChunkStatus::Biomes),
-            ((2, 2), Java26ChunkStatus::Full),
+            ((-100_i32, -100_i32), Java26ChunkStatus::Full),
+            ((2_i32, 2_i32), Java26ChunkStatus::Biomes),
+            ((2_i32, 2_i32), Java26ChunkStatus::Full),
         ] {
+            let tile = (
+                chunk.0.div_euclid(BATCH_TILE),
+                chunk.1.div_euclid(BATCH_TILE),
+            );
             queue.push(Batch {
+                tile,
+                best_status: Some(status),
                 requests: vec![(chunk, status)],
                 full: if status == Java26ChunkStatus::Full {
                     [chunk].into()
@@ -601,17 +931,87 @@ mod tests {
                     [(chunk, status)].into()
                 },
                 stages: None,
+                staged: true,
                 installed: false,
                 dependency_stages: None,
                 attempted_dependencies: FxHashSet::default(),
             });
         }
         assert_eq!(queue.front_reaching(&[(2, 2)]), 2);
-        queue.pop();
+        queue.remove_at(0);
         assert!(queue.queued((2, 2), Java26ChunkStatus::Full));
-        queue.pop();
+        queue.remove_at(0);
         assert!(!queue.queued((2, 2), Java26ChunkStatus::Biomes));
         assert!(queue.queued((-100, -100), Java26ChunkStatus::Full));
+    }
+
+    #[test]
+    fn queue_orders_tiles_nearest_to_player_and_caps_staged_window() {
+        let mut world = ServerWorld::new(crate::world::ServerWorldConfig::default()).unwrap();
+        let dim = LevelId::from(bbb_server_types::save::Java26BuiltinDimension::Overworld);
+        let mut targets = Vec::new();
+        for tx in -3_i32..=3 {
+            for tz in -3_i32..=3 {
+                targets.push((
+                    (tx * BATCH_TILE + 4, tz * BATCH_TILE + 4),
+                    Java26ChunkStatus::Full,
+                ));
+            }
+        }
+        let player_center = (2 * BATCH_TILE + 4, 2 * BATCH_TILE + 4);
+        world.queue_generation(&dim, targets, &[player_center]);
+        let queue = &world.level_by_id(&dim).chunk_lifecycle.generation;
+        assert_eq!(queue.batches.len(), 49);
+        assert_eq!(queue.staged_count(), MAX_STAGED_BATCHES);
+        assert_eq!(queue.batches[0].tile, (2, 2));
+
+        // Moving the player to the opposite corner reprioritizes unstaged tiles.
+        let new_center = (-3 * BATCH_TILE + 4, -3 * BATCH_TILE + 4);
+        world.reprioritize_unstaged_generation(&dim, &[new_center]);
+        let queue = &world.level_by_id(&dim).chunk_lifecycle.generation;
+        let first_unstaged = queue
+            .batches
+            .iter()
+            .find(|batch| !batch.staged)
+            .expect("unstaged tiles remain");
+        assert_eq!(first_unstaged.tile, (-3, -3));
+    }
+
+    #[test]
+    fn partial_ticket_drop_does_not_lose_chunk_from_unstaged_batch() {
+        let mut world = ServerWorld::new(crate::world::ServerWorldConfig::default()).unwrap();
+        let dim = LevelId::from(bbb_server_types::save::Java26BuiltinDimension::Overworld);
+        // Fill the staged window with near tiles so the far tile stays unstaged.
+        let mut targets = Vec::new();
+        for tx in 0..MAX_STAGED_BATCHES as i32 {
+            targets.push(((tx * BATCH_TILE, 0), Java26ChunkStatus::Full));
+        }
+        let chunk_a = (10 * BATCH_TILE, 0);
+        let chunk_b = (10 * BATCH_TILE + 1, 0);
+        targets.push((chunk_a, Java26ChunkStatus::Full));
+        targets.push((chunk_b, Java26ChunkStatus::Full));
+        world.queue_generation(&dim, targets, &[(0, 0)]);
+
+        // Level 33 requests FULL only for chunk_a (distance-1 chunk_b drops to level 34 / InitializeLight).
+        world
+            .level_mut_by_id(&dim)
+            .chunk_lifecycle
+            .rebuild([(chunk_a, chunk_a, 33)]);
+        world.reprioritize_unstaged_generation(&dim, &[(0, 0)]);
+
+        let far_batch = world
+            .level_by_id(&dim)
+            .chunk_lifecycle
+            .generation
+            .batches
+            .iter()
+            .find(|batch| batch.tile == (10, 0))
+            .expect("partially wanted unstaged batch remains queued");
+        assert!(far_batch.full.contains(&chunk_a));
+        assert!(
+            far_batch.full.contains(&chunk_b),
+            "chunk_b must remain in batch.full while still marked in queue.requested"
+        );
     }
 
     #[test]
@@ -621,10 +1021,13 @@ mod tests {
             world.chunk_store_for_test(bbb_server_types::save::Java26BuiltinDimension::Overworld);
         let requested = FxHashMap::default();
         let mut batch = Batch {
+            tile: (0, 0),
+            best_status: Some(Java26ChunkStatus::Full),
             requests: Vec::new(),
             full: [(0, 0), (1, 0), (3, 0), (0, 3), (3, 3), (4, 0)].into(),
             loading: VecDeque::new(),
             stages: None,
+            staged: true,
             installed: true,
             dependency_stages: None,
             attempted_dependencies: FxHashSet::default(),
