@@ -38,7 +38,7 @@ pub(super) struct LevelArena {
     entries: Vec<Option<ServerLevel>>,
     pub(super) names: std::sync::Arc<LevelNames>,
     /// Where each online player's slot is: its level and body entity id.
-    players: rustc_hash::FxHashMap<ConnectionId, (LevelId, i32)>,
+    players: std::collections::BTreeMap<ConnectionId, (LevelId, i32)>,
     player_list_revision: u64,
 }
 
@@ -120,7 +120,7 @@ impl LevelArena {
         Ok(Self {
             entries,
             names: std::sync::Arc::new(LevelNames { by_key, keys }),
-            players: rustc_hash::FxHashMap::default(),
+            players: std::collections::BTreeMap::new(),
             player_list_revision: 0,
         })
     }

@@ -42,14 +42,14 @@ pub(super) fn health(world: &ServerWorld) -> f32 {
     world.player_health_for_test(ALICE)
 }
 
-fn motions_to_alice(tick: &TickResult) -> Vec<Vec3d> {
+fn motions_to_alice(tick: &TickResult, alice: i32) -> Vec<Vec3d> {
     tick.events
         .iter()
         .filter_map(|event| match event {
             WorldEvent::Send {
                 connection_id: ALICE,
                 packet: ClientboundPlayPacket::SetEntityMotion(motion),
-            } => Some(motion.delta_movement),
+            } if motion.id == alice => Some(motion.delta_movement),
             _ => None,
         })
         .collect()
@@ -59,12 +59,13 @@ fn motions_to_alice(tick: &TickResult) -> Vec<Vec3d> {
 /// health, with what she lost and the motion the hit sent her, which the
 /// session's tracking frame publishes on the tick after the hurt lands.
 pub(super) fn hits(world: &mut ServerWorld, ticks: usize) -> Vec<(usize, f32, Vec<Vec3d>)> {
+    let alice = entity_id_of(world, ALICE.0);
     let mut hits: Vec<(usize, f32, Vec<Vec3d>)> = Vec::new();
     let mut last = health(world);
     for index in 1..=ticks + 1 {
         let tick = world.tick(Vec::new());
         if let Some(hit) = hits.last_mut().filter(|hit| hit.0 + 1 == index) {
-            hit.2 = motions_to_alice(&tick);
+            hit.2 = motions_to_alice(&tick, alice);
         }
         let now = health(world);
         if now < last && index <= ticks {
