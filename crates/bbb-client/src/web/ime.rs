@@ -146,6 +146,19 @@ pub(crate) fn dom_code_to_physical_key(code: &str) -> Option<PhysicalKey> {
         "F10" => KeyCode::F10,
         "F11" => KeyCode::F11,
         "F12" => KeyCode::F12,
+        "F13" => KeyCode::F13,
+        "F14" => KeyCode::F14,
+        "F15" => KeyCode::F15,
+        "F16" => KeyCode::F16,
+        "F17" => KeyCode::F17,
+        "F18" => KeyCode::F18,
+        "F19" => KeyCode::F19,
+        "F20" => KeyCode::F20,
+        "F21" => KeyCode::F21,
+        "F22" => KeyCode::F22,
+        "F23" => KeyCode::F23,
+        "F24" => KeyCode::F24,
+        "F25" => KeyCode::F25,
         _ => return None,
     };
     Some(PhysicalKey::Code(key_code))
@@ -180,13 +193,65 @@ fn is_non_printable_navigation_or_action_key(code: &str) -> bool {
             | "F9"
             | "F10"
             | "F11"
+            | "F13"
+            | "F14"
+            | "F15"
+            | "F16"
+            | "F17"
+            | "F18"
+            | "F19"
+            | "F20"
+            | "F21"
+            | "F22"
+            | "F23"
+            | "F24"
+            | "F25"
     )
+}
+
+/// Tracks physical keys forwarded as `Pressed` by the browser IME proxy so
+/// their matching `Released` events are still delivered if IME composition
+/// starts before key release.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+struct WebImeForwardedKeys {
+    pressed: std::collections::HashSet<PhysicalKey>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl WebImeForwardedKeys {
+    fn on_keydown(&mut self, physical_key: PhysicalKey, composing: bool) -> bool {
+        if composing {
+            return false;
+        }
+        self.pressed.insert(physical_key);
+        true
+    }
+
+    fn on_keyup(&mut self, physical_key: PhysicalKey, composing: bool) -> bool {
+        let was_forwarded = self.pressed.remove(&physical_key);
+        if composing {
+            was_forwarded
+        } else {
+            true
+        }
+    }
+
+    fn drain_pressed(&mut self) -> Vec<PhysicalKey> {
+        self.pressed.drain().collect()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn clear(&mut self) {
+        self.pressed.clear();
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     static WEB_IME_ALLOWED: Cell<bool> = const { Cell::new(false) };
     static WEB_IME_COMPOSING: Cell<bool> = const { Cell::new(false) };
+    static WEB_IME_FORWARDED_KEYS: RefCell<WebImeForwardedKeys> = RefCell::new(WebImeForwardedKeys::default());
     static WEB_IME_INPUT: RefCell<Option<web_sys::HtmlInputElement>> = const { RefCell::new(None) };
     static WEB_CANVAS_EL: RefCell<Option<web_sys::HtmlCanvasElement>> = const { RefCell::new(None) };
 }
@@ -214,6 +279,7 @@ pub(crate) fn set_web_ime_allowed(allowed: bool) {
     let previous = WEB_IME_ALLOWED.with(|c| c.replace(allowed));
     if !allowed {
         WEB_IME_COMPOSING.with(|c| c.set(false));
+        WEB_IME_FORWARDED_KEYS.with(|keys| keys.borrow_mut().clear());
     }
     WEB_IME_INPUT.with(|slot| {
         let Some(input) = slot.borrow().clone() else {
@@ -433,14 +499,15 @@ pub(super) fn install_web_ime_bridge(
                 ev.prevent_default();
             }
             if let Some(physical_key) = dom_code_to_physical_key(&code) {
-                if physical_key == PhysicalKey::Code(KeyCode::F9) && ev.repeat() {
-                    return;
+                if WEB_IME_FORWARDED_KEYS
+                    .with(|keys| keys.borrow_mut().on_keydown(physical_key, false))
+                {
+                    keydown_cmds.push(crate::event_loop_shared::translated_key_command(
+                        physical_key,
+                        ElementState::Pressed,
+                        None,
+                    ));
                 }
-                keydown_cmds.push(SimulationCommand::Key {
-                    physical_key,
-                    state: ElementState::Pressed,
-                    clipboard_text: None,
-                });
             }
         });
     let _ = input.add_event_listener_with_callback("keydown", on_keydown.as_ref().unchecked_ref());
@@ -460,15 +527,18 @@ pub(super) fn install_web_ime_bridge(
                 return;
             }
             super::on_dom_keyup_paste_check(&code, (ctrl || meta) && !alt, &keyup_wake);
-            if WEB_IME_COMPOSING.with(Cell::get) || ev.is_composing() || ev.key_code() == 229 {
-                return;
-            }
+            let composing =
+                WEB_IME_COMPOSING.with(Cell::get) || ev.is_composing() || ev.key_code() == 229;
             if let Some(physical_key) = dom_code_to_physical_key(&code) {
-                keyup_cmds.push(SimulationCommand::Key {
-                    physical_key,
-                    state: ElementState::Released,
-                    clipboard_text: None,
-                });
+                if WEB_IME_FORWARDED_KEYS
+                    .with(|keys| keys.borrow_mut().on_keyup(physical_key, composing))
+                {
+                    keyup_cmds.push(crate::event_loop_shared::translated_key_command(
+                        physical_key,
+                        ElementState::Released,
+                        None,
+                    ));
+                }
             }
         });
     let _ = input.add_event_listener_with_callback("keyup", on_keyup.as_ref().unchecked_ref());
@@ -487,8 +557,20 @@ pub(super) fn install_web_ime_bridge(
                         .is_some_and(|canvas| &active == AsRef::<web_sys::Element>::as_ref(canvas))
                 })
             });
-        if !active_is_canvas && !super::document_has_focus() {
-            blur_cmds.push(SimulationCommand::FocusChanged(false));
+        if !active_is_canvas {
+            if !super::document_has_focus() {
+                WEB_IME_FORWARDED_KEYS.with(|keys| keys.borrow_mut().clear());
+                blur_cmds.push(SimulationCommand::FocusChanged(false));
+            } else {
+                let held = WEB_IME_FORWARDED_KEYS.with(|keys| keys.borrow_mut().drain_pressed());
+                for physical_key in held {
+                    blur_cmds.push(crate::event_loop_shared::translated_key_command(
+                        physical_key,
+                        ElementState::Released,
+                        None,
+                    ));
+                }
+            }
         }
     });
     let _ = input.add_event_listener_with_callback("blur", on_blur.as_ref().unchecked_ref());
@@ -596,6 +678,35 @@ mod tests {
             dom_code_to_physical_key("Backspace"),
             Some(PhysicalKey::Code(KeyCode::Backspace))
         );
+        assert_eq!(
+            dom_code_to_physical_key("F13"),
+            Some(PhysicalKey::Code(KeyCode::F13))
+        );
+        assert_eq!(
+            dom_code_to_physical_key("F25"),
+            Some(PhysicalKey::Code(KeyCode::F25))
+        );
         assert!(dom_code_to_physical_key("UnknownCustomKey").is_none());
+    }
+
+    #[test]
+    fn ime_forwarded_keys_always_deliver_release_during_composition() {
+        let mut tracker = WebImeForwardedKeys::default();
+        let shift = PhysicalKey::Code(KeyCode::ShiftLeft);
+        let key_a = PhysicalKey::Code(KeyCode::KeyA);
+
+        // Shift pressed before composition starts must release even during composition.
+        assert!(tracker.on_keydown(shift, false));
+        assert!(!tracker.on_keydown(key_a, true));
+        assert!(!tracker.on_keyup(key_a, true));
+        assert!(tracker.on_keyup(shift, true));
+        // Duplicate release during composition after already released is suppressed.
+        assert!(!tracker.on_keyup(shift, true));
+
+        // Draining pressed keys on blur returns any still-held keys once.
+        let ctrl = PhysicalKey::Code(KeyCode::ControlLeft);
+        assert!(tracker.on_keydown(ctrl, false));
+        assert_eq!(tracker.drain_pressed(), vec![ctrl]);
+        assert!(tracker.drain_pressed().is_empty());
     }
 }

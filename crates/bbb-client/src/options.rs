@@ -51,19 +51,17 @@ fn write_options_storage(path: &Path, rendered: &str) -> Result<()> {
 
 #[cfg(target_arch = "wasm32")]
 fn write_options_storage(_path: &Path, rendered: &str) -> Result<()> {
-    if let Some(window) = web_sys::window() {
-        match window.local_storage() {
-            Ok(Some(storage)) => {
-                if let Err(err) = storage.set_item("bbb.options.txt", rendered) {
-                    tracing::warn!(?err, "unable to persist options.txt in localStorage");
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::warn!(?err, "unable to access localStorage for options.txt");
-            }
-        }
-    }
+    let window = web_sys::window()
+        .ok_or_else(|| anyhow::anyhow!("browser window is unavailable for options.txt"))?;
+    let storage = window
+        .local_storage()
+        .map_err(|err| anyhow::anyhow!("unable to access localStorage for options.txt: {err:?}"))?
+        .ok_or_else(|| anyhow::anyhow!("browser localStorage is unavailable for options.txt"))?;
+    storage
+        .set_item("bbb.options.txt", rendered)
+        .map_err(|err| {
+            anyhow::anyhow!("unable to persist options.txt in localStorage: {err:?}")
+        })?;
     Ok(())
 }
 
@@ -327,13 +325,24 @@ impl ClientOptions {
 /// toggle survives a restart the way it does in the official client.
 pub struct ClientOptionsFile {
     path: PathBuf,
+    host: ClientOptionHost,
     options: ClientOptions,
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pending_clear_fullscreen_resolution: bool,
+    pending_resource_pack_reconciliation: Option<(String, String)>,
 }
 
 impl ClientOptionsFile {
     pub fn load(path: PathBuf, host: ClientOptionHost) -> Result<Self> {
         let options = ClientOptions::load(&path, host)?;
-        Ok(Self { path, options })
+        Ok(Self {
+            path,
+            host,
+            options,
+            #[cfg(any(not(target_arch = "wasm32"), test))]
+            pending_clear_fullscreen_resolution: false,
+            pending_resource_pack_reconciliation: None,
+        })
     }
 
     #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -349,15 +358,48 @@ impl ClientOptionsFile {
         self.options.raw("startedCleanly") == Some("true")
     }
 
+    fn load_latest_for_save(&self) -> Result<(ClientOptions, bool)> {
+        let mut latest = ClientOptions::load(&self.path, self.host)?;
+        let mut pending_changed = false;
+        #[cfg(any(not(target_arch = "wasm32"), test))]
+        if self.pending_clear_fullscreen_resolution && latest.fullscreen_resolution.take().is_some()
+        {
+            pending_changed = true;
+        }
+        if let Some((resource_packs, incompatible)) = &self.pending_resource_pack_reconciliation {
+            if latest.raw("resourcePacks") != Some(resource_packs.as_str()) {
+                latest.set_raw("resourcePacks", resource_packs);
+                pending_changed = true;
+            }
+            if latest.raw("incompatibleResourcePacks") != Some(incompatible.as_str()) {
+                latest.set_raw("incompatibleResourcePacks", incompatible);
+                pending_changed = true;
+            }
+        }
+        Ok((latest, pending_changed))
+    }
+
+    fn commit_saved(&mut self, latest: ClientOptions) {
+        self.options = latest;
+        #[cfg(any(not(target_arch = "wasm32"), test))]
+        {
+            self.pending_clear_fullscreen_resolution = false;
+        }
+        self.pending_resource_pack_reconciliation = None;
+    }
+
     /// `Minecraft.<init>` and `onGameLoadFinished` both assign the marker and
     /// call `Options.save` unconditionally. Keep that lifecycle distinct from
     /// hotkey writes, whose no-change path deliberately avoids a rewrite.
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn save_started_cleanly(&mut self, clean: bool) -> Result<()> {
-        self.options.set_raw("startedCleanly", bool_text(clean));
-        self.options
+        let (mut latest, _) = self.load_latest_for_save()?;
+        latest.set_raw("startedCleanly", bool_text(clean));
+        latest
             .save(&self.path)
-            .with_context(|| format!("write {}", self.path.display()))
+            .with_context(|| format!("write {}", self.path.display()))?;
+        self.commit_saved(latest);
+        Ok(())
     }
 
     /// After the dirty marker has been saved, an incomplete previous startup
@@ -367,6 +409,7 @@ impl ClientOptionsFile {
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn clear_startup_fullscreen_resolution(&mut self) {
         self.options.fullscreen_resolution = None;
+        self.pending_clear_fullscreen_resolution = true;
     }
 
     /// Keep the in-memory `Options` lists synchronized with the startup
@@ -378,43 +421,54 @@ impl ClientOptionsFile {
         &mut self,
         reconciliation: &bbb_client_assets::ClientPackOptionsReconciliation,
     ) {
-        let resource_packs = serde_json::to_string(&reconciliation.resource_packs)
+        self.apply_resource_pack_lists(
+            &reconciliation.resource_packs,
+            &reconciliation.incompatible_resource_packs,
+        );
+    }
+
+    pub fn apply_resource_pack_lists(
+        &mut self,
+        resource_packs: &[String],
+        incompatible_resource_packs: &[String],
+    ) {
+        let resource_packs = serde_json::to_string(resource_packs)
             .expect("a list of strings is always valid JSON");
-        let incompatible = serde_json::to_string(&reconciliation.incompatible_resource_packs)
+        let incompatible = serde_json::to_string(incompatible_resource_packs)
             .expect("a list of strings is always valid JSON");
         self.options.set_raw("resourcePacks", &resource_packs);
         self.options
             .set_raw("incompatibleResourcePacks", &incompatible);
+        self.pending_resource_pack_reconciliation = Some((resource_packs, incompatible));
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn save_web_raw_overrides(&mut self, entries: &[(&str, &str)]) -> Result<bool> {
-        let mut changed = false;
+        let (mut latest, mut changed) = self.load_latest_for_save()?;
         for &(key, value) in entries {
-            let existing = self
-                .options
-                .raw(key)
-                .or_else(|| self.options.dynamic_raw(key));
+            let existing = latest.raw(key).or_else(|| latest.dynamic_raw(key));
             if existing != Some(value) {
-                self.options.set_raw(key, value);
+                latest.set_raw(key, value);
                 changed = true;
             }
         }
         if !changed {
+            self.options = latest;
             return Ok(false);
         }
-        self.options
+        latest
             .save(&self.path)
             .with_context(|| format!("write {}", self.path.display()))?;
+        self.commit_saved(latest);
         Ok(true)
     }
 
-    /// Apply the lines a hotkey changed, then rewrite the file. Nothing is
-    /// written when every value already reads that way, because Vanilla only
-    /// reaches `save` from a branch that actually flipped the field.
+    /// Apply the lines a hotkey changed into the latest stored options, then
+    /// rewrite the file. Reloading before writing preserves unrelated keys
+    /// saved concurrently by another tab or process, and failing writes leave
+    /// in-memory state untouched.
     pub fn apply(&mut self, writes: &[ClientOptionWrite]) -> Result<bool> {
-        let mut changed = false;
-        let mut enum_text = String::new();
+        let mut resolved = Vec::with_capacity(writes.len());
         for write in writes {
             let spec = client_option_spec(write.key)
                 .unwrap_or_else(|| panic!("{} is not a catalogued option key", write.key));
@@ -426,7 +480,7 @@ impl ClientOptionsFile {
                         "{} is not written as a boolean",
                         write.key
                     );
-                    bool_text(value)
+                    bool_text(value).to_owned()
                 }
                 ClientOptionValue::EnumId(value) => {
                     assert_eq!(
@@ -435,9 +489,7 @@ impl ClientOptionsFile {
                         "{} is not written as an enum id",
                         write.key
                     );
-                    enum_text.clear();
-                    enum_text.push_str(&value.to_string());
-                    enum_text.as_str()
+                    value.to_string()
                 }
                 ClientOptionValue::Text(value) => {
                     assert_eq!(
@@ -446,20 +498,27 @@ impl ClientOptionsFile {
                         "{} is not written as bare text",
                         write.key
                     );
-                    value
+                    value.to_owned()
                 }
             };
-            if self.options.raw(spec.key) != Some(text) {
-                self.options.set_raw(spec.key, text);
+            resolved.push((spec.key, text));
+        }
+
+        let (mut latest, mut changed) = self.load_latest_for_save()?;
+        for (key, text) in &resolved {
+            if latest.raw(key) != Some(text.as_str()) {
+                latest.set_raw(key, text);
                 changed = true;
             }
         }
         if !changed {
+            self.options = latest;
             return Ok(false);
         }
-        self.options
+        latest
             .save(&self.path)
             .with_context(|| format!("write {}", self.path.display()))?;
+        self.commit_saved(latest);
         Ok(true)
     }
 }
@@ -1084,6 +1143,37 @@ mod tests {
         let reloaded = ClientOptions::load(&path, ClientOptionHost::default()).unwrap();
         assert_eq!(reloaded.raw("lang"), Some("ja_jp"));
         assert_eq!(reloaded.dynamic_raw("soundCategory_master"), Some("0.5"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn concurrent_option_handles_merge_changed_keys_without_reverting_each_other() {
+        let path = unique_options_path("concurrent-merge");
+        let mut tab_one =
+            ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
+        let mut tab_two =
+            ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
+
+        assert!(tab_one
+            .apply(&[ClientOptionWrite {
+                key: "narrator",
+                value: ClientOptionValue::EnumId(2),
+            }])
+            .unwrap());
+        assert!(tab_two
+            .apply(&[ClientOptionWrite {
+                key: "advancedItemTooltips",
+                value: ClientOptionValue::Boolean(true),
+            }])
+            .unwrap());
+        assert!(tab_one
+            .save_web_raw_overrides(&[("lang", "ja_jp")])
+            .unwrap());
+
+        let reloaded = ClientOptions::load(&path, ClientOptionHost::default()).unwrap();
+        assert_eq!(reloaded.raw("narrator"), Some("2"));
+        assert_eq!(reloaded.raw("advancedItemTooltips"), Some("true"));
+        assert_eq!(reloaded.raw("lang"), Some("ja_jp"));
         let _ = fs::remove_file(path);
     }
 }

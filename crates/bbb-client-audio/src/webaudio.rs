@@ -34,10 +34,11 @@ use crate::{
         IncrementalOggDecoder, MAX_AUDIO_COMPRESSED_BYTES, MAX_AUDIO_DURATION_SECONDS,
         MAX_AUDIO_SAMPLE_RATE, MAX_STATIC_SOUND_DECODED_BYTES, SOFTWARE_DECODE_SLICE_FRAMES,
     },
-    AmbientLoopSoundCommand, AudioCategory, AudioChannelObservation, AudioCommand,
-    AudioDeviceObservation, AudioDevicePoll, AudioPlaybackEvent, AudioPreloadObservation,
-    AudioPreloadRequest, AudioResidencyObservation, PlayPositionedSoundCommand, ResolvedSound,
-    StopJukeboxSongCommand, StopSoundCommand, TickEntitySoundPositionsCommand,
+    is_sound_device_default, AmbientLoopSoundCommand, AudioCategory, AudioChannelObservation,
+    AudioCommand, AudioDeviceObservation, AudioDevicePoll, AudioPlaybackEvent,
+    AudioPreloadObservation, AudioPreloadRequest, AudioResidencyObservation,
+    PlayPositionedSoundCommand, ResolvedSound, StopJukeboxSongCommand, StopSoundCommand,
+    TickEntitySoundPositionsCommand,
 };
 
 type WebAudioWorkDispatcher = fn(Box<dyn FnOnce() + Send + 'static>);
@@ -173,8 +174,182 @@ enum WebSoundHandle {
     Stopped,
 }
 
+#[derive(Default)]
+struct WebAudioDeviceState {
+    selected_device: Option<String>,
+    default_device: Option<String>,
+    available_device_count: usize,
+    preferred_fallbacks: u64,
+    last_error: Option<String>,
+    pending_poll_error: Option<String>,
+    observation_changed: bool,
+    selection_in_flight: bool,
+    selection_attempted: bool,
+}
+
+impl WebAudioDeviceState {
+    fn record_fallback(&mut self, message: String) {
+        self.preferred_fallbacks = self.preferred_fallbacks.saturating_add(1);
+        self.last_error = Some(message.clone());
+        self.pending_poll_error = Some(message);
+        self.observation_changed = true;
+        self.selection_in_flight = false;
+    }
+}
+
+fn resolve_web_audio_output_device<'a>(
+    preferred: &str,
+    outputs: &'a [(String, String)],
+) -> Option<(&'a str, &'a str)> {
+    outputs
+        .iter()
+        .find(|(id, _)| id == preferred)
+        .or_else(|| {
+            outputs
+                .iter()
+                .find(|(_, label)| !label.is_empty() && label == preferred)
+        })
+        .or_else(|| {
+            outputs
+                .iter()
+                .find(|(_, label)| !label.is_empty() && label.eq_ignore_ascii_case(preferred))
+        })
+        .map(|(id, label)| (id.as_str(), label.as_str()))
+}
+
+async fn apply_preferred_web_audio_device(
+    ctx: AudioContext,
+    preferred: String,
+    device_state: Rc<RefCell<WebAudioDeviceState>>,
+) {
+    let set_sink_id = js_sys::Reflect::get(&ctx, &JsValue::from_str("setSinkId"))
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok());
+    let Some(set_sink_id) = set_sink_id else {
+        device_state.borrow_mut().record_fallback(format!(
+            "configured audio output device '{preferred}' cannot be selected: browser AudioContext.setSinkId is unavailable; using default output"
+        ));
+        return;
+    };
+
+    let media_devices = web_sys::window()
+        .and_then(|window| js_sys::Reflect::get(&window, &JsValue::from_str("navigator")).ok())
+        .and_then(|navigator| {
+            js_sys::Reflect::get(&navigator, &JsValue::from_str("mediaDevices")).ok()
+        });
+    let enumerate_fn = media_devices.as_ref().and_then(|devices| {
+        js_sys::Reflect::get(devices, &JsValue::from_str("enumerateDevices"))
+            .ok()
+            .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+    });
+    let (Some(media_devices), Some(enumerate_fn)) = (media_devices, enumerate_fn) else {
+        device_state.borrow_mut().record_fallback(format!(
+            "configured audio output device '{preferred}' cannot be resolved: navigator.mediaDevices.enumerateDevices is unavailable; using default output"
+        ));
+        return;
+    };
+
+    let devices_promise = match enumerate_fn
+        .call0(&media_devices)
+        .and_then(|value| value.dyn_into::<Promise>())
+    {
+        Ok(promise) => promise,
+        Err(err) => {
+            device_state.borrow_mut().record_fallback(format!(
+                "failed to enumerate browser audio outputs for '{preferred}': {err:?}; using default output"
+            ));
+            return;
+        }
+    };
+    let devices_value = match JsFuture::from(devices_promise).await {
+        Ok(value) => value,
+        Err(err) => {
+            device_state.borrow_mut().record_fallback(format!(
+                "browser audio output enumeration rejected for '{preferred}': {err:?}; using default output"
+            ));
+            return;
+        }
+    };
+
+    let mut outputs = Vec::new();
+    let mut default_label = None;
+    let array = js_sys::Array::from(&devices_value);
+    for idx in 0..array.length() {
+        let item = array.get(idx);
+        let kind = js_sys::Reflect::get(&item, &JsValue::from_str("kind"))
+            .ok()
+            .and_then(|v| v.as_string());
+        if kind.as_deref() != Some("audiooutput") {
+            continue;
+        }
+        let device_id = js_sys::Reflect::get(&item, &JsValue::from_str("deviceId"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        let label = js_sys::Reflect::get(&item, &JsValue::from_str("label"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        if device_id == "default" && !label.is_empty() {
+            default_label = Some(label.clone());
+        }
+        outputs.push((device_id, label));
+    }
+
+    {
+        let mut state = device_state.borrow_mut();
+        state.available_device_count = outputs.len();
+        if let Some(default_label) = default_label {
+            state.default_device = Some(default_label);
+        }
+    }
+
+    let Some((sink_id, label)) = resolve_web_audio_output_device(&preferred, &outputs) else {
+        device_state.borrow_mut().record_fallback(format!(
+            "configured audio output device '{preferred}' was not found among {} browser audio outputs; using default output",
+            outputs.len()
+        ));
+        return;
+    };
+    let display_name = if label.is_empty() {
+        sink_id.to_owned()
+    } else {
+        label.to_owned()
+    };
+
+    let set_sink_promise = match set_sink_id
+        .call1(&ctx, &JsValue::from_str(sink_id))
+        .and_then(|value| value.dyn_into::<Promise>())
+    {
+        Ok(promise) => promise,
+        Err(err) => {
+            device_state.borrow_mut().record_fallback(format!(
+                "failed to select browser audio output '{preferred}': {err:?}; using default output"
+            ));
+            return;
+        }
+    };
+    match JsFuture::from(set_sink_promise).await {
+        Ok(_) => {
+            let mut state = device_state.borrow_mut();
+            state.selected_device = Some(display_name);
+            state.last_error = None;
+            state.pending_poll_error = None;
+            state.observation_changed = true;
+            state.selection_in_flight = false;
+        }
+        Err(err) => {
+            device_state.borrow_mut().record_fallback(format!(
+                "browser rejected audio output '{preferred}': {err:?}; using default output"
+            ));
+        }
+    }
+}
+
 pub struct WebAudioRuntime {
     ctx: Option<AudioContext>,
+    preferred_device: Option<String>,
+    device_state: Rc<RefCell<WebAudioDeviceState>>,
     directional_audio: bool,
     scheduler: VoiceScheduler<WebSoundHandle>,
     resource_generation: u64,
@@ -190,10 +365,20 @@ pub struct WebAudioRuntime {
 }
 
 impl WebAudioRuntime {
-    pub fn new_web(directional_audio: bool, resource_generation: u64) -> Result<Self> {
+    // Vanilla `SoundEngine.loadLibrary` (`SoundEngine.java:101-106`): forward
+    // non-default `soundDevice` to the audio backend and expose fallback state.
+    pub fn new_web(
+        preferred_device: &str,
+        directional_audio: bool,
+        resource_generation: u64,
+    ) -> Result<Self> {
         let ctx = AudioContext::new().ok();
-        Ok(Self {
+        let preferred_device =
+            (!is_sound_device_default(preferred_device)).then(|| preferred_device.to_owned());
+        let mut runtime = Self {
             ctx,
+            preferred_device,
+            device_state: Rc::new(RefCell::new(WebAudioDeviceState::default())),
             directional_audio,
             scheduler: VoiceScheduler::new(AudioChannelLimits::from_mono_sources(
                 WEB_LOGICAL_MONO_SOURCES,
@@ -211,13 +396,37 @@ impl WebAudioRuntime {
             pending_preload_keys: HashSet::new(),
             queued_preload_keys: VecDeque::new(),
             completed_decodes: Rc::new(RefCell::new(VecDeque::new())),
-        })
+        };
+        runtime.maybe_apply_preferred_device();
+        Ok(runtime)
+    }
+
+    fn maybe_apply_preferred_device(&mut self) {
+        let Some(preferred) = self.preferred_device.clone() else {
+            return;
+        };
+        let Some(ctx) = self.ctx.clone() else {
+            return;
+        };
+        {
+            let mut state = self.device_state.borrow_mut();
+            if state.selection_in_flight || state.selection_attempted {
+                return;
+            }
+            state.selection_in_flight = true;
+            state.selection_attempted = true;
+        }
+        let device_state = Rc::clone(&self.device_state);
+        spawn_local(async move {
+            apply_preferred_web_audio_device(ctx, preferred, device_state).await;
+        });
     }
 
     pub fn resume_context(&mut self) {
         if self.ctx.is_none() {
             self.ctx = AudioContext::new().ok();
         }
+        self.maybe_apply_preferred_device();
         if let Some(ctx) = &self.ctx {
             if ctx.state() == AudioContextState::Suspended {
                 if let Ok(promise) = ctx.resume() {
@@ -264,16 +473,26 @@ impl WebAudioRuntime {
     }
 
     pub fn audio_device_observation(&self) -> Option<AudioDeviceObservation> {
-        let state = self
+        let ctx_state = self
             .ctx
             .as_ref()
             .map(|ctx| format!("WebAudio ({:?})", ctx.state()))
             .unwrap_or_else(|| "WebAudio (unavailable)".to_string());
+        let state = self.device_state.borrow();
+        let current_device = state
+            .selected_device
+            .clone()
+            .unwrap_or_else(|| ctx_state.clone());
+        let default_device = state.default_device.clone().unwrap_or(ctx_state);
         Some(AudioDeviceObservation {
-            preferred_device: None,
-            current_device: Some(state.clone()),
-            default_device: Some(state),
-            available_device_count: usize::from(self.ctx.is_some()),
+            preferred_device: self.preferred_device.clone(),
+            current_device: Some(current_device),
+            default_device: Some(default_device),
+            available_device_count: state
+                .available_device_count
+                .max(usize::from(self.ctx.is_some())),
+            preferred_fallbacks: state.preferred_fallbacks,
+            last_error: state.last_error.clone(),
             requested_directional_audio: self.directional_audio,
             hrtf_extension: self.directional_audio,
             hrtf_specifiers: i32::from(self.directional_audio),
@@ -289,7 +508,14 @@ impl WebAudioRuntime {
         self.expire_stale_pending_sounds();
         self.drain_completed_decodes();
         self.activate_deferred_sounds();
-        AudioDevicePoll::default()
+        let mut state = self.device_state.borrow_mut();
+        let observation_changed = std::mem::take(&mut state.observation_changed);
+        let error = state.pending_poll_error.take();
+        AudioDevicePoll {
+            reload_reason: None,
+            error,
+            observation_changed,
+        }
     }
 
     pub fn poll_audio_preload(&mut self) -> bool {
@@ -300,6 +526,7 @@ impl WebAudioRuntime {
         if self.ctx.is_none() {
             self.ctx = AudioContext::new().ok();
         }
+        self.maybe_apply_preferred_device();
         let generation = self.resource_generation;
         requests.retain(|req| req.resource_generation == generation);
         requests.sort_by(|a, b| {

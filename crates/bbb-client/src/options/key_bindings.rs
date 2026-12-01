@@ -99,21 +99,16 @@ pub(crate) fn native_scancode(native: NativeKeyCode) -> Option<i32> {
 /// GLFW zero-based numbering (`MouseButton::Back` = 3, `Forward` = 4,
 /// `Other(5..=7)` = `key.mouse.6..=8`).
 pub(crate) fn normalize_mouse_button(button: MouseButton) -> MouseButton {
-    match button {
-        MouseButton::Other(other) => {
-            #[cfg(target_os = "linux")]
-            {
-                if (10..=12).contains(&other) {
-                    return MouseButton::Other(other - 5);
-                }
-                if (0x117..=0x119).contains(&other) {
-                    return MouseButton::Other(5 + (other - 0x117));
-                }
-            }
-            MouseButton::Other(other)
+    #[cfg(target_os = "linux")]
+    if let MouseButton::Other(other) = button {
+        if (10..=12).contains(&other) {
+            return MouseButton::Other(other - 5);
         }
-        other => other,
+        if (0x117..=0x119).contains(&other) {
+            return MouseButton::Other(5 + (other - 0x117));
+        }
     }
+    button
 }
 
 fn mouse_button_for_glfw(value: i32) -> Option<MouseButton> {
@@ -291,7 +286,7 @@ pub fn bound_key_display_keys(
         .collect()
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(test)]
 pub fn rebound_keys(options: &ClientOptions) -> Vec<(&'static str, BoundKey)> {
     VANILLA_KEY_MAPPINGS
         .iter()

@@ -228,15 +228,19 @@ impl NativeAudioRuntime {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn load_web(
         roots: &PackRoots,
+        preferred_device: &str,
         directional_audio: bool,
         volume_settings: AudioVolumeSettings,
     ) -> Result<Self> {
         let catalog = load_native_sound_catalog(roots)?;
         let registry = SoundEventRegistry::vanilla_26_1();
         let jukebox_registry = JukeboxSongRegistry::vanilla_26_1();
-        let playback =
-            AudioPlaybackBackend::new_web(directional_audio, catalog.resource_generation())
-                .context("initialize WebAudio runtime")?;
+        let playback = AudioPlaybackBackend::new_web(
+            preferred_device,
+            directional_audio,
+            catalog.resource_generation(),
+        )
+        .context("initialize WebAudio runtime")?;
         let mut counters = AudioCounters {
             enabled: true,
             catalog_events: catalog.len(),

@@ -85,6 +85,34 @@ fn hotbar_preset_activators_save_and_load_with_infinite_materials() {
 }
 
 #[test]
+fn failed_hotbar_preset_save_does_not_display_saved_overlay() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let commands = Some(tx);
+    let mut input = ClientInputState::new(true);
+    let unwritable_dir = unique_input_temp_dir("hotbar-save-fail");
+    std::fs::create_dir_all(&unwritable_dir).unwrap();
+    input.set_hotbar_preset_store_path(unwritable_dir.clone());
+    let mut counters = NetCounters::default();
+    let mut world = WorldStore::new();
+    set_player_abilities(&mut world, false, true);
+    equip_player_slot(&mut world, 0, 1, 64);
+
+    for code in [KeyCode::KeyC, KeyCode::Digit1] {
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(code),
+            ElementState::Pressed,
+        );
+    }
+    assert!(world.action_bar().is_none());
+    assert!(rx.try_recv().is_err());
+    let _ = std::fs::remove_dir_all(unwritable_dir);
+}
+
+#[test]
 fn hotbar_preset_activators_fall_through_to_slot_select_without_instabuild() {
     let (tx, mut rx) = mpsc::channel(8);
     let commands = Some(tx);

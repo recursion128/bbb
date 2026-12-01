@@ -1,7 +1,8 @@
 //! User-provided local `.zip` resource pack mounting (drag-and-drop, file picker, `?pack=` URL).
 
 use std::{
-    path::PathBuf,
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -11,7 +12,9 @@ use std::{
 #[cfg(target_arch = "wasm32")]
 use anyhow::Context;
 use anyhow::{bail, Result};
-use bbb_client_assets::{virtual_store, PackRoots};
+use bbb_client_assets::{
+    virtual_store, ClientPackCompatibility, PackRoots, SelectedClientPack, SelectedClientPackStack,
+};
 
 #[cfg(target_arch = "wasm32")]
 use crate::simulation::commands::LoopWake;
@@ -33,9 +36,24 @@ static NEXT_WEB_USER_PACK_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct WebUserPackRegistry {
     vanilla_roots: PackRoots,
+    clear_roots: PackRoots,
     base_roots: PackRoots,
     mounted: Vec<MountedWebPack>,
     mounted_bytes: usize,
+}
+
+pub(crate) struct WebStartupPackCandidate {
+    pub(crate) source_url: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WebStartupPackReconciliation {
+    pub(crate) resource_packs: Vec<String>,
+    pub(crate) incompatible_resource_packs: Vec<String>,
+    pub(crate) removed_missing: Vec<String>,
+    pub(crate) removed_incompatible: Vec<String>,
+    pub(crate) became_compatible: Vec<String>,
 }
 
 pub(super) struct WebUserPackChange {
@@ -54,9 +72,44 @@ impl Drop for MountedWebPack {
     }
 }
 
+struct StagedStartupCandidate {
+    source_url: String,
+    file_name: String,
+    mounted: MountedWebPack,
+    compatibility: ClientPackCompatibility,
+}
+
+impl StagedStartupCandidate {
+    fn matches_stored_id(&self, stored_id: &str) -> bool {
+        stored_id == self.source_url
+            || stored_id == self.file_name
+            || stored_id.strip_prefix("file/") == Some(self.file_name.as_str())
+            || stored_id.strip_prefix("file/") == Some(self.source_url.as_str())
+    }
+}
+
+fn startup_pack_file_name(source_url: &str) -> String {
+    let without_query = source_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(source_url)
+        .trim();
+    let segment = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(without_query)
+        .trim();
+    if segment.is_empty() {
+        format!("{}.zip", sanitize_pack_stem(source_url))
+    } else {
+        segment.to_owned()
+    }
+}
+
 impl WebUserPackRegistry {
     pub(crate) fn new(vanilla_roots: PackRoots) -> Self {
         Self {
+            clear_roots: vanilla_roots.clone(),
             base_roots: vanilla_roots.clone(),
             vanilla_roots,
             mounted: Vec::new(),
@@ -70,6 +123,259 @@ impl WebUserPackRegistry {
 
     pub(super) fn remaining_bytes(&self) -> usize {
         MAX_WEB_USER_PACK_BYTES - self.mounted_bytes
+    }
+
+    /// Reconciles startup browser packs against stored `resourcePacks` and
+    /// `incompatibleResourcePacks` (`Options.java:1825-1851`).
+    ///
+    /// When `stored_resource_packs` is empty, every valid fetched candidate is
+    /// mounted in URL order. Otherwise, built-in packs (`programmer_art`,
+    /// `high_contrast`) and fetched candidates are selected, ordered, and
+    /// compatibility-checked strictly according to the stored lists.
+    pub(crate) fn apply_startup_packs(
+        &mut self,
+        candidates: Vec<WebStartupPackCandidate>,
+        stored_resource_packs: &[String],
+        stored_incompatible_resource_packs: &[String],
+    ) -> Result<Option<WebStartupPackReconciliation>> {
+        if stored_resource_packs.is_empty() {
+            for candidate in candidates {
+                match self.prepare_mount(&candidate.source_url, candidate.bytes) {
+                    Ok(Some(change)) => self.publish(change),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            pack = %candidate.source_url,
+                            %error,
+                            "rejected startup Web resource pack"
+                        );
+                    }
+                }
+            }
+            return Ok(None);
+        }
+
+        let mut staged_candidates: Vec<StagedStartupCandidate> = Vec::new();
+        let mut staged_bytes = self.mounted_bytes;
+        for candidate in candidates {
+            if candidate.bytes.is_empty() {
+                tracing::warn!(pack = %candidate.source_url, "ignoring empty startup Web resource pack");
+                continue;
+            }
+            let remaining = MAX_WEB_USER_PACK_BYTES.saturating_sub(staged_bytes);
+            if let Err(error) = check_pack_size(candidate.bytes.len() as u64, remaining) {
+                tracing::warn!(pack = %candidate.source_url, %error, "ignoring oversized startup Web resource pack");
+                continue;
+            }
+            if staged_candidates.iter().any(|existing| {
+                existing.mounted.len == candidate.bytes.len()
+                    && virtual_store::get_virtual_file(&existing.mounted.path)
+                        .is_some_and(|raw| raw.as_ref() == candidate.bytes.as_slice())
+            }) {
+                continue;
+            }
+            let seq = NEXT_WEB_USER_PACK_ID.fetch_add(1, Ordering::Relaxed);
+            let stem = sanitize_pack_stem(&candidate.source_url);
+            let mounted = MountedWebPack {
+                path: PathBuf::from(format!("{WEB_USER_PACKS_ROOT}/{seq}-{stem}.zip")),
+                len: candidate.bytes.len(),
+            };
+            virtual_store::insert_virtual_file(&mounted.path, Arc::from(candidate.bytes));
+            match SelectedClientPack::startup(staged_candidates.len(), mounted.path.clone()) {
+                Ok(pack) => {
+                    staged_bytes = staged_bytes.saturating_add(mounted.len);
+                    staged_candidates.push(StagedStartupCandidate {
+                        file_name: startup_pack_file_name(&candidate.source_url),
+                        source_url: candidate.source_url,
+                        mounted,
+                        compatibility: pack.compatibility,
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        pack = %candidate.source_url,
+                        %error,
+                        "ignoring invalid startup Web resource pack"
+                    );
+                }
+            }
+        }
+
+        let builtin_requests: Vec<String> = stored_resource_packs
+            .iter()
+            .filter(|id| matches!(id.as_str(), "programmer_art" | "high_contrast"))
+            .cloned()
+            .collect();
+        let mut available_builtins: BTreeMap<String, (PathBuf, ClientPackCompatibility)> =
+            BTreeMap::new();
+        if !builtin_requests.is_empty() {
+            let discovered = SelectedClientPackStack::from_options_repository(
+                &self.vanilla_roots,
+                Path::new("/__bbb_mem__/resourcepacks"),
+                &builtin_requests,
+                &builtin_requests,
+            )?;
+            for pack in discovered.selected_packs.packs() {
+                if pack.id != "vanilla" {
+                    available_builtins
+                        .insert(pack.id.clone(), (pack.root.clone(), pack.compatibility));
+                }
+            }
+        }
+
+        enum SelectedBrowserPack {
+            BuiltIn { id: String, root: PathBuf },
+            Candidate(usize),
+        }
+
+        let mut selected_order: Vec<SelectedBrowserPack> = Vec::new();
+        let mut selected_ids: HashSet<String> = HashSet::from(["vanilla".to_owned()]);
+        let mut retained = Vec::new();
+        let mut incompatible = stored_incompatible_resource_packs.to_vec();
+        let mut removed_missing = Vec::new();
+        let mut removed_incompatible = Vec::new();
+        let mut became_compatible = Vec::new();
+
+        for stored_id in stored_resource_packs {
+            if stored_id == "vanilla" {
+                retained.push(stored_id.clone());
+                continue;
+            }
+            let matched = if let Some((root, compatibility)) = available_builtins.get(stored_id) {
+                Some((
+                    stored_id.clone(),
+                    *compatibility,
+                    SelectedBrowserPack::BuiltIn {
+                        id: stored_id.clone(),
+                        root: root.clone(),
+                    },
+                ))
+            } else {
+                staged_candidates
+                    .iter()
+                    .enumerate()
+                    .find(|(_, candidate)| candidate.matches_stored_id(stored_id))
+                    .map(|(idx, candidate)| {
+                        (
+                            format!("file/{}", candidate.file_name),
+                            candidate.compatibility,
+                            SelectedBrowserPack::Candidate(idx),
+                        )
+                    })
+            };
+
+            let Some((canonical_id, compatibility, entry)) = matched else {
+                removed_missing.push(stored_id.clone());
+                continue;
+            };
+
+            let accepted_incompatible = incompatible.iter().any(|id| id == stored_id);
+            if compatibility != ClientPackCompatibility::Compatible && !accepted_incompatible {
+                removed_incompatible.push(stored_id.clone());
+                continue;
+            }
+            if compatibility == ClientPackCompatibility::Compatible && accepted_incompatible {
+                if let Some(pos) = incompatible.iter().position(|id| id == stored_id) {
+                    incompatible.remove(pos);
+                }
+                became_compatible.push(stored_id.clone());
+            }
+
+            retained.push(stored_id.clone());
+            if selected_ids.insert(canonical_id) {
+                selected_order.push(entry);
+            }
+        }
+
+        let mut seen_candidate = false;
+        let mut interleaved = false;
+        let mut selected_builtin_ids = Vec::new();
+        for entry in &selected_order {
+            match entry {
+                SelectedBrowserPack::BuiltIn { id, .. } => {
+                    selected_builtin_ids.push(id.clone());
+                    if seen_candidate {
+                        interleaved = true;
+                    }
+                }
+                SelectedBrowserPack::Candidate(_) => seen_candidate = true,
+            }
+        }
+
+        let builtin_only_stack = if selected_builtin_ids.is_empty() {
+            self.vanilla_roots
+                .selected_client_packs()
+                .ok_or_else(|| anyhow::anyhow!("web roots have no selected client pack stack"))?
+                .clone()
+        } else {
+            SelectedClientPackStack::from_options_repository(
+                &self.vanilla_roots,
+                Path::new("/__bbb_mem__/resourcepacks"),
+                &selected_builtin_ids,
+                &selected_builtin_ids,
+            )?
+            .selected_packs
+        };
+        let clear_roots = self
+            .vanilla_roots
+            .clone()
+            .with_selected_client_packs(builtin_only_stack.clone())?;
+
+        let mut selected_candidate_indices = Vec::new();
+        let stack = if !interleaved {
+            let mut stack = builtin_only_stack;
+            for entry in &selected_order {
+                if let SelectedBrowserPack::Candidate(idx) = *entry {
+                    selected_candidate_indices.push(idx);
+                    stack = stack.with_startup_pack(staged_candidates[idx].mounted.path.clone())?;
+                }
+            }
+            stack
+        } else {
+            let mut stack = self
+                .vanilla_roots
+                .selected_client_packs()
+                .ok_or_else(|| anyhow::anyhow!("web roots have no selected client pack stack"))?
+                .clone();
+            for entry in &selected_order {
+                match entry {
+                    SelectedBrowserPack::BuiltIn { root, .. } => {
+                        stack = stack.with_startup_pack(root.clone())?;
+                    }
+                    SelectedBrowserPack::Candidate(idx) => {
+                        selected_candidate_indices.push(*idx);
+                        stack =
+                            stack.with_startup_pack(staged_candidates[*idx].mounted.path.clone())?;
+                    }
+                }
+            }
+            stack
+        };
+
+        let mut staged_slots: Vec<Option<StagedStartupCandidate>> =
+            staged_candidates.into_iter().map(Some).collect();
+        let mut mounted = Vec::with_capacity(selected_candidate_indices.len());
+        let mut mounted_bytes = 0usize;
+        for idx in selected_candidate_indices {
+            if let Some(candidate) = staged_slots[idx].take() {
+                mounted_bytes = mounted_bytes.saturating_add(candidate.mounted.len);
+                mounted.push(candidate.mounted);
+            }
+        }
+        drop(staged_slots);
+
+        self.clear_roots = clear_roots;
+        self.base_roots = self.vanilla_roots.clone().with_selected_client_packs(stack)?;
+        self.mounted = mounted;
+        self.mounted_bytes = mounted_bytes;
+
+        Ok(Some(WebStartupPackReconciliation {
+            resource_packs: retained,
+            incompatible_resource_packs: incompatible,
+            removed_missing,
+            removed_incompatible,
+            became_compatible,
+        }))
     }
 
     pub(super) fn prepare_mount(
@@ -111,7 +417,7 @@ impl WebUserPackRegistry {
 
     pub(super) fn prepare_clear(&self) -> Option<WebUserPackChange> {
         (!self.mounted.is_empty()).then(|| WebUserPackChange {
-            roots: self.vanilla_roots.clone(),
+            roots: self.clear_roots.clone(),
             mounted: None,
         })
     }
@@ -464,11 +770,12 @@ pub(super) async fn mount_startup_pack_urls(
     window: &web_sys::Window,
     registry: &mut WebUserPackRegistry,
     urls: &[String],
-) {
-    if urls.is_empty() {
-        return;
-    }
+    stored_resource_packs: &[String],
+    stored_incompatible_resource_packs: &[String],
+) -> Option<WebStartupPackReconciliation> {
     let mut summary = PackSelectionSummary::default();
+    let mut candidates = Vec::with_capacity(urls.len());
+    let mut remaining_budget = registry.remaining_bytes();
     for url in urls {
         let fetch_url = startup_pack_fetch_url(window, url);
         let outcome = async {
@@ -476,7 +783,6 @@ pub(super) async fn mount_startup_pack_urls(
             let stream = response
                 .body()
                 .context("resource pack response has no body")?;
-            let remaining_bytes = registry.remaining_bytes();
             if let Some(len) = response
                 .headers()
                 .get("content-length")
@@ -484,25 +790,44 @@ pub(super) async fn mount_startup_pack_urls(
                 .flatten()
                 .and_then(|value| value.parse().ok())
             {
-                if let Err(error) = check_pack_size(len, remaining_bytes) {
+                if let Err(error) = check_pack_size(len, remaining_budget) {
                     let _ = JsFuture::from(stream.cancel()).await;
                     return Err(error);
                 }
             }
-            let bytes = read_pack_stream(stream, remaining_bytes).await?;
-            if let Some(change) = registry.prepare_mount(url, bytes)? {
-                registry.publish(change);
-                Ok(true)
-            } else {
-                Ok(false)
-            }
+            let bytes = read_pack_stream(stream, remaining_budget).await?;
+            remaining_budget = remaining_budget.saturating_sub(bytes.len());
+            Ok(bytes)
         }
         .await;
-        summary.record(url, outcome);
+        match outcome {
+            Ok(bytes) => {
+                candidates.push(WebStartupPackCandidate {
+                    source_url: url.clone(),
+                    bytes,
+                });
+                summary.record(url, Ok(true));
+            }
+            Err(error) => summary.record(url, Err(error)),
+        }
     }
-    if let Some(status) = window.document().as_ref().and_then(pack_status) {
-        summary.display(&status);
+    let reconciliation = match registry.apply_startup_packs(
+        candidates,
+        stored_resource_packs,
+        stored_incompatible_resource_packs,
+    ) {
+        Ok(reconciliation) => reconciliation,
+        Err(error) => {
+            tracing::warn!(%error, "failed to apply stored browser resource pack options");
+            None
+        }
+    };
+    if !urls.is_empty() {
+        if let Some(status) = window.document().as_ref().and_then(pack_status) {
+            summary.display(&status);
+        }
     }
+    reconciliation
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -633,5 +958,109 @@ mod tests {
 
         mount(&mut registry, first);
         assert_eq!(label(registry.base_roots()), "First");
+    }
+
+    fn language_pack_with_format(translation: &str, format: u32) -> Vec<u8> {
+        let mcmeta = if format > 64 {
+            format!(r#"{{"pack":{{"description":"pack","min_format":[{format},0],"max_format":[{format},0]}}}}"#)
+        } else {
+            format!(r#"{{"pack":{{"description":"pack","pack_format":{format}}}}}"#)
+        };
+        make_zip(&[
+            ("pack.mcmeta", mcmeta.as_bytes()),
+            (
+                "assets/minecraft/lang/en_us.json",
+                format!(r#"{{"menu.singleplayer":"{translation}"}}"#).as_bytes(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn browser_startup_reconciles_stored_pack_selection_order_builtins_and_incompatibility() {
+        let builtin_hc = language_pack("HighContrast");
+        let vanilla_bundle = make_zip(&[
+            (
+                "pack.mcmeta",
+                br#"{"pack":{"description":"vanilla","min_format":[84,0],"max_format":[84,0]}}"#,
+            ),
+            (
+                "assets/minecraft/lang/en_us.json",
+                br#"{"menu.singleplayer":"Vanilla"}"#,
+            ),
+            ("assets/minecraft/resourcepacks/high_contrast.zip", &builtin_hc),
+        ]);
+        let vanilla_roots =
+            PackRoots::from_web_bundle(Arc::from(vanilla_bundle), None, None).unwrap();
+        let label = |roots: &PackRoots| {
+            roots
+                .load_language_catalog("en_us")
+                .unwrap()
+                .get_or_key("menu.singleplayer")
+                .to_owned()
+        };
+
+        // Case 1: Stored order reorders URL packs, enables built-in high_contrast,
+        // rejects unapproved incompatible pack, and cleans became-compatible approval.
+        let mut registry = WebUserPackRegistry::new(vanilla_roots.clone());
+        let reconciliation = registry
+            .apply_startup_packs(
+                vec![
+                    WebStartupPackCandidate {
+                        source_url: "/packs/alpha.zip".into(),
+                        bytes: language_pack("Alpha"),
+                    },
+                    WebStartupPackCandidate {
+                        source_url: "/packs/beta.zip".into(),
+                        bytes: language_pack("Beta"),
+                    },
+                    WebStartupPackCandidate {
+                        source_url: "/packs/legacy.zip".into(),
+                        bytes: language_pack_with_format("Legacy", 63),
+                    },
+                ],
+                &[
+                    "vanilla".into(),
+                    "file/beta.zip".into(),
+                    "high_contrast".into(),
+                    "alpha.zip".into(),
+                    "file/legacy.zip".into(),
+                    "file/missing.zip".into(),
+                ],
+                &["alpha.zip".into()],
+            )
+            .unwrap()
+            .expect("stored list reconciliation");
+        assert_eq!(label(registry.base_roots()), "Alpha");
+        assert_eq!(
+            reconciliation.resource_packs,
+            vec!["vanilla", "file/beta.zip", "high_contrast", "alpha.zip"]
+        );
+        assert!(reconciliation.incompatible_resource_packs.is_empty());
+        assert_eq!(reconciliation.removed_missing, vec!["file/missing.zip"]);
+        assert_eq!(reconciliation.removed_incompatible, vec!["file/legacy.zip"]);
+        assert_eq!(reconciliation.became_compatible, vec!["alpha.zip"]);
+
+        // Clearing user packs keeps the stored built-in pack active.
+        let clear = registry.prepare_clear().unwrap();
+        registry.publish(clear);
+        assert_eq!(label(registry.base_roots()), "HighContrast");
+
+        // Case 2: Approving an incompatible pack in incompatibleResourcePacks mounts it.
+        let mut approved_registry = WebUserPackRegistry::new(vanilla_roots);
+        let approved = approved_registry
+            .apply_startup_packs(
+                vec![WebStartupPackCandidate {
+                    source_url: "/packs/legacy.zip".into(),
+                    bytes: language_pack_with_format("Legacy", 63),
+                }],
+                &["vanilla".into(), "file/legacy.zip".into()],
+                &["file/legacy.zip".into()],
+            )
+            .unwrap()
+            .expect("approved incompatible reconciliation");
+        assert_eq!(label(approved_registry.base_roots()), "Legacy");
+        assert_eq!(approved.resource_packs, vec!["vanilla", "file/legacy.zip"]);
+        assert_eq!(approved.incompatible_resource_packs, vec!["file/legacy.zip"]);
+        assert!(approved.removed_incompatible.is_empty());
     }
 }

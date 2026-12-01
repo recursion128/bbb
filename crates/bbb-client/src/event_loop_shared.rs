@@ -697,6 +697,20 @@ fn should_read_clipboard_for_key_event(
         && !modifiers.alt_key()
 }
 
+/// Shared keyboard-command translation used by both winit window events and
+/// the browser IME proxy so key dispatch rules live in one owner.
+pub(crate) fn translated_key_command(
+    physical_key: PhysicalKey,
+    state: ElementState,
+    clipboard_text: Option<String>,
+) -> SimulationCommand {
+    SimulationCommand::Key {
+        physical_key,
+        state,
+        clipboard_text,
+    }
+}
+
 /// Translates winit window events into `SimulationCommand`s.
 pub(crate) fn enqueue_simulation_window_event(
     event: &WindowEvent,
@@ -777,11 +791,7 @@ pub(crate) fn enqueue_simulation_window_event(
                 clipboard.get_debug_clipboard_text()
             })
             .flatten();
-            SimulationCommand::Key {
-                physical_key: event.physical_key,
-                state: event.state,
-                clipboard_text,
-            }
+            translated_key_command(event.physical_key, event.state, clipboard_text)
         }
         WindowEvent::Ime(Ime::Preedit(text, cursor_range)) => SimulationCommand::ImePreedit {
             text: text.clone(),

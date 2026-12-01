@@ -2347,10 +2347,12 @@ fn handle_creative_hotbar_preset_key(
             Ok(items) => items,
             Err(CreativeHotbarPresetError::NoInfiniteMaterials) => return false,
         };
-        if let Err(err) = store.save_preset(index, items, world) {
-            tracing::warn!(?err, "failed to save hotbar preset");
+        match store.save_preset(index, items, world) {
+            Ok(()) => world.set_creative_hotbar_preset_saved_overlay(index),
+            Err(err) => {
+                tracing::warn!(?err, "failed to save hotbar preset");
+            }
         }
-        world.set_creative_hotbar_preset_saved_overlay(index);
         true
     }
 }

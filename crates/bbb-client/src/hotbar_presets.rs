@@ -139,10 +139,11 @@ impl HotbarPresetStore {
             )
             .collect();
 
-        let path = self.path.clone();
-        let file = self.file_mut(world);
-        file.hotbars[index] = encoded;
-        save_preset_file(&path, file)
+        let mut latest = load_preset_file(&self.path, self.legacy_json_path.as_deref(), world);
+        latest.hotbars[index] = encoded;
+        save_preset_file(&self.path, &latest)?;
+        self.file = Some(latest);
+        Ok(())
     }
 
     fn file_mut(&mut self, world: &WorldStore) -> &mut HotbarPresetFile {
@@ -348,21 +349,21 @@ fn save_preset_file(path: &Path, file: &HotbarPresetFile) -> Result<()> {
     {
         let _ = path;
         use base64::{engine::general_purpose::STANDARD, Engine as _};
-        if let Some(window) = web_sys::window() {
-            match window.local_storage() {
-                Ok(Some(storage)) => {
-                    if let Err(err) =
-                        storage.set_item(WEB_HOTBAR_STORAGE_KEY, &STANDARD.encode(&raw))
-                    {
-                        tracing::warn!(?err, "unable to persist hotbar presets in localStorage");
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::warn!(?err, "unable to access localStorage for hotbar presets");
-                }
-            }
-        }
+        let window = web_sys::window()
+            .ok_or_else(|| anyhow::anyhow!("browser window is unavailable for hotbar presets"))?;
+        let storage = window
+            .local_storage()
+            .map_err(|err| {
+                anyhow::anyhow!("unable to access localStorage for hotbar presets: {err:?}")
+            })?
+            .ok_or_else(|| {
+                anyhow::anyhow!("browser localStorage is unavailable for hotbar presets")
+            })?;
+        storage
+            .set_item(WEB_HOTBAR_STORAGE_KEY, &STANDARD.encode(&raw))
+            .map_err(|err| {
+                anyhow::anyhow!("unable to persist hotbar presets in localStorage: {err:?}")
+            })?;
         return Ok(());
     }
 
@@ -640,5 +641,34 @@ mod tests {
         assert_eq!(preset[0], stack(1, 2));
         assert_eq!(preset[1], ItemStackSummary::empty());
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn concurrent_hotbar_handles_preserve_distinct_rows_and_failed_save_does_not_cache() {
+        let world = WorldStore::new();
+        let path = unique_store_path("concurrent-rows", "nbt");
+        let mut tab_one = HotbarPresetStore::new(&path);
+        let mut tab_two = HotbarPresetStore::new(&path);
+
+        // Both tabs cache the initial empty grid before either writes.
+        assert_eq!(tab_one.preset(0, &world), empty_preset());
+        assert_eq!(tab_two.preset(1, &world), empty_preset());
+
+        tab_one.save_preset(0, vec![stack(1, 10)], &world).unwrap();
+        tab_two.save_preset(1, vec![stack(2, 20)], &world).unwrap();
+
+        let mut reloaded = HotbarPresetStore::new(&path);
+        assert_eq!(reloaded.preset(0, &world)[0], stack(1, 10));
+        assert_eq!(reloaded.preset(1, &world)[0], stack(2, 20));
+        let _ = fs::remove_file(&path);
+
+        // Failing to persist leaves in-memory cache unchanged.
+        let unwritable_dir = unique_store_path("unwritable", "dir");
+        fs::create_dir_all(&unwritable_dir).unwrap();
+        let mut failing = HotbarPresetStore::new(&unwritable_dir);
+        assert_eq!(failing.preset(0, &world), empty_preset());
+        assert!(failing.save_preset(0, vec![stack(3, 5)], &world).is_err());
+        assert_eq!(failing.preset(0, &world), empty_preset());
+        let _ = fs::remove_dir_all(&unwritable_dir);
     }
 }

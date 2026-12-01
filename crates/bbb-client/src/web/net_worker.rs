@@ -257,14 +257,41 @@ pub(super) async fn prewarm_net_worker(window: &web_sys::Window) -> bool {
     true
 }
 
+fn discard_closed_session_events(session: &mut MainSessionPump, already_popped: usize) {
+    session.control.closed.store(true, Ordering::SeqCst);
+    let mut freed = already_popped;
+    if session.pending_event.take().is_some() {
+        freed += 1;
+    }
+    while session.evt_rx.try_recv().is_ok() {
+        freed += 1;
+    }
+    if freed > 0 {
+        session
+            .control
+            .in_flight_events
+            .fetch_sub(freed, Ordering::SeqCst);
+    }
+}
+
+fn should_prune_session(session: &mut MainSessionPump) -> bool {
+    if session.backpressure_waiting {
+        return false;
+    }
+    if session.control.closed.load(Ordering::Acquire) {
+        discard_closed_session_events(session, 0);
+    }
+    session.control.finished.load(Ordering::Acquire)
+        && session.pending_event.is_none()
+        && session.control.in_flight_events.load(Ordering::Acquire) == 0
+}
+
 fn prune_finished_sessions(handle: &NetWorkerHandle) {
     handle.sessions.borrow_mut().retain(|session| {
-        let Ok(guard) = session.try_borrow() else {
+        let Ok(mut guard) = session.try_borrow_mut() else {
             return true;
         };
-        !(guard.control.finished.load(Ordering::Acquire)
-            && guard.pending_event.is_none()
-            && guard.control.in_flight_events.load(Ordering::Acquire) == 0)
+        !should_prune_session(&mut guard)
     });
 }
 
@@ -285,6 +312,14 @@ fn pump_one_main_session(handle: &NetWorkerHandle, session_rc: &Rc<RefCell<MainS
             .main_notify_pending
             .store(false, Ordering::SeqCst);
 
+        if session.control.closed.load(Ordering::Acquire) {
+            discard_closed_session_events(&mut session, 0);
+            handle.notify_worker(&session.control);
+            drop(session);
+            prune_finished_sessions(handle);
+            return;
+        }
+
         let mut delivered = false;
         let mut freed_count = 0usize;
 
@@ -302,7 +337,7 @@ fn pump_one_main_session(handle: &NetWorkerHandle, session_rc: &Rc<RefCell<MainS
                     }
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                    session.control.closed.store(true, Ordering::SeqCst);
+                    discard_closed_session_events(&mut session, freed_count + 1);
                     handle.notify_worker(&session.control);
                     drop(session);
                     prune_finished_sessions(handle);
@@ -327,7 +362,7 @@ fn pump_one_main_session(handle: &NetWorkerHandle, session_rc: &Rc<RefCell<MainS
                         break;
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => {
-                        session.control.closed.store(true, Ordering::SeqCst);
+                        discard_closed_session_events(&mut session, freed_count + 1);
                         handle.notify_worker(&session.control);
                         drop(session);
                         prune_finished_sessions(handle);
@@ -357,12 +392,16 @@ fn pump_one_main_session(handle: &NetWorkerHandle, session_rc: &Rc<RefCell<MainS
         let session_clone = Rc::clone(session_rc);
         wasm_bindgen_futures::spawn_local(async move {
             let permit_ok = tx.reserve().await.is_ok();
-            session_clone.borrow_mut().backpressure_waiting = false;
             if permit_ok {
+                session_clone.borrow_mut().backpressure_waiting = false;
                 pump_one_main_session(&handle_clone, &session_clone);
             } else {
-                let ctrl = Arc::clone(&session_clone.borrow().control);
-                ctrl.closed.store(true, Ordering::SeqCst);
+                let ctrl = {
+                    let mut session = session_clone.borrow_mut();
+                    session.backpressure_waiting = false;
+                    discard_closed_session_events(&mut session, 0);
+                    Arc::clone(&session.control)
+                };
                 handle_clone.notify_worker(&ctrl);
                 prune_finished_sessions(&handle_clone);
             }

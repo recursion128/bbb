@@ -1101,6 +1101,9 @@ async fn run_web_client_inner() -> Result<()> {
                 let expected_etag = config.core_bundle_etag.clone();
                 let asset_index_id = config.asset_index_id.clone();
                 let locale_for_fetch = client_locale.clone();
+                let stored_resource_packs = args.stored_resource_packs.clone();
+                let stored_incompatible_resource_packs =
+                    args.stored_incompatible_resource_packs.clone();
                 let assets_init_fut = async move {
                     let probed = cache_probe_rx.await.unwrap_or((None, None));
                     let (bundle_res, index_res, _) = tokio::join!(
@@ -1121,10 +1124,12 @@ async fn run_web_client_inner() -> Result<()> {
                     let locale_catalog =
                         Rc::new(locales::WebLocaleCatalog::from_pack_roots(&vanilla_roots));
                     let mut user_pack_registry = packs::WebUserPackRegistry::new(vanilla_roots);
-                    packs::mount_startup_pack_urls(
+                    let pack_reconciliation = packs::mount_startup_pack_urls(
                         &win_for_assets,
                         &mut user_pack_registry,
                         &startup_pack_urls,
+                        &stored_resource_packs,
+                        &stored_incompatible_resource_packs,
                     )
                     .await;
                     let pack_roots = Some(user_pack_registry.base_roots().clone());
@@ -1143,7 +1148,12 @@ async fn run_web_client_inner() -> Result<()> {
                             );
                         }
                     }
-                    Ok::<_, anyhow::Error>((pack_roots, user_pack_registry, locale_catalog))
+                    Ok::<_, anyhow::Error>((
+                        pack_roots,
+                        user_pack_registry,
+                        locale_catalog,
+                        pack_reconciliation,
+                    ))
                 };
 
                 let (renderer_res, assets_res) = tokio::join!(gpu_init_fut, assets_init_fut);
@@ -1154,13 +1164,38 @@ async fn run_web_client_inner() -> Result<()> {
                         return;
                     }
                 };
-                let (pack_roots, user_pack_registry, locale_catalog) = match assets_res {
-                    Ok(loaded) => loaded,
-                    Err(err) => {
-                        set_dom_status(&format!("Startup error: {err:#}"), true);
-                        return;
+                let (pack_roots, user_pack_registry, locale_catalog, pack_reconciliation) =
+                    match assets_res {
+                        Ok(loaded) => loaded,
+                        Err(err) => {
+                            set_dom_status(&format!("Startup error: {err:#}"), true);
+                            return;
+                        }
+                    };
+                let mut client_options = client_options;
+                if let Some(reconciliation) = pack_reconciliation {
+                    for id in &reconciliation.removed_missing {
+                        tracing::warn!(pack_id = id, "removed missing resource pack from options");
                     }
-                };
+                    for id in &reconciliation.removed_incompatible {
+                        tracing::warn!(
+                            pack_id = id,
+                            "removed newly incompatible resource pack from options"
+                        );
+                    }
+                    for id in &reconciliation.became_compatible {
+                        tracing::info!(
+                            pack_id = id,
+                            "removed resource pack from incompatibility list"
+                        );
+                    }
+                    if let Some(options) = client_options.as_mut() {
+                        options.apply_resource_pack_lists(
+                            &reconciliation.resource_packs,
+                            &reconciliation.incompatible_resource_packs,
+                        );
+                    }
+                }
                 let base_pack_roots = pack_roots.clone();
                 let known_packs_manager = load_known_packs_manager(pack_roots.as_ref());
 
@@ -1251,6 +1286,7 @@ async fn run_web_client_inner() -> Result<()> {
                 let (audio_runtime, audio_status) = match pack_roots.as_ref() {
                     Some(roots) => match NativeAudioRuntime::load_web(
                         roots,
+                        &args.client_sound_device,
                         args.client_directional_audio,
                         args.client_audio_volumes,
                     ) {
