@@ -99,7 +99,7 @@ fn dynamic_outline_shape(
         Some(BlockOutlineShape::single(shape_box))
     };
     match block_type_id {
-        // `MovingPistonBlock.getShape` (`MovingPistonBlock.java:100-103`)
+        // `MovingPistonBlock.getShape` (`MovingPistonBlock.java:101-103`)
         // unconditionally returns `Shapes.empty()`; only `getCollisionShape`
         // consults the moving-piston block entity.
         VANILLA_BLOCK_MOVING_PISTON_ID => None,

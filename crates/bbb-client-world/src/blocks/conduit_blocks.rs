@@ -246,7 +246,7 @@ impl WorldStore {
     }
 
     fn is_water_at(&self, pos: BlockPos) -> bool {
-        // Vanilla `LevelReader.isWaterAt` (`LevelReader.java:137-139`) checks
+        // Vanilla `LevelReader.isWaterAt` (`LevelReader.java:136-138`) checks
         // live `FluidTags.WATER` membership.
         self.block_view(pos)
             .and_then(|probe| probe.fluid)

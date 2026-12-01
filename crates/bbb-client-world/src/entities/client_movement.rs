@@ -636,6 +636,7 @@ impl EntityStore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn client_movement_collision_inputs<
         S1: BuildHasher,
         S2: BuildHasher,

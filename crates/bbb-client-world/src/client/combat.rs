@@ -198,7 +198,7 @@ impl WorldStore {
             return false;
         }
 
-        // Vanilla `Player.causeExtraKnockback` (`Player.java:1120-1135`):
+        // Vanilla `Player.causeExtraKnockback` (`Player.java:1120-1134`):
         // living targets take `LivingEntity.knockback` (`LivingEntity.java:1612-1630`),
         // non-living targets take `Entity.push`, and the attacker always slows down
         // horizontally and stops sprinting whenever `knockback > 0`.

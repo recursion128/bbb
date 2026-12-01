@@ -454,7 +454,7 @@ impl WorldStore {
                 z: block_floor(position.z),
             };
         };
-        if !(offset > 1.0e-5_f32) {
+        if offset <= 1.0e-5_f32 || offset.is_nan() {
             return supporting_pos;
         }
         let keeps_support_y = self.block_view(supporting_pos).is_some_and(|block| {

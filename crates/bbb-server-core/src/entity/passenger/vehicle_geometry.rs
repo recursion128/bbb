@@ -229,6 +229,7 @@ pub(crate) fn external_player_relation_restorable(
         && vanilla_entity_type_vehicle_attachment(VANILLA_ENTITY_TYPE_PLAYER_ID).is_some()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn external_player_placement(
     vehicle: &Entity,
     passenger_index: usize,
