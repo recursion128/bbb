@@ -186,9 +186,14 @@ impl Renderer {
         };
 
         type DrawBatch<'b> = (Target, &'b [Phase], Option<&'b [Atlas]>);
-        let batches: [DrawBatch<'_>; 6] = [
+        let batches: [DrawBatch<'_>; 11] = [
             (
                 Target::World,
+                &[Phase::Solid, Phase::SolidNoCutout],
+                Some(&[Atlas::Blocks]),
+            ),
+            (
+                Target::WorldRelative,
                 &[Phase::Solid, Phase::SolidNoCutout],
                 Some(&[Atlas::Blocks]),
             ),
@@ -197,7 +202,17 @@ impl Renderer {
                 &[Phase::SolidZOffsetForward],
                 Some(&[Atlas::Blocks]),
             ),
+            (
+                Target::WorldRelative,
+                &[Phase::SolidZOffsetForward],
+                Some(&[Atlas::Blocks]),
+            ),
             (Target::World, &[Phase::Solid], Some(&[Atlas::Items])),
+            (
+                Target::WorldRelative,
+                &[Phase::Solid],
+                Some(&[Atlas::Items]),
+            ),
             (
                 Target::World,
                 &[
@@ -210,7 +225,20 @@ impl Renderer {
                 ],
                 Some(RESIDENT_SPECIAL_ITEM_ATLASES),
             ),
+            (
+                Target::WorldRelative,
+                &[
+                    Phase::Solid,
+                    Phase::CutoutNoCull,
+                    Phase::CutoutZOffset,
+                    Phase::EndPortal,
+                    Phase::EndGateway,
+                    Phase::Pattern,
+                ],
+                Some(RESIDENT_SPECIAL_ITEM_ATLASES),
+            ),
             (Target::World, &[Phase::Glint], None),
+            (Target::WorldRelative, &[Phase::Glint], None),
             (
                 Target::BlockFeature,
                 &[
@@ -291,6 +319,8 @@ impl Renderer {
                 }
                 None => full_scissor,
             };
+            let is_world_relative =
+                target == crate::item_models::ItemModelDrawTarget::WorldRelative;
             let (group0, needs_group1) = if matches!(
                 draw.phase,
                 crate::item_models::ItemModelDrawPhase::Glint
@@ -303,6 +333,8 @@ impl Renderer {
                     &glint.gui_bind_group
                 } else if target == crate::item_models::ItemModelDrawTarget::FirstPerson {
                     &glint.hud3d_bind_group
+                } else if is_world_relative {
+                    &glint.world_relative_bind_group
                 } else {
                     &glint.main_bind_group
                 };
@@ -314,7 +346,11 @@ impl Renderer {
                     target == crate::item_models::ItemModelDrawTarget::FirstPerson,
                 ) {
                     (crate::item_models::ItemModelAtlasKind::Blocks, false, false) => {
-                        &self.pack.terrain_bind_group
+                        if is_world_relative {
+                            &self.pack.terrain_world_relative_bind_group
+                        } else {
+                            &self.pack.terrain_bind_group
+                        }
                     }
                     (crate::item_models::ItemModelAtlasKind::Blocks, false, true) => {
                         &self.pack.hud3d_terrain_bind_group
@@ -330,6 +366,8 @@ impl Renderer {
                             &atlas.gui_bind_group
                         } else if first_person {
                             &atlas.hud3d_bind_group
+                        } else if is_world_relative {
+                            &atlas.world_relative_bind_group
                         } else {
                             &atlas.bind_group
                         }
@@ -342,6 +380,8 @@ impl Renderer {
                             &atlas.gui_bind_group
                         } else if first_person {
                             &atlas.hud3d_bind_group
+                        } else if is_world_relative {
+                            &atlas.world_relative_bind_group
                         } else {
                             &atlas.bind_group
                         }
@@ -358,6 +398,8 @@ impl Renderer {
                             &atlas.gui_bind_group
                         } else if first_person {
                             &atlas.hud3d_bind_group
+                        } else if is_world_relative {
+                            &atlas.world_relative_bind_group
                         } else {
                             &atlas.bind_group
                         }
@@ -370,6 +412,8 @@ impl Renderer {
                             &atlas.gui_bind_group
                         } else if first_person {
                             &atlas.hud3d_bind_group
+                        } else if is_world_relative {
+                            &atlas.world_relative_bind_group
                         } else {
                             &atlas.bind_group
                         }

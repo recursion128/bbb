@@ -193,6 +193,10 @@ pub enum ItemModelDrawPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ItemModelDrawTarget {
     World,
+    /// Camera-relative world lane (`world_relative` camera uniform) for item
+    /// models whose transforms already have `snapped_world_render_origin`
+    /// subtracted in `f64`.
+    WorldRelative,
     /// Vanilla `BlockFeatureRenderer` submission lane. These models share the
     /// world attachments but draw after every `ItemFeatureRenderer` phase.
     BlockFeature,
@@ -210,7 +214,7 @@ pub enum ItemModelDrawTarget {
     GuiAfterBlur,
 }
 
-const STATIC_TARGET_BUCKETS: usize = 8;
+const STATIC_TARGET_BUCKETS: usize = 9;
 
 impl ItemModelDrawTarget {
     pub fn is_gui(self) -> bool {
@@ -220,13 +224,14 @@ impl ItemModelDrawTarget {
     fn static_bucket_index(self) -> Option<usize> {
         match self {
             Self::World => Some(0),
-            Self::BlockFeature => Some(1),
-            Self::EntityOutline => Some(2),
-            Self::Particle => Some(3),
-            Self::FirstPerson => Some(4),
-            Self::Gui => Some(5),
-            Self::GuiBeforeBlur => Some(6),
-            Self::GuiAfterBlur => Some(7),
+            Self::WorldRelative => Some(1),
+            Self::BlockFeature => Some(2),
+            Self::EntityOutline => Some(3),
+            Self::Particle => Some(4),
+            Self::FirstPerson => Some(5),
+            Self::Gui => Some(6),
+            Self::GuiBeforeBlur => Some(7),
+            Self::GuiAfterBlur => Some(8),
             Self::EntityPreview(_) => None,
         }
     }

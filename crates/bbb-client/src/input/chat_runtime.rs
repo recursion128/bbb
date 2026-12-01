@@ -8,6 +8,7 @@ const PLAIN_CHAT_SUGGESTION_RESULT_ID: i32 = -2;
 /// Vanilla `CommandHistory.MAX_PERSISTED_COMMAND_HISTORY` (`CommandHistory.java:16`).
 const COMMAND_HISTORY_LIMIT: usize = 50;
 /// Vanilla `CommandHistory.PERSISTED_COMMANDS_FILE_NAME` (`CommandHistory.java:17`).
+#[cfg(not(target_arch = "wasm32"))]
 const COMMAND_HISTORY_FILE_NAME: &str = "command_history.txt";
 #[cfg(target_arch = "wasm32")]
 const WEB_COMMAND_HISTORY_STORAGE_KEY: &str = "bbb.command_history.txt";

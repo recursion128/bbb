@@ -355,6 +355,7 @@ pub(super) struct LocalPlayerLightmapEffects {
 }
 
 /// Vanilla `LightmapRenderStateExtractor.extract` (`LightmapRenderStateExtractor.java:68-80`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn local_player_lightmap_effects(
     brightness_factor: f32,
     camera_tick_count: u64,

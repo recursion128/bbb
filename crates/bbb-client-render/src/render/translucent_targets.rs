@@ -288,17 +288,20 @@ impl Renderer {
                 EntityMeshLane::PlayerTextureItemEntityTranslucent,
                 EntityMeshLane::PlayerTextureItemEntityTranslucentCull,
             ])
-            || self
-                .pack
-                .item_model_residency
-                .draws_for_target(ItemModelDrawTarget::World)
-                .any(|draw| {
-                    matches!(
-                        draw.phase,
-                        ItemModelDrawPhase::Translucent
-                            | ItemModelDrawPhase::TranslucentNoCull
-                            | ItemModelDrawPhase::GlintTranslucent
-                    )
+            || [ItemModelDrawTarget::World, ItemModelDrawTarget::WorldRelative]
+                .into_iter()
+                .any(|target| {
+                    self.pack
+                        .item_model_residency
+                        .draws_for_target(target)
+                        .any(|draw| {
+                            matches!(
+                                draw.phase,
+                                ItemModelDrawPhase::Translucent
+                                    | ItemModelDrawPhase::TranslucentNoCull
+                                    | ItemModelDrawPhase::GlintTranslucent
+                            )
+                        })
                 })
             || self
                 .pack
@@ -364,37 +367,42 @@ impl Renderer {
             &mut stats.pipeline_switches,
             &mut stats.entity_model_draw_calls,
         );
-        self.draw_resident_item_models(
-            pass,
+        for target in [
             crate::item_models::ItemModelDrawTarget::World,
-            &[crate::item_models::ItemModelDrawPhase::Translucent],
-            Some(&[crate::item_models::ItemModelAtlasKind::Blocks]),
-            stats,
-        );
-        self.draw_resident_item_models(
-            pass,
-            crate::item_models::ItemModelDrawTarget::World,
-            &[crate::item_models::ItemModelDrawPhase::Translucent],
-            Some(&[crate::item_models::ItemModelAtlasKind::Items]),
-            stats,
-        );
-        self.draw_resident_item_models(
-            pass,
-            crate::item_models::ItemModelDrawTarget::World,
-            &[
-                crate::item_models::ItemModelDrawPhase::Translucent,
-                crate::item_models::ItemModelDrawPhase::TranslucentNoCull,
-            ],
-            Some(RESIDENT_SPECIAL_ITEM_ATLASES),
-            stats,
-        );
-        self.draw_resident_item_models(
-            pass,
-            crate::item_models::ItemModelDrawTarget::World,
-            &[crate::item_models::ItemModelDrawPhase::GlintTranslucent],
-            None,
-            stats,
-        );
+            crate::item_models::ItemModelDrawTarget::WorldRelative,
+        ] {
+            self.draw_resident_item_models(
+                pass,
+                target,
+                &[crate::item_models::ItemModelDrawPhase::Translucent],
+                Some(&[crate::item_models::ItemModelAtlasKind::Blocks]),
+                stats,
+            );
+            self.draw_resident_item_models(
+                pass,
+                target,
+                &[crate::item_models::ItemModelDrawPhase::Translucent],
+                Some(&[crate::item_models::ItemModelAtlasKind::Items]),
+                stats,
+            );
+            self.draw_resident_item_models(
+                pass,
+                target,
+                &[
+                    crate::item_models::ItemModelDrawPhase::Translucent,
+                    crate::item_models::ItemModelDrawPhase::TranslucentNoCull,
+                ],
+                Some(RESIDENT_SPECIAL_ITEM_ATLASES),
+                stats,
+            );
+            self.draw_resident_item_models(
+                pass,
+                target,
+                &[crate::item_models::ItemModelDrawPhase::GlintTranslucent],
+                None,
+                stats,
+            );
+        }
         if let (Some(atlas), true) = (&self.pack.item_entity_atlas, prepared.item_entities != 0) {
             let vertex_buffer = self.frame_item_entity_vertices.buffer().expect("uploaded");
             pass.set_pipeline(&self.pipelines.item_entity);

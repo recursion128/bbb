@@ -659,22 +659,16 @@ impl WebAudioRuntime {
                 false,
                 cmd.managed_music,
             ),
-            AudioCommand::PlayUnderwaterAmbientAddition(cmd) => {
-                let before = self.scheduler.playing.len();
-                self.play_local_sound_with_role(
-                    &cmd.sound,
-                    cmd.category.clone(),
-                    cmd.channel_gain,
-                    cmd.playback_rate,
-                    false,
-                    false,
-                    false,
-                )?;
-                if self.scheduler.playing.len() > before {
-                    self.scheduler.tag_last_voice_underwater_ambient_addition();
-                }
-                Ok(())
-            }
+            AudioCommand::PlayUnderwaterAmbientAddition(cmd) => self.play_local_sound_inner(
+                &cmd.sound,
+                cmd.category.clone(),
+                cmd.channel_gain,
+                cmd.playback_rate,
+                false,
+                false,
+                false,
+                true,
+            ),
             AudioCommand::PlayPositionedSound(cmd) => self.play_positioned_sound(cmd),
             AudioCommand::PlayDirectionalSound(cmd) => self.play_directional_sound(cmd),
             AudioCommand::PlayEntitySound(cmd) => self.play_spatial_sound(
@@ -762,6 +756,30 @@ impl WebAudioRuntime {
         ambient_loop: bool,
         managed_music: bool,
     ) -> Result<()> {
+        self.play_local_sound_inner(
+            sound,
+            category,
+            channel_gain,
+            playback_rate,
+            looping,
+            ambient_loop,
+            managed_music,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_local_sound_inner(
+        &mut self,
+        sound: &ResolvedSound,
+        category: AudioCategory,
+        channel_gain: f32,
+        playback_rate: f32,
+        looping: bool,
+        ambient_loop: bool,
+        managed_music: bool,
+        underwater_ambient_addition: bool,
+    ) -> Result<()> {
         let Some(launch) =
             self.scheduler
                 .prepare_local_launch(sound, &category, channel_gain, playback_rate)
@@ -796,19 +814,21 @@ impl WebAudioRuntime {
             self.residency_obs.streaming_starts =
                 self.residency_obs.streaming_starts.saturating_add(1);
         }
-        self.scheduler.push_voice(
-            sound,
-            category,
-            None,
-            launch.position,
-            None,
-            handle,
-            false,
-            ambient_loop,
-            managed_music,
-            channel_gain,
-            launch.playback_rate,
-        );
+        self.scheduler
+            .push_voice(
+                sound,
+                category,
+                None,
+                launch.position,
+                None,
+                handle,
+                false,
+                ambient_loop,
+                managed_music,
+                channel_gain,
+                launch.playback_rate,
+            )
+            .underwater_ambient_addition = underwater_ambient_addition;
         Ok(())
     }
 
@@ -836,8 +856,7 @@ impl WebAudioRuntime {
         let position = self
             .scheduler
             .directional_world_position(command.direction_offset);
-        let before = self.scheduler.playing.len();
-        self.play_spatial_sound(
+        self.play_spatial_sound_inner(
             &command.command.sound,
             command.command.category.clone(),
             None,
@@ -850,12 +869,8 @@ impl WebAudioRuntime {
             false,
             false,
             false,
-        )?;
-        if self.scheduler.playing.len() > before {
-            self.scheduler
-                .tag_last_voice_directional_offset(command.direction_offset);
-        }
-        Ok(())
+            Some(command.direction_offset),
+        )
     }
 
     fn play_positioned_sound_now(&mut self, command: &PlayPositionedSoundCommand) -> Result<()> {
@@ -891,6 +906,40 @@ impl WebAudioRuntime {
         linear_attenuation: bool,
         tickable: bool,
     ) -> Result<()> {
+        self.play_spatial_sound_inner(
+            sound,
+            category,
+            entity_id,
+            position,
+            gain,
+            channel_gain,
+            playback_rate,
+            fixed_range,
+            jukebox_pos,
+            looping,
+            linear_attenuation,
+            tickable,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_spatial_sound_inner(
+        &mut self,
+        sound: &ResolvedSound,
+        category: AudioCategory,
+        entity_id: Option<i32>,
+        position: [f64; 3],
+        gain: f32,
+        channel_gain: f32,
+        playback_rate: f32,
+        fixed_range: Option<f32>,
+        jukebox_pos: Option<[i32; 3]>,
+        looping: bool,
+        linear_attenuation: bool,
+        tickable: bool,
+        directional_offset: Option<[f64; 3]>,
+    ) -> Result<()> {
         let Some(launch) = self.scheduler.prepare_spatial_launch(
             sound,
             &category,
@@ -924,19 +973,21 @@ impl WebAudioRuntime {
             self.residency_obs.streaming_starts =
                 self.residency_obs.streaming_starts.saturating_add(1);
         }
-        self.scheduler.push_voice(
-            sound,
-            category,
-            entity_id,
-            launch.position,
-            jukebox_pos,
-            handle,
-            tickable,
-            false,
-            false,
-            channel_gain,
-            launch.playback_rate,
-        );
+        self.scheduler
+            .push_voice(
+                sound,
+                category,
+                entity_id,
+                launch.position,
+                jukebox_pos,
+                handle,
+                tickable,
+                false,
+                false,
+                channel_gain,
+                launch.playback_rate,
+            )
+            .directional_offset = directional_offset;
         Ok(())
     }
 
@@ -2307,6 +2358,8 @@ mod tests {
             tickable: false,
             ambient_loop: false,
             managed_music: true,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             base_channel_gain: 0.8,
             playback_rate: 1.0,
             minimum_delete_tick: 20,
@@ -2335,6 +2388,8 @@ mod tests {
             tickable: true,
             ambient_loop: false,
             managed_music: false,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             base_channel_gain: 0.5,
             playback_rate: 1.0,
             minimum_delete_tick: 20,
@@ -2473,6 +2528,8 @@ mod tests {
             tickable: false,
             ambient_loop: false,
             managed_music: false,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             base_channel_gain: 1.0,
             playback_rate: 1.0,
             minimum_delete_tick: 20,
@@ -2493,6 +2550,8 @@ mod tests {
             tickable: false,
             ambient_loop: false,
             managed_music: true,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             base_channel_gain: 1.0,
             playback_rate: 1.0,
             minimum_delete_tick: 20,
@@ -2544,6 +2603,8 @@ mod tests {
                 tickable: false,
                 ambient_loop: false,
                 managed_music: false,
+                underwater_ambient_addition: false,
+                directional_offset: None,
                 base_channel_gain: 1.0,
                 playback_rate: 1.0,
                 minimum_delete_tick: 20,
@@ -2567,6 +2628,8 @@ mod tests {
             tickable: false,
             ambient_loop: false,
             managed_music: true,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             base_channel_gain: 1.0,
             playback_rate: 1.0,
             minimum_delete_tick: 20,
@@ -2672,6 +2735,8 @@ mod tests {
                 tickable: false,
                 ambient_loop: false,
                 managed_music: false,
+                underwater_ambient_addition: false,
+                directional_offset: None,
                 base_channel_gain: 1.0,
                 playback_rate: 1.0,
                 minimum_delete_tick: 20,

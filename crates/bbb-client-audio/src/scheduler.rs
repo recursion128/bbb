@@ -292,7 +292,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
         managed_music: bool,
         base_channel_gain: f32,
         playback_rate: f32,
-    ) {
+    ) -> &mut ScheduledVoice<H> {
         self.playing.push(ScheduledVoice {
             event_id: sound.event_id.clone(),
             sound_name: sound.sound_name.clone(),
@@ -312,12 +312,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
                 .tick_count
                 .saturating_add(MINIMUM_SOURCE_LIFETIME_TICKS),
         });
-    }
-
-    pub(crate) fn tag_last_voice_underwater_ambient_addition(&mut self) {
-        if let Some(sound) = self.playing.last_mut() {
-            sound.underwater_ambient_addition = true;
-        }
+        self.playing.last_mut().expect("voice just pushed")
     }
 
     /// Vanilla `UnderwaterAmbientSoundInstances.SubSound.tick`
@@ -344,12 +339,6 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
             return true;
         }
         false
-    }
-
-    pub(crate) fn tag_last_voice_directional_offset(&mut self, offset: [f64; 3]) {
-        if let Some(sound) = self.playing.last_mut() {
-            sound.directional_offset = Some(offset);
-        }
     }
 
     pub(crate) fn directional_world_position(&self, offset: [f64; 3]) -> [f64; 3] {
@@ -1301,20 +1290,21 @@ mod tests {
             rate: 1.0,
             position: [0.0; 3],
         };
-        scheduler.push_voice(
-            &test_resolved_sound("minecraft:ambient.underwater.loop.additions"),
-            AudioCategory::Ambient,
-            None,
-            [0.0; 3],
-            None,
-            make_handle(),
-            false,
-            false,
-            false,
-            1.0,
-            1.0,
-        );
-        scheduler.tag_last_voice_underwater_ambient_addition();
+        scheduler
+            .push_voice(
+                &test_resolved_sound("minecraft:ambient.underwater.loop.additions"),
+                AudioCategory::Ambient,
+                None,
+                [0.0; 3],
+                None,
+                make_handle(),
+                false,
+                false,
+                false,
+                1.0,
+                1.0,
+            )
+            .underwater_ambient_addition = true;
         scheduler.push_voice(
             &test_resolved_sound("minecraft:ambient.cave"),
             AudioCategory::Ambient,
@@ -1370,26 +1360,27 @@ mod tests {
             [13.0, 68.0, 15.0]
         );
 
-        scheduler.push_voice(
-            &cmd.command.sound,
-            AudioCategory::Weather,
-            None,
-            [13.0, 68.0, 15.0],
-            None,
-            MockVoiceHandle {
-                active: true,
-                streaming: false,
-                volume: 1.0,
-                rate: 1.0,
-                position: [13.0, 68.0, 15.0],
-            },
-            false,
-            false,
-            false,
-            1.0,
-            1.0,
-        );
-        scheduler.tag_last_voice_directional_offset([3.0, 4.0, -5.0]);
+        scheduler
+            .push_voice(
+                &cmd.command.sound,
+                AudioCategory::Weather,
+                None,
+                [13.0, 68.0, 15.0],
+                None,
+                MockVoiceHandle {
+                    active: true,
+                    streaming: false,
+                    volume: 1.0,
+                    rate: 1.0,
+                    position: [13.0, 68.0, 15.0],
+                },
+                false,
+                false,
+                false,
+                1.0,
+                1.0,
+            )
+            .directional_offset = Some([3.0, 4.0, -5.0]);
 
         scheduler.listener_position = [25.0, 70.0, -2.0];
         scheduler

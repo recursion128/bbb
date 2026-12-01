@@ -2607,6 +2607,7 @@ fn dropped_item_models_use_world_trim_material_select_context() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     let trim_material_keys = crate::item_models::world_trim_material_keys(&world).unwrap();
     let trimmed = crate::item_models::dropped_item_models(
@@ -2619,6 +2620,7 @@ fn dropped_item_models_use_world_trim_material_select_context() {
             trim_materials: Some(trim_material_keys.clone()),
             ..Default::default()
         },
+        [0.0; 3],
     );
     assert_eq!(fallback.residency.assets.len(), 1);
     assert_eq!(trimmed.residency.assets.len(), 1);

@@ -1703,6 +1703,115 @@ fn structure_block_and_test_instance_actions_work_with_keyboard_only() {
         panic!("expected TestInstanceBlockAction");
     };
     assert_eq!(action.action, TestInstanceBlockActionKind::Run);
+
+    // Clicking a toggle transfers keyboard focus off a previously Tab-focused
+    // destructive action button in both editors (`ContainerEventHandler.java:39-47`).
+    let test_layout =
+        bbb_client_render::hud_test_instance_block_editor_layout(PhysicalSize::new(320, 240));
+    assert!(open_block_editor(
+        &mut input,
+        &mut test_world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    let _init = rx.try_recv().unwrap();
+    while input.screen.test_instance_block().unwrap().focus != TestFocus::Reset {
+        input.handle_test_instance_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    let before_entities = input
+        .test_instance_block_editor_hud_state()
+        .unwrap()
+        .include_entities;
+    assert!(click_test_instance_editor(
+        &mut input,
+        &mut counters,
+        &commands,
+        test_layout.include_entities,
+    ));
+    assert_eq!(
+        input.screen.test_instance_block().unwrap().focus,
+        TestFocus::IncludeEntities
+    );
+    assert_ne!(
+        input
+            .test_instance_block_editor_hud_state()
+            .unwrap()
+            .include_entities,
+        before_entities
+    );
+    input.handle_test_instance_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Space,
+        true,
+        &mut None,
+    );
+    assert!(input.test_instance_block_editor_is_active());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        input
+            .test_instance_block_editor_hud_state()
+            .unwrap()
+            .include_entities,
+        before_entities
+    );
+
+    let structure_layout =
+        bbb_client_render::hud_structure_block_editor_layout(PhysicalSize::new(320, 240));
+    assert!(open_block_editor(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    input.screen.structure_block_mut().unwrap().mode = StructureBlockMode::Save;
+    while input.screen.structure_block().unwrap().focus != StructureFocus::Save {
+        input.handle_structure_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    let before_structure_entities = input
+        .structure_block_editor_hud_state()
+        .unwrap()
+        .include_entities;
+    assert!(click_structure_block_editor(
+        &mut input,
+        &mut counters,
+        &commands,
+        structure_layout.include_entities,
+    ));
+    assert_eq!(
+        input.screen.structure_block().unwrap().focus,
+        StructureFocus::IncludeEntities
+    );
+    input.handle_structure_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Space,
+        true,
+        &mut None,
+    );
+    assert!(input.structure_block_editor_is_active());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        input
+            .structure_block_editor_hud_state()
+            .unwrap()
+            .include_entities,
+        before_structure_entities
+    );
 }
 
 #[test]
@@ -1754,7 +1863,24 @@ fn structure_block_editor_filters_names_cycles_modes_and_cancels_without_packet(
     ));
     let hud = input.structure_block_editor_hud_state().unwrap();
     assert_eq!(hud.mode, StructureBlockMode::Data);
-    assert_eq!(hud.focus_index, 9);
+    assert_eq!(
+        input.screen.structure_block().unwrap().focus,
+        structure_block::StructureBlockEditorFocus::Mode
+    );
+    // Cycling Tab across Mode -> Done -> Cancel lands on Data (field index 9).
+    for _ in 0..3 {
+        input.handle_structure_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    assert_eq!(
+        input.structure_block_editor_hud_state().unwrap().focus_index,
+        9
+    );
 
     assert!(click_structure_block_editor(
         &mut input,

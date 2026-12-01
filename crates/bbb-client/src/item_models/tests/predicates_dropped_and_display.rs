@@ -704,6 +704,7 @@ fn ominous_item_spawner_models_emit_item_cluster_meshes() {
         None,
         0.5,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(models.residency.assets.len(), 1);
     assert_eq!(models.residency.instances.len(), 2);
@@ -746,6 +747,7 @@ fn dropped_item_models_submit_selected_special_geometry() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
 
     assert!(models.residency.assets.is_empty());
@@ -797,6 +799,7 @@ fn dropped_composite_item_preserves_ordinary_special_leaf_order() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
 
     assert_eq!(
@@ -1007,6 +1010,7 @@ fn item_pickup_particle_component_rich_bake_matches_dropped_item_bake() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     let bob_offset = world.item_entity_stacks().next().unwrap().bob_offset;
 
@@ -1159,6 +1163,7 @@ fn component_select_prototype_and_dynamic_registry_reach_native_item_consumers()
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(dropped.residency.assets[0].identity.model_id(), MATCH_ASSET);
 
@@ -1187,6 +1192,7 @@ fn component_select_prototype_and_dynamic_registry_reach_native_item_consumers()
         None,
         0.0,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(spawner.residency.assets[0].identity.model_id(), MATCH_ASSET);
 
@@ -2064,8 +2070,13 @@ fn dropped_item_models_use_interpolated_candidate_position_and_entity_age_ticks(
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(models.residency.instances.len(), 1);
+    assert_eq!(
+        models.residency.instances[0].target,
+        ItemModelDrawTarget::WorldRelative
+    );
     let center = models.residency.instances[0]
         .transform
         .transform_point3(glam::Vec3::splat(0.5));
@@ -2087,10 +2098,55 @@ fn dropped_item_models_use_interpolated_candidate_position_and_entity_age_ticks(
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(
         models.residency.instances[0].transform,
         models_zero_time.residency.instances[0].transform
+    );
+
+    // Near the 30M world border, subtracting the snapped render origin in f64
+    // preserves sub-block placement instead of collapsing to 2-block f32 steps.
+    let border_pos = bbb_protocol::packets::Vec3d {
+        x: 29_999_990.35,
+        y: 64.25,
+        z: -29_999_990.75,
+    };
+    let origin = bbb_client_render::snapped_world_render_origin(Some([
+        border_pos.x,
+        border_pos.y,
+        border_pos.z,
+    ]));
+    let border_state = world
+        .entity_item_stack_for_candidate(812, border_pos, 0.5)
+        .expect("border candidate item stack state");
+    let border_models = dropped_item_models(
+        &world,
+        std::slice::from_ref(&border_state),
+        Some(&item_runtime),
+        None,
+        None,
+        &crate::item_models::ItemRegistryKeySet::default(),
+        origin,
+    );
+    assert_eq!(
+        border_models.residency.instances[0].target,
+        ItemModelDrawTarget::WorldRelative
+    );
+    let border_center = border_models.residency.instances[0]
+        .transform
+        .transform_point3(glam::Vec3::splat(0.5));
+    assert!(
+        (f64::from(border_center.x) - (border_pos.x - origin[0])).abs() < 1e-4,
+        "border_center.x={} expected={}",
+        border_center.x,
+        border_pos.x - origin[0]
+    );
+    assert!(
+        (f64::from(border_center.z) - (border_pos.z - origin[2])).abs() < 1e-4,
+        "border_center.z={} expected={}",
+        border_center.z,
+        border_pos.z - origin[2]
     );
 
     std::fs::remove_dir_all(root).unwrap();

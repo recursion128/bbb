@@ -39,6 +39,10 @@ impl DroppedItemModels {
 /// vanilla's bob + spin animation (driven by each item's `tickCount + partialTicks`), the GROUND
 /// display transform, and the count-based cluster of copies (`EntityRenderer.java:165-171`,
 /// `ItemEntityRenderer.java:35-51`).
+///
+/// Subtracts `render_origin` in `f64` before narrowing to `f32` and submits to
+/// `ItemModelDrawTarget::WorldRelative` so dropped items stay smooth near the world border
+/// (`LevelRenderer.java:823`).
 pub(crate) fn dropped_item_models(
     world: &WorldStore,
     states: &[bbb_client_world::ItemEntityStackState<'_>],
@@ -46,6 +50,7 @@ pub(crate) fn dropped_item_models(
     renderer: Option<&bbb_client_render::Renderer>,
     variant_textures: Option<&NativeEntityVariantTextureRuntime>,
     registry_keys: &ItemRegistryKeySet,
+    render_origin: [f64; 3],
 ) -> DroppedItemModels {
     let mut models = DroppedItemModels::empty();
     let Some(item_runtime) = item_runtime else {
@@ -59,16 +64,16 @@ pub(crate) fn dropped_item_models(
     };
     for state in states {
         let position = [
-            state.position.x as f32,
-            state.position.y as f32,
-            state.position.z as f32,
+            (state.position.x - render_origin[0]) as f32,
+            (state.position.y - render_origin[1]) as f32,
+            (state.position.z - render_origin[2]) as f32,
         ];
         if bake_item_cluster(
             &env,
             renderer,
             state.stack,
             shader_light(state.light),
-            ItemModelDrawTarget::World,
+            ItemModelDrawTarget::WorldRelative,
             |min_y| {
                 base_transform(
                     position,
@@ -417,6 +422,7 @@ fn extend_transformed_bounds(
 /// `OminousItemSpawnerRenderer` uses `ItemClusterRenderState` with full-bright light, scales in for the
 /// first 50 ticks, spins at 40 degrees per tick, then delegates to
 /// `ItemEntityRenderer.submitMultipleFromCount`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ominous_item_spawner_models(
     world: &WorldStore,
     item_runtime: Option<&NativeItemRuntime>,
@@ -425,6 +431,7 @@ pub(crate) fn ominous_item_spawner_models(
     variant_textures: Option<&NativeEntityVariantTextureRuntime>,
     entity_partial_tick: f32,
     registry_keys: &ItemRegistryKeySet,
+    render_origin: [f64; 3],
 ) -> DroppedItemModels {
     let mut models = DroppedItemModels::empty();
     let Some(item_runtime) = item_runtime else {
@@ -439,9 +446,9 @@ pub(crate) fn ominous_item_spawner_models(
     for state in world.ominous_item_spawner_item_states_at_partial_tick(entity_partial_tick) {
         let base = ominous_item_spawner_base_transform(
             [
-                state.position.x as f32,
-                state.position.y as f32,
-                state.position.z as f32,
+                (state.position.x - render_origin[0]) as f32,
+                (state.position.y - render_origin[1]) as f32,
+                (state.position.z - render_origin[2]) as f32,
             ],
             state.age_ticks,
         );
@@ -450,7 +457,7 @@ pub(crate) fn ominous_item_spawner_models(
             renderer,
             state.stack,
             ITEM_MODEL_FULL_BRIGHT_LIGHT,
-            ItemModelDrawTarget::World,
+            ItemModelDrawTarget::WorldRelative,
             |_| base,
             &mut models.residency,
         ) {

@@ -11,21 +11,38 @@ pub(super) const DEBUG_HEIGHTMAP_BOX_HEIGHT: f32 = 3.0 / 32.0;
 pub(super) const DEBUG_WATER_SCAN_RADIUS: i32 = 10;
 pub(super) const DEBUG_WATER_BOX_INSET: f32 = 0.01;
 pub(super) const DEBUG_WATER_BOX_COLOR: [u8; 4] = [0, 255, 0, 38];
-#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct DebugEntityOutlineSample {
+    entity_partial_tick: f32,
+    render_origin: [f64; 3],
+}
+
+impl From<f32> for DebugEntityOutlineSample {
+    fn from(entity_partial_tick: f32) -> Self {
+        Self {
+            entity_partial_tick,
+            render_origin: [0.0; 3],
+        }
+    }
+}
+
+impl From<(f32, [f64; 3])> for DebugEntityOutlineSample {
+    fn from((entity_partial_tick, render_origin): (f32, [f64; 3])) -> Self {
+        Self {
+            entity_partial_tick,
+            render_origin,
+        }
+    }
+}
+
 pub(super) fn debug_entity_scene_outline(
     input: &ClientInputState,
     world: &WorldStore,
-    entity_partial_tick: f32,
+    sample: impl Into<DebugEntityOutlineSample>,
 ) -> Option<SelectionOutline> {
-    debug_entity_scene_outline_with_origin(input, world, entity_partial_tick, [0.0; 3])
-}
-
-pub(super) fn debug_entity_scene_outline_with_origin(
-    input: &ClientInputState,
-    world: &WorldStore,
-    entity_partial_tick: f32,
-    render_origin: [f64; 3],
-) -> Option<SelectionOutline> {
+    let DebugEntityOutlineSample {
+        entity_partial_tick,
+        render_origin,
+    } = sample.into();
     if !input.debug_entity_hitboxes_visible_for_world(world) {
         return None;
     }

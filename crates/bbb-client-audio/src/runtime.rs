@@ -865,20 +865,16 @@ impl NativeAudioRuntime {
                 command.playback_rate,
                 command.managed_music,
             ),
-            AudioCommand::PlayUnderwaterAmbientAddition(command) => {
-                let before = self.scheduler.playing.len();
-                self.play_local_sound(
-                    &command.sound,
-                    command.category.clone(),
-                    command.channel_gain,
-                    command.playback_rate,
-                    false,
-                )?;
-                if self.scheduler.playing.len() > before {
-                    self.scheduler.tag_last_voice_underwater_ambient_addition();
-                }
-                Ok(())
-            }
+            AudioCommand::PlayUnderwaterAmbientAddition(command) => self.play_local_sound_inner(
+                &command.sound,
+                command.category.clone(),
+                command.channel_gain,
+                command.playback_rate,
+                false,
+                false,
+                false,
+                true,
+            ),
             AudioCommand::PlayPositionedSound(command) => self.play_positioned_sound(command),
             AudioCommand::PlayDirectionalSound(command) => self.play_directional_sound(command),
             AudioCommand::PlayEntitySound(command) => self.play_spatial_sound(
@@ -962,6 +958,30 @@ impl NativeAudioRuntime {
         ambient_loop: bool,
         managed_music: bool,
     ) -> Result<()> {
+        self.play_local_sound_inner(
+            sound,
+            category,
+            channel_gain,
+            playback_rate,
+            looping,
+            ambient_loop,
+            managed_music,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_local_sound_inner(
+        &mut self,
+        sound: &ResolvedSound,
+        category: AudioCategory,
+        channel_gain: f32,
+        playback_rate: f32,
+        looping: bool,
+        ambient_loop: bool,
+        managed_music: bool,
+        underwater_ambient_addition: bool,
+    ) -> Result<()> {
         let Some(launch) =
             self.scheduler
                 .prepare_local_launch(sound, &category, channel_gain, playback_rate)
@@ -992,19 +1012,21 @@ impl NativeAudioRuntime {
                 play_openal_sound(openal_state, &mut self.residency, sound, looping, settings)?
             }
         };
-        self.scheduler.push_voice(
-            sound,
-            category,
-            None,
-            launch.position,
-            None,
-            handle,
-            false,
-            ambient_loop,
-            managed_music,
-            channel_gain,
-            launch.playback_rate,
-        );
+        self.scheduler
+            .push_voice(
+                sound,
+                category,
+                None,
+                launch.position,
+                None,
+                handle,
+                false,
+                ambient_loop,
+                managed_music,
+                channel_gain,
+                launch.playback_rate,
+            )
+            .underwater_ambient_addition = underwater_ambient_addition;
         Ok(())
     }
 
@@ -1032,8 +1054,7 @@ impl NativeAudioRuntime {
         let position = self
             .scheduler
             .directional_world_position(command.direction_offset);
-        let before = self.scheduler.playing.len();
-        self.play_spatial_sound(
+        self.play_spatial_sound_inner(
             &command.command.sound,
             command.command.category.clone(),
             None,
@@ -1046,12 +1067,8 @@ impl NativeAudioRuntime {
             false,
             false,
             false,
-        )?;
-        if self.scheduler.playing.len() > before {
-            self.scheduler
-                .tag_last_voice_directional_offset(command.direction_offset);
-        }
-        Ok(())
+            Some(command.direction_offset),
+        )
     }
 
     fn play_positioned_sound_now(&mut self, command: &PlayPositionedSoundCommand) -> Result<()> {
@@ -1086,6 +1103,40 @@ impl NativeAudioRuntime {
         looping: bool,
         linear_attenuation: bool,
         tickable: bool,
+    ) -> Result<()> {
+        self.play_spatial_sound_inner(
+            sound,
+            category,
+            entity_id,
+            position,
+            gain,
+            channel_gain,
+            playback_rate,
+            fixed_range,
+            jukebox_pos,
+            looping,
+            linear_attenuation,
+            tickable,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_spatial_sound_inner(
+        &mut self,
+        sound: &ResolvedSound,
+        category: AudioCategory,
+        entity_id: Option<i32>,
+        position: [f64; 3],
+        gain: f32,
+        channel_gain: f32,
+        playback_rate: f32,
+        fixed_range: Option<f32>,
+        jukebox_pos: Option<[i32; 3]>,
+        looping: bool,
+        linear_attenuation: bool,
+        tickable: bool,
+        directional_offset: Option<[f64; 3]>,
     ) -> Result<()> {
         let Some(launch) = self.scheduler.prepare_spatial_launch(
             sound,
@@ -1139,19 +1190,21 @@ impl NativeAudioRuntime {
                 play_openal_sound(openal_state, &mut self.residency, sound, looping, settings)?
             }
         };
-        self.scheduler.push_voice(
-            sound,
-            category,
-            entity_id,
-            launch.position,
-            jukebox_pos,
-            handle,
-            tickable,
-            false,
-            false,
-            channel_gain,
-            launch.playback_rate,
-        );
+        self.scheduler
+            .push_voice(
+                sound,
+                category,
+                entity_id,
+                launch.position,
+                jukebox_pos,
+                handle,
+                tickable,
+                false,
+                false,
+                channel_gain,
+                launch.playback_rate,
+            )
+            .directional_offset = directional_offset;
         Ok(())
     }
 
@@ -2011,6 +2064,107 @@ mod tests {
             .unwrap();
         assert_eq!(runtime.scheduler.playing.len(), 1);
         assert_eq!(runtime.scheduler.playing[0].playback_rate, 0.75);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(not(feature = "device"))]
+    #[test]
+    fn pruning_an_expired_voice_during_launch_still_tags_underwater_and_directional_voices() {
+        let path = unique_preload_path("prune-tag");
+        crate::preload::write_test_ogg(&path);
+        let mut runtime = NativeAudioRuntime::new_with_resource_generation(0).unwrap();
+        let make_sound = |event_id: &str| ResolvedSound {
+            event_id: event_id.to_string(),
+            sound_name: event_id.to_string(),
+            ogg_path: path.clone(),
+            resource_generation: 0,
+            stream: false,
+            preload: false,
+            attenuation_distance: 16,
+            entry_volume: 1.0,
+            entry_pitch: 1.0,
+        };
+
+        fn pump_kira(runtime: &mut NativeAudioRuntime) {
+            let ActiveAudioBackend::Kira(kira) = &mut runtime.backend;
+            kira.manager.backend_mut().on_start_processing();
+            kira.manager.backend_mut().process();
+        }
+
+        // Insert a stopped voice that will be pruned during the next launch,
+        // keeping `playing.len()` equal to 1 before and after launch.
+        runtime
+            .handle_command(&AudioCommand::PlayLocalSound(crate::PlayLocalSoundCommand {
+                sound: make_sound("minecraft:ui.button.click"),
+                category: AudioCategory::Master,
+                packet_volume: 1.0,
+                packet_pitch: 1.0,
+                gain: 1.0,
+                channel_gain: 1.0,
+                playback_rate: 1.0,
+                seed: 0,
+                managed_music: false,
+            }))
+            .unwrap();
+        runtime.scheduler.playing[0].handle.stop();
+        pump_kira(&mut runtime);
+        assert!(!runtime.scheduler.playing[0].handle.is_active());
+        runtime.scheduler.tick_count = runtime.scheduler.playing[0].minimum_delete_tick;
+        assert_eq!(runtime.scheduler.playing.len(), 1);
+
+        runtime
+            .handle_command(&AudioCommand::PlayUnderwaterAmbientAddition(
+                crate::PlayLocalSoundCommand {
+                    sound: make_sound("minecraft:ambient.underwater.loop.additions"),
+                    category: AudioCategory::Ambient,
+                    packet_volume: 1.0,
+                    packet_pitch: 1.0,
+                    gain: 1.0,
+                    channel_gain: 1.0,
+                    playback_rate: 1.0,
+                    seed: 0,
+                    managed_music: false,
+                },
+            ))
+            .unwrap();
+        assert_eq!(runtime.scheduler.playing.len(), 1);
+        assert!(runtime.scheduler.playing[0].underwater_ambient_addition);
+
+        // Stop the underwater voice, let it expire, and launch a directional
+        // voice in the same slot (`playing.len()` stays 1).
+        runtime
+            .handle_command(&AudioCommand::StopUnderwaterAmbientAdditions)
+            .unwrap();
+        pump_kira(&mut runtime);
+        assert!(!runtime.scheduler.playing[0].handle.is_active());
+        runtime.scheduler.tick_count = runtime.scheduler.playing[0].minimum_delete_tick;
+
+        runtime
+            .handle_command(&AudioCommand::PlayDirectionalSound(
+                crate::PlayDirectionalSoundCommand {
+                    command: PlayPositionedSoundCommand {
+                        sound: make_sound("minecraft:weather.end_flash"),
+                        category: AudioCategory::Weather,
+                        position: [0.0; 3],
+                        packet_volume: 1.0,
+                        packet_pitch: 1.0,
+                        gain: 1.0,
+                        channel_gain: 1.0,
+                        playback_rate: 1.0,
+                        seed: 1,
+                        fixed_range: None,
+                        distance_delay: false,
+                    },
+                    direction_offset: [3.0, 4.0, -5.0],
+                    delay_ticks: 0,
+                },
+            ))
+            .unwrap();
+        assert_eq!(runtime.scheduler.playing.len(), 1);
+        assert_eq!(
+            runtime.scheduler.playing[0].directional_offset,
+            Some([3.0, 4.0, -5.0])
+        );
         std::fs::remove_file(path).unwrap();
     }
 

@@ -562,6 +562,8 @@ fn extract_world_scene(
             )
         })
         .collect::<Vec<_>>();
+    let entity_render_origin =
+        bbb_client_render::snapped_world_render_origin(camera.frame_camera.map(|c| c.eye));
     let dropped_item_models = dropped_item_models(
         world,
         &dropped_item_states,
@@ -569,6 +571,7 @@ fn extract_world_scene(
         Some(context.renderer),
         Some(context.entity_variant_textures),
         &hud.item_registry_keys,
+        entity_render_origin,
     );
     let ominous_item_spawner_models = context
         .entity_render_extraction
@@ -587,6 +590,7 @@ fn extract_world_scene(
                 Some(context.entity_variant_textures),
                 basics.entity_partial_tick,
                 &hud.item_registry_keys,
+                entity_render_origin,
             )
         });
     let item_pickup_particle_states =
@@ -1191,11 +1195,10 @@ fn extract_world_effects_and_debug(
     let chunk_border_outline = debug_chunk_border_outline(input, world, camera.camera_pose);
     let entity_render_origin =
         bbb_client_render::snapped_world_render_origin(camera.frame_camera.map(|c| c.eye));
-    let entity_scene_outline = super::debug_geometry::debug_entity_scene_outline_with_origin(
+    let entity_scene_outline = debug_entity_scene_outline(
         input,
         world,
-        basics.entity_partial_tick,
-        entity_render_origin,
+        (basics.entity_partial_tick, entity_render_origin),
     );
     let remote_debug_selection = input.remote_debug_renderers();
     let selected_remote_debug_entity = context

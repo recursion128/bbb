@@ -75,6 +75,7 @@ pub(crate) struct ItemEntityAtlasGpu {
     pub(crate) hud: crate::hud::HudSpriteGpu,
     sampler: wgpu::Sampler,
     pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) world_relative_bind_group: wgpu::BindGroup,
     pub(crate) hud3d_bind_group: wgpu::BindGroup,
     pub(crate) gui_bind_group: wgpu::BindGroup,
 }
@@ -210,6 +211,10 @@ impl Renderer {
             bind_group: bind(
                 "bbb-item-entity-atlas-bind-group",
                 self.camera_buffers.world(),
+            ),
+            world_relative_bind_group: bind(
+                "bbb-item-entity-atlas-world-relative-bind-group",
+                self.camera_buffers.world_relative(),
             ),
             hud3d_bind_group: bind(
                 "bbb-item-entity-atlas-hud3d-bind-group",
