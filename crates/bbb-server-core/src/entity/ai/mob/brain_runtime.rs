@@ -356,7 +356,9 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             .box_section_ids(area)
             .filter_map(|entity_id| {
                 let entity = self.entities.get(entity_id)?;
-                if !entity.living().is_some_and(|_| entity.is_alive()) {
+                // `NearestLivingEntitySensor.doTick` (`NearestLivingEntitySensor.java:20`)
+                // filters `mob.isAlive()`, excluding dying entities with zero health.
+                if !(entity.living().is_some() && entity.is_alive_with_health()) {
                     return None;
                 }
                 let position = entity.position();
@@ -371,6 +373,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             })
             .chain(
                 self.players_in_box_around(range)
+                    .filter(|(_, player)| !player.dead_or_dying && player.health > 0.0)
                     .map(|(distance, player)| (distance, player.entity_id)),
             )
             .collect();

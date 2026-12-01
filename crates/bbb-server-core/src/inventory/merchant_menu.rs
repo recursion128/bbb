@@ -52,6 +52,9 @@ pub enum MerchantMenuEvent {
     /// `Merchant.notifyTradeUpdated` from `MerchantContainer.updateSellItem`
     /// (`MerchantContainer.java:122`).
     TradeUpdated { valid: bool },
+    /// `MerchantMenu.playTradeSound` (`MerchantMenu.java:113,142-146`) after a
+    /// successful shift-click trade.
+    QuickMovedTrade,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -354,7 +357,7 @@ impl PlayerInventoryMenu {
         resolver: &dyn PersistentItemStackHolderResolver,
         mut maps: Option<&mut ServerMapStore>,
         slot: i16,
-        dropped: &mut Vec<super::DroppedMenuStack>,
+        _dropped: &mut Vec<super::DroppedMenuStack>,
     ) -> Result<RuntimeItemStack> {
         if !(0..USE_ROW_SLOT_END).contains(&slot) {
             return Ok(RuntimeItemStack::empty());
@@ -378,6 +381,9 @@ impl PlayerInventoryMenu {
             let moved = clicked.count() - if stack.is_empty() { 0 } else { stack.count() };
             if moved > 0 {
                 self.merchant_on_quick_craft(&clicked, moved);
+            }
+            if let Some(merchant) = self.menu.merchant.as_mut() {
+                merchant.events.push(MerchantMenuEvent::QuickMovedTrade);
             }
         } else if slot != 0 && slot != 1 {
             if (INV_SLOT_START..INV_SLOT_END).contains(&slot) {
@@ -414,23 +420,15 @@ impl PlayerInventoryMenu {
             return Ok(RuntimeItemStack::empty());
         }
         let remaining = if stack.is_empty() { 0 } else { stack.count() };
-        let remainder = if slot == RESULT_SLOT {
-            stack.clone()
-        } else {
-            RuntimeItemStack::empty()
-        };
         self.finish_slot_move(resolver, maps, slot, stack.clone())?;
         if remaining == clicked.count() {
             return Ok(RuntimeItemStack::empty());
         }
         if slot == RESULT_SLOT {
+            // `MerchantResultSlot.onTake` (`MerchantResultSlot.java:49-63`) consumes
+            // payment and calls `MerchantContainer.updateSellItem` (`:70-75,100-119`),
+            // recomputing the result slot without spilling any unmoved remainder.
             self.on_take_merchant_result(resolver, &stack)?;
-            if !remainder.is_empty() {
-                dropped.push(super::DroppedMenuStack {
-                    stack: remainder,
-                    thrown_from_hand: false,
-                });
-            }
         } else if slot == 0 || slot == 1 {
             // `Slot.onTake` (`Slot.java:40-42`) ends in `setChanged`.
             self.update_sell_item(resolver)?;

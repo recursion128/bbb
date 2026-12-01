@@ -109,7 +109,7 @@ impl PlayerInventoryMenu {
         resolver: &dyn PersistentItemStackHolderResolver,
         mut maps: Option<&mut ServerMapStore>,
         slot: i16,
-        dropped: &mut Vec<crate::inventory::DroppedMenuStack>,
+        _dropped: &mut Vec<crate::inventory::DroppedMenuStack>,
     ) -> Result<RuntimeItemStack> {
         let clicked = self.slot_item(slot).into_owned();
         let mut stack = clicked.clone();
@@ -161,14 +161,8 @@ impl PlayerInventoryMenu {
         if !moved {
             return Ok(RuntimeItemStack::empty());
         }
-        let remainder = stack.clone();
-        let moved = self.finish_utility_move(resolver, maps, slot, &clicked, stack)?;
-        if slot == RESULT as i16 && !moved.is_empty() && !remainder.is_empty() {
-            dropped.push(crate::inventory::DroppedMenuStack {
-                stack: remainder,
-                thrown_from_hand: false,
-            });
-        }
-        Ok(moved)
+        // `CartographyTableMenu.onTake` (`CartographyTableMenu.java:68-80,91-102,175-185`)
+        // consumes inputs and recomputes the result slot without spilling any remainder.
+        self.finish_utility_move(resolver, maps, slot, &clicked, stack)
     }
 }

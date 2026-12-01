@@ -194,7 +194,12 @@ impl PlayerInventoryMenu {
             MenuLayout::CraftingTable if crafting => {
                 (3, (1..10).collect(), (1..10).collect(), (1..10).collect())
             }
-            MenuLayout::Furnace { .. } if cooking.is_some() => (1, vec![0], vec![0, 2], vec![0, 2]),
+            // `AbstractFurnaceBlockEntity.fillStackedContents` (`AbstractFurnaceBlockEntity.java:369-372`)
+            // accounts for all three furnace slots while `AbstractFurnaceMenu` (`:76-79,173-193`)
+            // clears only input and result (`[0, 2]`).
+            MenuLayout::Furnace { .. } if cooking.is_some() => {
+                (1, vec![0], vec![0, 2], vec![0, 1, 2])
+            }
             _ => return nothing,
         };
         let tags = &self.crafting.tags;

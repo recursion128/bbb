@@ -600,6 +600,33 @@ impl ServerWorld {
                         entities.wandering_trader_notify_trade_updated(trader_id, valid);
                     }
                 }
+                MerchantMenuEvent::QuickMovedTrade => {
+                    // `MerchantMenu.playTradeSound` (`MerchantMenu.java:107-113,142-146`),
+                    // `AbstractVillager.getNotifyTradeSound` (`AbstractVillager.java:159-160`),
+                    // `WanderingTrader.getNotifyTradeSound` (`WanderingTrader.java:191-192`).
+                    let entities = &mut self.level_mut_by_id(&key).entities;
+                    if let Some(trader) = entities.get(trader_id) {
+                        let position = trader.position();
+                        let resource_id = if crate::entity::villager::is_villager(trader) {
+                            Some("minecraft:entity.villager.yes")
+                        } else if trader.entity_type_id()
+                            == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_WANDERING_TRADER_ID
+                        {
+                            Some("minecraft:entity.wandering_trader.yes")
+                        } else {
+                            None
+                        };
+                        if let Some(resource_id) = resource_id {
+                            entities.play_entity_sound(crate::entity::store::PendingEntitySound {
+                                position,
+                                resource_id: resource_id.into(),
+                                source: bbb_protocol::packets::SoundSource::Neutral,
+                                volume: 1.0,
+                                pitch: 1.0,
+                            });
+                        }
+                    }
+                }
             }
         }
         self.apply_level_entity_lifecycle_by_key(&key, events);

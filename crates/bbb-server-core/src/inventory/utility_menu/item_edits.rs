@@ -3,11 +3,15 @@
 use bbb_protocol::data_component_types::{
     VANILLA_DATA_COMPONENT_CUSTOM_NAME_TYPE_ID, VANILLA_DATA_COMPONENT_DAMAGE_TYPE_ID,
     VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID, VANILLA_DATA_COMPONENT_ITEM_NAME_TYPE_ID,
-    VANILLA_DATA_COMPONENT_MAX_DAMAGE_TYPE_ID, VANILLA_DATA_COMPONENT_REPAIRABLE_TYPE_ID,
-    VANILLA_DATA_COMPONENT_REPAIR_COST_TYPE_ID, VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID,
+    VANILLA_DATA_COMPONENT_MAX_DAMAGE_TYPE_ID, VANILLA_DATA_COMPONENT_POTION_CONTENTS_TYPE_ID,
+    VANILLA_DATA_COMPONENT_REPAIRABLE_TYPE_ID, VANILLA_DATA_COMPONENT_REPAIR_COST_TYPE_ID,
+    VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID,
     VANILLA_DATA_COMPONENT_WRITTEN_BOOK_CONTENT_TYPE_ID,
 };
-use bbb_protocol::item_types::VANILLA_ITEM_ENCHANTED_BOOK_ID;
+use bbb_protocol::item_types::{
+    VANILLA_ITEM_ENCHANTED_BOOK_ID, VANILLA_ITEM_LINGERING_POTION_ID, VANILLA_ITEM_POTION_ID,
+    VANILLA_ITEM_SPLASH_POTION_ID, VANILLA_ITEM_TIPPED_ARROW_ID,
+};
 use bbb_protocol::packets::{DataComponentPatchSummary, ItemEnchantmentSummary, ItemStackSummary};
 use bbb_protocol::NbtSummaryValue;
 use bbb_registry_codec::PersistentItemStackHolderResolver;
@@ -231,6 +235,37 @@ pub(super) fn hover_name(
             .all(char::is_whitespace)
         {
             return Ok(title);
+        }
+    }
+    // `PotionItem.getName` (`PotionItem.java:73-75`), `TippedArrowItem.getName`
+    // (`TippedArrowItem.java:21-24`), and `PotionContents.getName`
+    // (`PotionContents.java:121-124`).
+    if let Some(prefix) = stack.item_id().and_then(|item_id| match item_id {
+        VANILLA_ITEM_POTION_ID => Some("item.minecraft.potion.effect."),
+        VANILLA_ITEM_SPLASH_POTION_ID => Some("item.minecraft.splash_potion.effect."),
+        VANILLA_ITEM_LINGERING_POTION_ID => Some("item.minecraft.lingering_potion.effect."),
+        VANILLA_ITEM_TIPPED_ARROW_ID => Some("item.minecraft.tipped_arrow.effect."),
+        _ => None,
+    }) {
+        if let Some(patch) = stack
+            .effective_component(VANILLA_DATA_COMPONENT_POTION_CONTENTS_TYPE_ID, resolver)?
+        {
+            let mut key: Vec<u16> = prefix.encode_utf16().collect();
+            if let Some(custom) = &patch.potion_contents.custom_name {
+                key.extend_from_slice(custom.units());
+            } else {
+                let suffix = patch
+                    .potion_contents
+                    .potion_id
+                    .and_then(bbb_protocol::potion_types::vanilla_potion)
+                    .map_or("empty", |potion| potion.name);
+                key.extend(suffix.encode_utf16());
+            }
+            let component = NbtSummaryValue::Compound(vec![bbb_protocol::NbtSummaryEntry {
+                name: bbb_protocol::JavaString::from("translate"),
+                value: NbtSummaryValue::String(key.into()),
+            }]);
+            return Ok(bbb_server_datapack::language::component_plain_text(&component).into());
         }
     }
     if let Some(item_name) =
