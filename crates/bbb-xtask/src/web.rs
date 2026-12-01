@@ -1,5 +1,16 @@
 //! Threaded WASM client packaging (`build-web`) and local Web stack (`web-up`).
 
+#[cfg(any(windows, test))]
+use std::{
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    sync::{
+        atomic::AtomicU64,
+        Arc, Mutex, PoisonError,
+    },
+};
 use std::{
     env,
     ffi::OsString,
@@ -644,6 +655,217 @@ fn request_graceful_stop(child: &Child) {
 #[cfg(not(unix))]
 fn request_graceful_stop(_child: &Child) {}
 
+#[cfg(any(windows, test))]
+static NEXT_TOKEN_FILE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(any(windows, test))]
+struct TempTokenFile {
+    path: PathBuf,
+    secret: String,
+}
+
+#[cfg(any(windows, test))]
+impl TempTokenFile {
+    fn create() -> Result<Self, XtaskError> {
+        let secret = format!(
+            "{:016x}{:016x}",
+            RandomState::new().build_hasher().finish(),
+            RandomState::new().build_hasher().finish(),
+        );
+        let dir = env::temp_dir();
+        let mut last_err = None;
+        for _ in 0..16 {
+            let id = NEXT_TOKEN_FILE_ID.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!(
+                ".bbb-web-up-mcp-{}-{id}.token",
+                std::process::id()
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let guard = Self { path, secret };
+                    file.write_all(format!("web-up:manage:{}\n", guard.secret).as_bytes())
+                        .map_err(|err| {
+                            XtaskError::failed(format!(
+                                "write {}: {err}",
+                                guard.path.display()
+                            ))
+                        })?;
+                    return Ok(guard);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_err = Some(err);
+                }
+                Err(err) => {
+                    return Err(XtaskError::failed(format!(
+                        "create {}: {err}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        Err(XtaskError::failed(format!(
+            "create temporary MCP token file: {}",
+            last_err.map_or_else(|| "retries exhausted".to_string(), |err| err.to_string())
+        )))
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for TempTokenFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(any(windows, test))]
+struct McpStopTarget {
+    addr: Arc<Mutex<Option<SocketAddr>>>,
+    secret: String,
+}
+
+#[cfg(any(windows, test))]
+impl McpStopTarget {
+    fn request_stop(&self, timeout: Duration) -> bool {
+        let addr = *self.addr.lock().unwrap_or_else(PoisonError::into_inner);
+        addr.is_some_and(|addr| request_mcp_server_stop(addr, &self.secret, timeout))
+    }
+}
+
+#[cfg(windows)]
+struct ServerStopHandle(McpStopTarget);
+
+#[cfg(not(windows))]
+struct ServerStopHandle;
+
+#[cfg(any(windows, test))]
+fn parse_management_listening_addr(line: &str) -> Option<SocketAddr> {
+    if !line.contains("\"management.listening\"") {
+        return None;
+    }
+    let after_key = line.split("\"address\"").nth(1)?;
+    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
+    let quoted = after_colon.strip_prefix('"')?;
+    let raw = quoted.split('"').next()?;
+    let inner = raw
+        .strip_prefix("Some(")
+        .and_then(|value| value.strip_suffix(')'))
+        .unwrap_or(raw);
+    let addr: SocketAddr = inner.parse().ok()?;
+    addr.ip().is_loopback().then_some(addr)
+}
+
+#[cfg(any(windows, test))]
+enum McpPostError {
+    BeforeSend,
+    AfterSend,
+}
+
+#[cfg(any(windows, test))]
+fn mcp_post(
+    addr: SocketAddr,
+    secret: &str,
+    session: Option<&str>,
+    body: &str,
+    deadline: Instant,
+) -> Result<(u16, Option<String>, String), McpPostError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(McpPostError::BeforeSend);
+    }
+    let mut stream =
+        TcpStream::connect_timeout(&addr, remaining).map_err(|_| McpPostError::BeforeSend)?;
+    let io_timeout = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(50));
+    stream
+        .set_read_timeout(Some(io_timeout))
+        .map_err(|_| McpPostError::BeforeSend)?;
+    stream
+        .set_write_timeout(Some(io_timeout))
+        .map_err(|_| McpPostError::BeforeSend)?;
+
+    let mut request = format!(
+        "POST /mcp HTTP/1.1\r\n\
+         host: {addr}\r\n\
+         accept: application/json, text/event-stream\r\n\
+         content-type: application/json\r\n\
+         authorization: Bearer {secret}\r\n\
+         connection: close\r\n"
+    );
+    if let Some(session) = session {
+        request.push_str(&format!("mcp-session-id: {session}\r\n"));
+    }
+    request.push_str(&format!("content-length: {}\r\n\r\n{body}", body.len()));
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| McpPostError::BeforeSend)?;
+
+    let mut response = Vec::new();
+    stream
+        .take(65_536)
+        .read_to_end(&mut response)
+        .map_err(|_| McpPostError::AfterSend)?;
+    let text = String::from_utf8_lossy(&response);
+    let (head, payload) = text.split_once("\r\n\r\n").ok_or(McpPostError::AfterSend)?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or(McpPostError::AfterSend)?;
+    let session_id = lines.find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("mcp-session-id")
+            .then(|| value.trim().to_string())
+    });
+    Ok((status, session_id, payload.to_string()))
+}
+
+#[cfg(any(windows, test))]
+fn request_mcp_server_stop(addr: SocketAddr, secret: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#;
+    let Ok((200, Some(session), _)) = mcp_post(addr, secret, None, init_body, deadline) else {
+        return false;
+    };
+    let notify_body = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let Ok((notify_status, _, _)) = mcp_post(addr, secret, Some(&session), notify_body, deadline)
+    else {
+        return false;
+    };
+    if !(200..300).contains(&notify_status) {
+        return false;
+    }
+    let stop_body =
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"server.stop","arguments":{}}}"#;
+    match mcp_post(addr, secret, Some(&session), stop_body, deadline) {
+        Ok((200, _, payload)) => {
+            !payload.contains("\"isError\":true") || payload.contains("\"bbb/deferred\"")
+        }
+        Ok(_) | Err(McpPostError::BeforeSend) => false,
+        // `server.stop` was already written over TCP (e.g. queued behind a slow
+        // tick/autosave or the server closed its socket while shutting down);
+        // keep waiting the remaining grace period before force-killing.
+        Err(McpPostError::AfterSend) => true,
+    }
+}
+
+fn wait_or_kill(child: &mut Child, deadline: Instant) {
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn terminate_and_wait(child: &mut Child, grace: Duration) {
     if let Ok(Some(_)) = child.try_wait() {
         return;
@@ -656,35 +878,42 @@ fn terminate_and_wait(child: &mut Child, grace: Duration) {
     } else {
         Duration::ZERO
     };
-    let deadline = Instant::now() + wait_grace;
-    while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(50));
+    wait_or_kill(child, Instant::now() + wait_grace);
+}
+
+#[cfg(windows)]
+fn terminate_server_and_wait(child: &mut Child, grace: Duration, stop: &ServerStopHandle) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    let start = Instant::now();
+    // On Windows, `bbb-server` only catches Ctrl+C console events and MCP
+    // `server.stop`. When tearing down due to a gateway exit/failure rather
+    // than Ctrl+C, ask `bbb-server` to stop over its ephemeral authenticated
+    // loopback MCP endpoint so `--world` runs its final save before fallback kill.
+    let mcp_stopped = stop.0.request_stop(grace.min(Duration::from_secs(3)));
+    let wait_grace = if INTERRUPTED.load(Ordering::Relaxed) || mcp_stopped {
+        grace
+    } else {
+        Duration::ZERO
+    };
+    wait_or_kill(child, start + wait_grace);
+}
+
+#[cfg(not(windows))]
+fn terminate_server_and_wait(child: &mut Child, grace: Duration, _stop: &ServerStopHandle) {
+    terminate_and_wait(child, grace);
 }
 
 fn pipe_lines<R: std::io::Read + Send + 'static>(
     reader: R,
     prefix: &'static str,
-    ready_needle: Option<&'static str>,
-    ready_tx: Option<mpsc::Sender<()>>,
+    mut on_line: impl FnMut(&str) + Send + 'static,
 ) {
     thread::spawn(move || {
         let buf = BufReader::new(reader);
-        let mut notified = false;
         for line in buf.lines().map_while(Result::ok) {
-            if !notified {
-                if let (Some(needle), Some(tx)) = (ready_needle, ready_tx.as_ref()) {
-                    if line.contains(needle) {
-                        let _ = tx.send(());
-                        notified = true;
-                    }
-                }
-            }
+            on_line(&line);
             eprintln!("[{prefix}] {line}");
         }
     });
@@ -754,12 +983,37 @@ pub fn run_web_up(root: &Path, opts: &WebUpOptions) -> Result<ExitCode, XtaskErr
 
     install_interrupt_flag();
 
+    #[cfg(windows)]
+    let mut mcp_token_file = Some(TempTokenFile::create()?);
+    #[cfg(windows)]
+    let mgmt_addr_slot = Arc::new(Mutex::new(None::<SocketAddr>));
+    #[cfg(windows)]
+    let server_stop = ServerStopHandle(McpStopTarget {
+        addr: Arc::clone(&mgmt_addr_slot),
+        secret: mcp_token_file
+            .as_ref()
+            .expect("temporary MCP token file initialized")
+            .secret
+            .clone(),
+    });
+    #[cfg(not(windows))]
+    let server_stop = ServerStopHandle;
+
     let mut srv_cmd = Command::new(&server_bin);
     srv_cmd
-        .args(["--bind", &opts.server_bind, "--no-mcp"])
+        .args(["--bind", &opts.server_bind])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    if let Some(token_file) = mcp_token_file.as_ref() {
+        srv_cmd
+            .args(["--mcp-bind", "127.0.0.1:0", "--mcp-loopback-scope", "none"])
+            .arg("--mcp-token-file")
+            .arg(&token_file.path);
+    }
+    #[cfg(not(windows))]
+    srv_cmd.arg("--no-mcp");
     if let Some(world) = &opts.world {
         srv_cmd.arg("--world").arg(world);
     }
@@ -780,22 +1034,32 @@ pub fn run_web_up(root: &Path, opts: &WebUpOptions) -> Result<ExitCode, XtaskErr
         .spawn()
         .map_err(|err| XtaskError::failed(format!("spawn {}: {err}", server_bin.display())))?;
     let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let make_server_hook = |tx: mpsc::Sender<()>| {
+        let mut notified = false;
+        #[cfg(windows)]
+        let mgmt_addr = Arc::clone(&mgmt_addr_slot);
+        move |line: &str| {
+            #[cfg(windows)]
+            if let Some(addr) = parse_management_listening_addr(line) {
+                *mgmt_addr.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr);
+            }
+            if !notified && line.contains("\"server.ready\"") {
+                let _ = tx.send(());
+                notified = true;
+            }
+        }
+    };
     if let Some(out) = srv_child.stdout.take() {
-        pipe_lines(
-            out,
-            "bbb-server",
-            Some("\"server.ready\""),
-            Some(ready_tx.clone()),
-        );
+        pipe_lines(out, "bbb-server", make_server_hook(ready_tx.clone()));
     }
     if let Some(err) = srv_child.stderr.take() {
-        pipe_lines(err, "bbb-server", Some("\"server.ready\""), Some(ready_tx));
+        pipe_lines(err, "bbb-server", make_server_hook(ready_tx));
     }
 
     let ready_deadline = Instant::now() + Duration::from_secs(90);
     loop {
         if INTERRUPTED.load(Ordering::Relaxed) {
-            terminate_and_wait(&mut srv_child, Duration::from_secs(10));
+            terminate_server_and_wait(&mut srv_child, Duration::from_secs(10), &server_stop);
             return Ok(ExitCode::SUCCESS);
         }
         if ready_rx.recv_timeout(Duration::from_millis(100)).is_ok() {
@@ -810,12 +1074,14 @@ pub fn run_web_up(root: &Path, opts: &WebUpOptions) -> Result<ExitCode, XtaskErr
             )));
         }
         if Instant::now() >= ready_deadline {
-            terminate_and_wait(&mut srv_child, Duration::from_secs(2));
+            terminate_server_and_wait(&mut srv_child, Duration::from_secs(2), &server_stop);
             return Err(XtaskError::failed(
                 "timed out waiting for bbb-server `server.ready`",
             ));
         }
     }
+    #[cfg(windows)]
+    drop(mcp_token_file.take());
 
     let mut host_cmd = Command::new(&host_bin);
     host_cmd
@@ -848,7 +1114,7 @@ pub fn run_web_up(root: &Path, opts: &WebUpOptions) -> Result<ExitCode, XtaskErr
     let mut host_child = match host_cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
-            terminate_and_wait(&mut srv_child, Duration::from_secs(5));
+            terminate_server_and_wait(&mut srv_child, Duration::from_secs(10), &server_stop);
             return Err(XtaskError::failed(format!(
                 "spawn {}: {err}",
                 host_bin.display()
@@ -856,10 +1122,10 @@ pub fn run_web_up(root: &Path, opts: &WebUpOptions) -> Result<ExitCode, XtaskErr
         }
     };
     if let Some(out) = host_child.stdout.take() {
-        pipe_lines(out, "bbb-web-host", None, None);
+        pipe_lines(out, "bbb-web-host", |_| {});
     }
     if let Some(err) = host_child.stderr.take() {
-        pipe_lines(err, "bbb-web-host", None, None);
+        pipe_lines(err, "bbb-web-host", |_| {});
     }
 
     eprintln!(
@@ -872,14 +1138,14 @@ pub fn run_web_up(root: &Path, opts: &WebUpOptions) -> Result<ExitCode, XtaskErr
         if INTERRUPTED.load(Ordering::Relaxed) {
             eprintln!("stopping bbb-web-host and bbb-server...");
             terminate_and_wait(&mut host_child, Duration::from_secs(3));
-            terminate_and_wait(&mut srv_child, Duration::from_secs(10));
+            terminate_server_and_wait(&mut srv_child, Duration::from_secs(10), &server_stop);
             return Ok(ExitCode::SUCCESS);
         }
         if let Some(status) = host_child
             .try_wait()
             .map_err(|err| XtaskError::failed(format!("poll bbb-web-host: {err}")))?
         {
-            terminate_and_wait(&mut srv_child, Duration::from_secs(10));
+            terminate_server_and_wait(&mut srv_child, Duration::from_secs(10), &server_stop);
             return Err(XtaskError::failed(format!(
                 "bbb-web-host exited ({status})"
             )));
@@ -944,5 +1210,201 @@ mod tests {
             scoped_web_dir_with(None, Some("../bad"), root.clone(), "bbb-target-wasm"),
             root.join("bbb-target-wasm")
         );
+    }
+
+    #[test]
+    fn parses_loopback_management_listening_addr_from_server_log() {
+        let log_line = r#"{"timestamp":"2026-01-01T00:00:00Z","level":"INFO","fields":{"event":"management.listening","address":"Some(127.0.0.1:54321)","path":"/mcp","tls":false}}"#;
+        assert_eq!(
+            parse_management_listening_addr(log_line),
+            Some("127.0.0.1:54321".parse().unwrap())
+        );
+        let non_loopback = r#"{"fields":{"event":"management.listening","address":"Some(192.168.1.5:54321)"}}"#;
+        assert_eq!(parse_management_listening_addr(non_loopback), None);
+        let other_event = r#"{"fields":{"event":"server.ready","address":"127.0.0.1:25565"}}"#;
+        assert_eq!(parse_management_listening_addr(other_event), None);
+    }
+
+    #[test]
+    fn mcp_stop_authenticates_and_invokes_server_stop_tool() {
+        use std::net::TcpListener;
+
+        let token = TempTokenFile::create().unwrap();
+        let token_path = token.path.clone();
+        let secret = token.secret.clone();
+        assert!(token_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&token_path).unwrap(),
+            format!("web-up:manage:{secret}\n")
+        );
+        drop(token);
+        assert!(!token_path.exists());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let expected_auth = format!("authorization: Bearer {secret}");
+        let server = thread::spawn(move || {
+            let mut seen_methods = Vec::new();
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut req_bytes = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let expected_total = loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0, "unexpected EOF in step {step}");
+                    req_bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(head_end) = req_bytes
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                    {
+                        let head = String::from_utf8_lossy(&req_bytes[..head_end]);
+                        let content_len = head
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        let total = head_end + 4 + content_len;
+                        if req_bytes.len() >= total {
+                            break total;
+                        }
+                    }
+                };
+                let req = String::from_utf8_lossy(&req_bytes[..expected_total]).to_string();
+                assert!(
+                    req.to_ascii_lowercase()
+                        .contains(&expected_auth.to_ascii_lowercase()),
+                    "missing bearer header in step {step}: {req}"
+                );
+                let resp = match step {
+                    0 => {
+                        assert!(req.contains("\"method\":\"initialize\""));
+                        seen_methods.push("initialize");
+                        "HTTP/1.1 200 OK\r\nmcp-session-id: sess-42\r\ncontent-length: 2\r\n\r\n{}"
+                    }
+                    1 => {
+                        assert!(req.contains("mcp-session-id: sess-42"));
+                        assert!(req.contains("\"method\":\"notifications/initialized\""));
+                        seen_methods.push("initialized");
+                        "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n"
+                    }
+                    _ => {
+                        assert!(req.contains("mcp-session-id: sess-42"));
+                        assert!(req.contains("\"name\":\"server.stop\""));
+                        seen_methods.push("server.stop");
+                        "HTTP/1.1 200 OK\r\ncontent-length: 44\r\n\r\n{\"result\":{\"isError\":false,\"stopping\":true}}"
+                    }
+                };
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+            seen_methods
+        });
+
+        let target = McpStopTarget {
+            addr: Arc::new(Mutex::new(Some(addr))),
+            secret,
+        };
+        assert!(target.request_stop(Duration::from_secs(3)));
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["initialize", "initialized", "server.stop"]
+        );
+    }
+
+    #[test]
+    fn mcp_stop_preserves_grace_when_stop_response_times_out_after_send() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0_u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                match step {
+                    0 => {
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nmcp-session-id: sess-slow\r\ncontent-length: 2\r\n\r\n{}",
+                            )
+                            .unwrap();
+                    }
+                    1 => {
+                        stream
+                            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n")
+                            .unwrap();
+                    }
+                    _ => {
+                        // Hold the socket open without replying to simulate a
+                        // slow tick/autosave exceeding the stop read timeout.
+                        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+                    }
+                }
+            }
+        });
+
+        let target = McpStopTarget {
+            addr: Arc::new(Mutex::new(Some(addr))),
+            secret: "slow-tick-secret".to_string(),
+        };
+        assert!(target.request_stop(Duration::from_millis(150)));
+        let _ = done_tx.send(());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn mcp_stop_preserves_grace_on_bbb_deferred_response() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let deferred_body =
+                r#"{"result":{"isError":true,"content":[{"type":"text","text":"bbb/deferred"}]}}"#;
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0_u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                match step {
+                    0 => {
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nmcp-session-id: sess-def\r\ncontent-length: 2\r\n\r\n{}",
+                            )
+                            .unwrap();
+                    }
+                    1 => {
+                        stream
+                            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n")
+                            .unwrap();
+                    }
+                    _ => {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{deferred_body}",
+                            deferred_body.len()
+                        );
+                        stream.write_all(resp.as_bytes()).unwrap();
+                    }
+                }
+            }
+        });
+
+        let target = McpStopTarget {
+            addr: Arc::new(Mutex::new(Some(addr))),
+            secret: "deferred-secret".to_string(),
+        };
+        assert!(target.request_stop(Duration::from_secs(3)));
+        server.join().unwrap();
     }
 }
