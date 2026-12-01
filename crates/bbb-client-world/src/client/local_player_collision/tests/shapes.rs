@@ -532,3 +532,98 @@ fn piston_push_clips_local_player_against_solid_wall_and_limits_per_tick_delta()
         pose.position.x
     );
 }
+
+#[test]
+fn piston_catch_up_ticks_reset_budget_per_tick_while_same_tick_pistons_share_budget() {
+    // Part 1: A 2-tick catch-up batch after a frame hitch must reset the 0.51
+    // per-axis budget between tick 1 and tick 2 so the player clears the head.
+    let mut catch_up = empty_world();
+    set_block(
+        &mut catch_up,
+        BlockPos { x: 0, y: 5, z: 5 },
+        vanilla_block_state_id("minecraft:piston", [("extended", "false"), ("facing", "east")]),
+    );
+    catch_up.set_local_player_pose(LocalPlayerPoseState {
+        position: bbb_protocol::packets::Vec3d {
+            x: 1.5,
+            y: 5.0,
+            z: 5.5,
+        },
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+    catch_up.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 102,
+        clock_updates: Vec::new(),
+    });
+    assert!(catch_up.apply_block_event(bbb_protocol::packets::BlockEvent {
+        pos: bbb_protocol::packets::BlockPos { x: 0, y: 5, z: 5 },
+        b0: 0,
+        b1: 5,
+        block_id: bbb_protocol::block_types::VANILLA_BLOCK_PISTON_ID,
+    }));
+    catch_up.advance_moving_piston_ticks(2);
+    let pose = catch_up.local_player_pose().expect("player pose");
+    assert!(
+        (pose.position.x - 2.31).abs() < 1.0e-9,
+        "2-tick catch-up must apply 0.31 on tick 1 + 0.50 on tick 2 = 2.31, got {}",
+        pose.position.x
+    );
+
+    // Part 2: Two pistons pushing along +X within the same simulated tick must
+    // share a single 0.51 budget instead of double-pushing the player.
+    let mut shared = empty_world();
+    for y in [5, 6] {
+        set_block(
+            &mut shared,
+            BlockPos { x: 0, y, z: 5 },
+            vanilla_block_state_id(
+                "minecraft:piston",
+                [("extended", "false"), ("facing", "east")],
+            ),
+        );
+    }
+    shared.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 1,
+        clock_updates: Vec::new(),
+    });
+    shared.set_local_player_pose(LocalPlayerPoseState {
+        position: bbb_protocol::packets::Vec3d {
+            x: 10.0,
+            y: 5.0,
+            z: 5.5,
+        },
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+    for y in [5, 6] {
+        assert!(shared.apply_block_event(bbb_protocol::packets::BlockEvent {
+            pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 5 },
+            b0: 0,
+            b1: 5,
+            block_id: bbb_protocol::block_types::VANILLA_BLOCK_PISTON_ID,
+        }));
+    }
+    shared.advance_moving_piston_ticks(1);
+
+    shared.set_local_player_pose(LocalPlayerPoseState {
+        position: bbb_protocol::packets::Vec3d {
+            x: 1.6,
+            y: 5.0,
+            z: 5.5,
+        },
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+    shared.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 2,
+        clock_updates: Vec::new(),
+    });
+    shared.advance_moving_piston_ticks(1);
+    let shared_pose = shared.local_player_pose().expect("player pose");
+    assert!(
+        (shared_pose.position.x - 2.11).abs() < 1.0e-9,
+        "two pistons in one tick must share the 0.51 budget (1.6 + 0.51 = 2.11), got {}",
+        shared_pose.position.x
+    );
+}

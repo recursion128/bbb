@@ -494,6 +494,7 @@ impl WorldStore {
         &mut self,
         moving: &crate::MovingPistonState,
         new_progress: f32,
+        game_time: i64,
     ) {
         let delta_progress = f64::from(new_progress - moving.progress);
         if delta_progress <= 0.0 {
@@ -539,6 +540,7 @@ impl WorldStore {
                     movement,
                     movement_delta,
                     cause_bounce,
+                    game_time,
                 );
             }
         }
@@ -580,6 +582,7 @@ impl WorldStore {
                             movement,
                             delta_progress,
                             false,
+                            game_time,
                         );
                     }
                 }
@@ -685,6 +688,7 @@ pub(super) fn move_piston_entity(
     movement: PistonDirection,
     delta: f64,
     cause_bounce: bool,
+    game_time: i64,
 ) {
     let [dx, dy, dz] = movement.step();
     if let Some(entity_id) = entity_id {
@@ -718,7 +722,7 @@ pub(super) fn move_piston_entity(
             // `Entity.move(MoverType.PISTON, ...)` (`Entity.java:714-735`,
             // `Entity.java:1035-1066`) with the pushing direction excluded from
             // moving-piston collision.
-            requested = limit_local_player_piston_movement(world, requested);
+            requested = limit_local_player_piston_movement(world, requested, game_time);
             if requested != [0.0; 3] {
                 if let Some(id) = world.local_player_id {
                     if world
@@ -787,13 +791,16 @@ pub(super) fn move_piston_entity(
 }
 
 /// Vanilla `Entity.limitPistonMovement` (`Entity.java:1035-1066`).
-fn limit_local_player_piston_movement(world: &mut WorldStore, requested: [f64; 3]) -> [f64; 3] {
+fn limit_local_player_piston_movement(
+    world: &mut WorldStore,
+    requested: [f64; 3],
+    current_game_time: i64,
+) -> [f64; 3] {
     let len_sq =
         requested[0] * requested[0] + requested[1] * requested[1] + requested[2] * requested[2];
     if len_sq <= 1.0e-7 {
         return requested;
     }
-    let current_game_time = world.world_time().map_or(0, |time| time.game_time);
     if world.local_player.piston_deltas_game_time != Some(current_game_time) {
         world.local_player.piston_deltas = [0.0; 3];
         world.local_player.piston_deltas_game_time = Some(current_game_time);

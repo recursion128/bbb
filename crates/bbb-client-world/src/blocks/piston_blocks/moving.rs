@@ -470,10 +470,16 @@ impl WorldStore {
         }
         self.moving_piston_index
             .sync_if_stale(&self.moving_pistons, |record| record.pos);
-        for _ in 0..ticks {
+        let end_game_time = self.world_time().map_or(0, |time| time.game_time);
+        for step in 0..ticks {
             if self.moving_pistons.is_empty() {
                 break;
             }
+            // Catch-up batches (`ticks > 1`) advance `world_time.game_time`
+            // once up front before ticking block entities, so assign each
+            // simulated piston tick its corresponding `game_time` for
+            // `Entity.limitPistonMovement` (`Entity.java:1035-1066`).
+            let simulated_game_time = end_game_time.wrapping_sub(i64::from(ticks - 1 - step));
             let len = self.moving_pistons.len();
             let mut finalize = Vec::new();
             for index in 0..len {
@@ -488,7 +494,11 @@ impl WorldStore {
                     }
                 } else {
                     let new_progress = (progress_o + 0.5).min(1.0);
-                    self.move_entities_for_piston_tick(&snapshot, new_progress);
+                    self.move_entities_for_piston_tick(
+                        &snapshot,
+                        new_progress,
+                        simulated_game_time,
+                    );
                     if let Some(current_index) =
                         self.moving_piston_index
                             .get(&self.moving_pistons, snapshot.pos, |record| record.pos)
