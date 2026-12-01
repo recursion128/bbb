@@ -578,7 +578,7 @@ pub(super) fn parse(
         if let Some(node) = node {
             let mut errors = Vec::new();
             let mut candidates = Vec::new();
-            for child in relevant_children(node, command, context.cursor, permission) {
+            for child in relevant_children(node, command, context.cursor, permission, world) {
                 let parsed = match parse_child(child, command, context.cursor, permission, world) {
                     Ok(parsed) => parsed,
                     Err(error) => {
@@ -650,10 +650,21 @@ fn relevant_children(
     command: &[u16],
     cursor: usize,
     permission: CommandPermission,
+    world: &ServerWorld,
 ) -> Vec<u16> {
     let cursor = cursor.min(command.len());
     let word_end = bbb_protocol::scan_command_token_utf16(command, cursor);
     let word = &command[cursor..word_end];
+    let mut enabled_features: Option<Vec<String>> = None;
+    let mut child_is_usable = |child: u16| {
+        if !catalog::is_gamerule_node(child) {
+            return catalog::is_usable(child, permission);
+        }
+        let features =
+            enabled_features.get_or_insert_with(|| world.command_datapacks().enabled_features);
+        let refs = features.iter().map(String::as_str).collect::<Vec<_>>();
+        catalog::is_usable_with_features(child, permission, &refs)
+    };
 
     let mut arguments = Vec::new();
     for child in catalog::node(node).children().map(|child| child as u16) {
@@ -661,11 +672,11 @@ fn relevant_children(
             let name = catalog::node(child).name;
             if name.len() == word.len()
                 && name.bytes().map(u16::from).eq(word.iter().copied())
-                && catalog::is_usable(child, permission)
+                && child_is_usable(child)
             {
                 return vec![child];
             }
-        } else if catalog::is_usable(child, permission) {
+        } else if child_is_usable(child) {
             arguments.push(child);
         }
     }

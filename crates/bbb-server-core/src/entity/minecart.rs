@@ -47,6 +47,18 @@ pub const DEFAULT_DISPLAY_OFFSET: i32 = 6;
 pub const DAMAGE_TO_DESTROY: f32 = 40.0;
 const FURNACE_FUEL_TICKS_PER_ITEM: i32 = 3_600;
 const FURNACE_MAX_FUEL_TICKS: i32 = 32_000;
+/// `NewMinecartBehavior.ON_RAIL_Y_OFFSET` (`NewMinecartBehavior.java:31`).
+const EXPERIMENTAL_ON_RAIL_Y_OFFSET: f64 = 0.1;
+/// `NewMinecartBehavior.OPPOSING_SLOPES_REST_AT_SPEED_THRESHOLD` (`NewMinecartBehavior.java:32`).
+const EXPERIMENTAL_OPPOSING_SLOPES_REST_THRESHOLD: f64 = 0.005;
+/// `1.0E-5F` threshold shared by `NewMinecartBehavior` and `AbstractMinecart.getCurrentBlockPosOrRailBelow`
+/// (`AbstractMinecart.java:304`, `NewMinecartBehavior.java:162, 270, 408, 429, 591`).
+const EXPERIMENTAL_STEP_EPSILON: f64 = 1.0e-5_f32 as f64;
+const VEC3_ZERO: Vec3d = Vec3d {
+    x: 0.0,
+    y: 0.0,
+    z: 0.0,
+};
 
 /// Pending `NewMinecartBehavior.lerpSteps` (`NewMinecartBehavior.java:36`)
 /// drained by `ServerEntity.handleMinecartPosRot` (`ServerEntity.java:226-255`).
@@ -457,6 +469,63 @@ impl RailShape {
             Self::NorthEast => ((0, 0, -1), (1, 0, 0)),
         }
     }
+
+    const fn is_slope(self) -> bool {
+        matches!(
+            self,
+            Self::AscendingEast
+                | Self::AscendingWest
+                | Self::AscendingNorth
+                | Self::AscendingSouth
+        )
+    }
+
+    /// `NewMinecartBehavior.isDecending` (`NewMinecartBehavior.java:487-495`).
+    fn is_descending(self, movement: Vec3d) -> bool {
+        match self {
+            Self::AscendingEast => movement.x < 0.0,
+            Self::AscendingWest => movement.x > 0.0,
+            Self::AscendingNorth => movement.z > 0.0,
+            Self::AscendingSouth => movement.z < 0.0,
+            _ => false,
+        }
+    }
+}
+
+fn vec_horiz(v: Vec3d) -> Vec3d {
+    Vec3d {
+        x: v.x,
+        y: 0.0,
+        z: v.z,
+    }
+}
+
+fn vec_len(v: Vec3d) -> f64 {
+    v.length_sqr().sqrt()
+}
+
+fn vec_horiz_dist(v: Vec3d) -> f64 {
+    v.horizontal_distance_sqr().sqrt()
+}
+
+fn vec_dot(a: Vec3d, b: Vec3d) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn vec_sub(a: Vec3d, b: Vec3d) -> Vec3d {
+    Vec3d {
+        x: a.x - b.x,
+        y: a.y - b.y,
+        z: a.z - b.z,
+    }
+}
+
+fn bottom_center(pos: BlockPos) -> Vec3d {
+    Vec3d {
+        x: f64::from(pos.x) + 0.5,
+        y: f64::from(pos.y),
+        z: f64::from(pos.z) + 0.5,
+    }
 }
 
 fn offset(pos: BlockPos, x: i32, y: i32, z: i32) -> BlockPos {
@@ -467,18 +536,36 @@ fn offset(pos: BlockPos, x: i32, y: i32, z: i32) -> BlockPos {
     }
 }
 
+/// `AbstractMinecart.getCurrentBlockPosOrRailBelow` (`AbstractMinecart.java:299-313`).
 fn current_rail_pos(entity: &Entity, level: &LevelCtx<'_, '_>) -> BlockPos {
     let position = entity.position();
-    let pos = BlockPos {
-        x: position.x.floor() as i32,
-        y: position.y.floor() as i32,
-        z: position.z.floor() as i32,
-    };
-    let below = offset(pos, 0, -1, 0);
-    if is_in_rails_tag(level, level.block_state(below)) {
-        below
+    let xt = position.x.floor() as i32;
+    let mut yt = position.y.floor() as i32;
+    let zt = position.z.floor() as i32;
+    if level.minecart_improvements_enabled() {
+        let y = position.y - EXPERIMENTAL_ON_RAIL_Y_OFFSET - EXPERIMENTAL_STEP_EPSILON;
+        let probe = BlockPos {
+            x: xt,
+            y: y.floor() as i32,
+            z: zt,
+        };
+        if is_in_rails_tag(level, level.block_state(probe)) {
+            yt = probe.y;
+        }
     } else {
-        pos
+        let below = BlockPos {
+            x: xt,
+            y: yt - 1,
+            z: zt,
+        };
+        if is_in_rails_tag(level, level.block_state(below)) {
+            yt -= 1;
+        }
+    }
+    BlockPos {
+        x: xt,
+        y: yt,
+        z: zt,
     }
 }
 
@@ -670,7 +757,7 @@ fn move_along_track(
     // `OldMinecartBehavior.java:207-210`.
     let scale = if ridden { 0.75 } else { 1.0 };
     let movement = entity.delta_movement();
-    let max_speed = max_speed(entity);
+    let max_speed = max_speed(entity, level);
     move_entity(
         entity,
         store,
@@ -708,7 +795,7 @@ fn move_along_track(
         });
         store.refile_detached(entity);
     }
-    let slowed = apply_natural_slowdown(entity, ridden);
+    let slowed = apply_natural_slowdown(entity, entity.delta_movement(), ridden, false);
     entity.set_delta_movement(slowed);
     if let (Some(old), Some(new)) = (
         old_rail_pos,
@@ -788,8 +875,20 @@ fn move_along_track(
     true
 }
 
-fn max_speed(entity: &Entity) -> f64 {
-    let base = if entity.was_touching_water() {
+/// `AbstractMinecart.getMaxSpeed` (`AbstractMinecart.java:315-317`),
+/// `OldMinecartBehavior.getMaxSpeed` (`OldMinecartBehavior.java:407-409`),
+/// `NewMinecartBehavior.getMaxSpeed` (`NewMinecartBehavior.java:483-485`), and
+/// `MinecartFurnace.getMaxSpeed` (`MinecartFurnace.java:70-72`).
+fn max_speed(entity: &Entity, level: &LevelCtx<'_, '_>) -> f64 {
+    let base = if level.minecart_improvements_enabled() {
+        f64::from(level.max_minecart_speed())
+            * if entity.was_touching_water() {
+                0.5
+            } else {
+                1.0
+            }
+            / 20.0
+    } else if entity.was_touching_water() {
         0.2
     } else {
         0.4
@@ -805,8 +904,29 @@ fn max_speed(entity: &Entity) -> f64 {
     }
 }
 
-fn apply_natural_slowdown(entity: &mut Entity, ridden: bool) -> Vec3d {
-    let movement = entity.delta_movement();
+/// `AbstractMinecart.applyNaturalSlowdown` (`AbstractMinecart.java:465-472`),
+/// `MinecartFurnace.applyNaturalSlowdown` (`MinecartFurnace.java:85-98`),
+/// `OldMinecartBehavior.getSlowdownFactor` (`OldMinecartBehavior.java:412-414`), and
+/// `NewMinecartBehavior.getSlowdownFactor` (`NewMinecartBehavior.java:498-500`).
+fn apply_natural_slowdown(
+    entity: &mut Entity,
+    movement: Vec3d,
+    ridden: bool,
+    experimental: bool,
+) -> Vec3d {
+    let base_slowdown = if ridden {
+        0.997
+    } else if experimental {
+        0.975
+    } else {
+        0.96
+    };
+    let water_scale = if entity.was_touching_water() {
+        0.95
+    } else {
+        1.0
+    };
+    let factor = base_slowdown * water_scale;
     if let EntityData::FurnaceMinecart(mut data) = *entity.data() {
         let mut slowed = if data.push.horizontal_distance_sqr() > 1.0e-7 {
             if data.push.horizontal_distance_sqr() > 1.0e-4
@@ -828,30 +948,11 @@ fn apply_natural_slowdown(entity: &mut Entity, ridden: bool) -> Vec3d {
             slowed = slowed.scale(0.1);
         }
         entity.data = EntityData::FurnaceMinecart(data);
-        return slowed.multiply(
-            0.96 * if entity.was_touching_water() {
-                0.95
-            } else {
-                1.0
-            },
-            0.0,
-            0.96 * if entity.was_touching_water() {
-                0.95
-            } else {
-                1.0
-            },
-        );
+        return slowed.multiply(factor, 0.0, factor);
     }
     if let Some(container) = crate::entity::minecart_container::minecart_container(entity.data()) {
         container.apply_natural_slowdown(movement, entity.was_touching_water())
     } else {
-        let water_scale = if entity.was_touching_water() {
-            0.95
-        } else {
-            1.0
-        };
-        // `OldMinecartBehavior.getSlowdownFactor` (`OldMinecartBehavior.java:412-414`).
-        let factor = if ridden { 0.997 } else { 0.96 } * water_scale;
         movement.multiply(factor, 0.0, factor)
     }
 }
@@ -861,7 +962,7 @@ fn come_off_track(
     store: &mut EntityStore,
     level: &mut LevelCtx<'_, '_>,
 ) -> Result<Option<f64>, ()> {
-    let max_speed = max_speed(entity);
+    let max_speed = max_speed(entity, level);
     let movement = entity.delta_movement();
     entity.set_delta_movement(Vec3d {
         x: movement.x.clamp(-max_speed, max_speed),
@@ -928,84 +1029,86 @@ pub(crate) fn tick(
     if entity.removal_reason().is_some() {
         return true;
     }
-    let rail_pos = current_rail_pos(entity, level);
-    let rail_state = level.block_state(rail_pos);
-    let on_rails = is_rail_state(level, rail_state);
-    let gravity = entity.gravity();
-    if gravity != 0.0 {
-        let movement = entity.delta_movement();
-        entity.set_delta_movement(Vec3d {
-            y: movement.y - gravity,
-            ..movement
-        });
-    }
-    data = data_of(entity);
-    data.on_rails = on_rails;
-    store_data(entity, data);
-    let initial_horizontal_speed_sqr = entity.delta_movement().horizontal_distance_sqr();
-    let fall_distance = if on_rails {
-        if !move_along_track(entity, store, level) {
+    if level.minecart_improvements_enabled() {
+        // `AbstractMinecart` selects `NewMinecartBehavior` (`AbstractMinecart.java:103-107`,
+        // `NewMinecartBehavior.java:47-58`).
+        if !tick_experimental_movement(entity, store, level) {
             return false;
         }
-        if block_type(rail_state) == Some(VANILLA_BLOCK_ACTIVATOR_RAIL_ID) {
-            let powered = bbb_server_types::block_queries::bool_property(rail_state, "powered")
-                .unwrap_or(false);
-            activate_minecart(entity, store, level, powered);
-        }
-        None
-    } else {
-        let Ok(fall_distance) = come_off_track(entity, store, level) else {
-            return false;
-        };
-        fall_distance
-    };
-    if let Some(fall_distance) = fall_distance {
-        let decision = match entity.data() {
-            EntityData::TntMinecart(data) => {
-                data.fall_decision(level.tnt_explodes(), fall_distance)
-            }
-            _ => crate::entity::TntMinecartExplosionDecision::None,
-        };
-        apply_tnt_explosion_decision(entity, store, decision);
         if !entity.is_alive() {
             return true;
         }
-    }
-    let current = entity.position();
-    if !crate::entity::apply_nonliving_inside_block_effects_between(
-        entity,
-        level,
-        Some(&mut *store),
-        current,
-        current,
-    ) {
-        return false;
-    }
-    entity.clear_movement_this_tick();
-    let x_diff = old_position.x - entity.position().x;
-    let z_diff = old_position.z - entity.position().z;
-    if x_diff * x_diff + z_diff * z_diff > 0.001 {
-        let mut y_rot = (z_diff.atan2(x_diff) * 180.0 / std::f64::consts::PI) as f32;
-        if data_of(entity).flipped {
-            y_rot += 180.0;
+    } else {
+        let rail_pos = current_rail_pos(entity, level);
+        let rail_state = level.block_state(rail_pos);
+        let on_rails = is_rail_state(level, rail_state);
+        let gravity = entity.gravity();
+        if gravity != 0.0 {
+            let movement = entity.delta_movement();
+            entity.set_delta_movement(Vec3d {
+                y: movement.y - gravity,
+                ..movement
+            });
         }
-        entity.set_rot(y_rot, 0.0);
-    }
-    let rotation_diff = wrap_degrees(entity.y_rot() - old_y_rot);
-    if !(-170.0..170.0).contains(&rotation_diff) {
-        entity.set_rot(entity.y_rot() + 180.0, 0.0);
         data = data_of(entity);
-        data.flipped = !data.flipped;
+        data.on_rails = on_rails;
         store_data(entity, data);
-    }
-    entity.set_rot(entity.y_rot() % 360.0, entity.x_rot() % 360.0);
-    if level.minecart_improvements_enabled() {
-        record_minecart_interpolation_step(
+        let fall_distance = if on_rails {
+            if !move_along_track(entity, store, level) {
+                return false;
+            }
+            if block_type(rail_state) == Some(VANILLA_BLOCK_ACTIVATOR_RAIL_ID) {
+                let powered = bbb_server_types::block_queries::bool_property(rail_state, "powered")
+                    .unwrap_or(false);
+                activate_minecart(entity, store, level, powered);
+            }
+            None
+        } else {
+            let Ok(fall_distance) = come_off_track(entity, store, level) else {
+                return false;
+            };
+            fall_distance
+        };
+        if let Some(fall_distance) = fall_distance {
+            let decision = match entity.data() {
+                EntityData::TntMinecart(data) => {
+                    data.fall_decision(level.tnt_explodes(), fall_distance)
+                }
+                _ => crate::entity::TntMinecartExplosionDecision::None,
+            };
+            apply_tnt_explosion_decision(entity, store, decision);
+            if !entity.is_alive() {
+                return true;
+            }
+        }
+        let current = entity.position();
+        if !crate::entity::apply_nonliving_inside_block_effects_between(
             entity,
-            old_position,
-            initial_horizontal_speed_sqr,
-            max_speed(entity),
-        );
+            level,
+            Some(&mut *store),
+            current,
+            current,
+        ) {
+            return false;
+        }
+        entity.clear_movement_this_tick();
+        let x_diff = old_position.x - entity.position().x;
+        let z_diff = old_position.z - entity.position().z;
+        if x_diff * x_diff + z_diff * z_diff > 0.001 {
+            let mut y_rot = (z_diff.atan2(x_diff) * 180.0 / std::f64::consts::PI) as f32;
+            if data_of(entity).flipped {
+                y_rot += 180.0;
+            }
+            entity.set_rot(y_rot, 0.0);
+        }
+        let rotation_diff = wrap_degrees(entity.y_rot() - old_y_rot);
+        if !(-170.0..170.0).contains(&rotation_diff) {
+            entity.set_rot(entity.y_rot() + 180.0, 0.0);
+            data = data_of(entity);
+            data.flipped = !data.flipped;
+            store_data(entity, data);
+        }
+        entity.set_rot(entity.y_rot() % 360.0, entity.x_rot() % 360.0);
     }
     if crate::entity::push::minecart_push_and_pickup(entity, store, level).is_none() {
         return false;
@@ -1020,43 +1123,577 @@ pub(crate) fn tick(
     true
 }
 
+struct ExperimentalTrackIteration {
+    movement_left: f64,
+    first_iteration: bool,
+    has_gained_slope_speed: bool,
+    has_halted: bool,
+    has_boosted: bool,
+}
+
+impl ExperimentalTrackIteration {
+    fn new() -> Self {
+        Self {
+            movement_left: 0.0,
+            first_iteration: true,
+            has_gained_slope_speed: false,
+            has_halted: false,
+            has_boosted: false,
+        }
+    }
+
+    fn should_iterate(&self) -> bool {
+        self.first_iteration || self.movement_left > EXPERIMENTAL_STEP_EPSILON
+    }
+}
+
+/// `NewMinecartBehavior.tick` + `NewMinecartBehavior.moveAlongTrack`
+/// (`NewMinecartBehavior.java:47-58, 230-300`).
+fn tick_experimental_movement(
+    entity: &mut Entity,
+    store: &mut EntityStore,
+    level: &mut LevelCtx<'_, '_>,
+) -> bool {
+    entity.enable_minecart_track_interpolation();
+    if data_of(entity).first_tick {
+        let pos = current_rail_pos(entity, level);
+        let state = level.block_state(pos);
+        let mut data = data_of(entity);
+        data.on_rails = is_rail_state(level, state);
+        store_data(entity, data);
+        adjust_to_rails_experimental(entity, store, level, pos, state, true);
+    }
+    let gravity = entity.gravity();
+    if gravity != 0.0 {
+        let movement = entity.delta_movement();
+        entity.set_delta_movement(Vec3d {
+            y: movement.y - gravity,
+            ..movement
+        });
+    }
+
+    let mut iter = ExperimentalTrackIteration::new();
+    while iter.should_iterate() && entity.is_alive() {
+        let initial_step_dm = entity.delta_movement();
+        let current_pos = current_rail_pos(entity, level);
+        let current_state = level.block_state(current_pos);
+        let on_rails = is_rail_state(level, current_state);
+        if data_of(entity).on_rails != on_rails {
+            let mut data = data_of(entity);
+            data.on_rails = on_rails;
+            store_data(entity, data);
+            adjust_to_rails_experimental(entity, store, level, current_pos, current_state, false);
+        }
+
+        let step_old_position = entity.position();
+        if on_rails {
+            entity.reset_fall_distance();
+            if block_type(current_state) == Some(VANILLA_BLOCK_ACTIVATOR_RAIL_ID) {
+                let powered =
+                    bbb_server_types::block_queries::bool_property(current_state, "powered")
+                        .unwrap_or(false);
+                activate_minecart(entity, store, level, powered);
+            }
+            if let Some(shape) = RailShape::from_state(current_state) {
+                let new_dm = calculate_track_speed_experimental(
+                    entity,
+                    store,
+                    level,
+                    vec_horiz(initial_step_dm),
+                    &mut iter,
+                    current_pos,
+                    current_state,
+                    shape,
+                );
+                if iter.first_iteration {
+                    iter.movement_left = vec_horiz_dist(new_dm);
+                } else {
+                    iter.movement_left += vec_horiz_dist(new_dm) - vec_horiz_dist(initial_step_dm);
+                }
+                entity.set_delta_movement(new_dm);
+                iter.movement_left = step_along_track_experimental(
+                    entity,
+                    store,
+                    level,
+                    current_pos,
+                    shape,
+                    iter.movement_left,
+                );
+            } else {
+                iter.movement_left = 0.0;
+            }
+        } else {
+            let Ok(fall_distance) = come_off_track(entity, store, level) else {
+                return false;
+            };
+            if let Some(fall_distance) = fall_distance {
+                let decision = match entity.data() {
+                    EntityData::TntMinecart(data) => {
+                        data.fall_decision(level.tnt_explodes(), fall_distance)
+                    }
+                    _ => crate::entity::TntMinecartExplosionDecision::None,
+                };
+                apply_tnt_explosion_decision(entity, store, decision);
+                if !entity.is_alive() {
+                    return true;
+                }
+            }
+            iter.movement_left = 0.0;
+        }
+
+        let step_length = record_minecart_interpolation_step(
+            entity,
+            step_old_position,
+            initial_step_dm.horizontal_distance_sqr(),
+            max_speed(entity, level),
+        );
+        if step_length > EXPERIMENTAL_STEP_EPSILON || iter.first_iteration {
+            let current = entity.position();
+            if !crate::entity::apply_nonliving_inside_block_effects_between(
+                entity,
+                level,
+                Some(&mut *store),
+                current,
+                current,
+            ) {
+                return false;
+            }
+            entity.clear_movement_this_tick();
+        }
+        iter.first_iteration = false;
+    }
+    true
+}
+
+/// `NewMinecartBehavior.setRotation` (`NewMinecartBehavior.java:216-227`).
+fn set_experimental_rotation(entity: &mut Entity, mut y_rot: f32, mut x_rot: f32) {
+    let y_rot_diff = f64::from((y_rot - entity.y_rot()).abs());
+    if (175.0..=185.0).contains(&y_rot_diff) {
+        let mut data = data_of(entity);
+        data.flipped = !data.flipped;
+        store_data(entity, data);
+        y_rot -= 180.0;
+        x_rot = -x_rot;
+    }
+    x_rot = x_rot.clamp(-45.0, 45.0);
+    entity.set_rot(y_rot % 360.0, x_rot % 360.0);
+}
+
+/// `NewMinecartBehavior.adjustToRails` (`NewMinecartBehavior.java:154-214`).
+fn adjust_to_rails_experimental(
+    entity: &mut Entity,
+    store: &mut EntityStore,
+    level: &LevelCtx<'_, '_>,
+    target_pos: BlockPos,
+    current_state: i32,
+    instant: bool,
+) {
+    if !is_rail_state(level, current_state) {
+        return;
+    }
+    let Some(shape) = RailShape::from_state(current_state) else {
+        return;
+    };
+    let (e0, e1) = shape.exits();
+    let exit0 = Vec3d {
+        x: f64::from(e0.0) * 0.5,
+        y: f64::from(e0.1) * 0.5,
+        z: f64::from(e0.2) * 0.5,
+    };
+    let exit1 = Vec3d {
+        x: f64::from(e1.0) * 0.5,
+        y: f64::from(e1.1) * 0.5,
+        z: f64::from(e1.2) * 0.5,
+    };
+    let mut horizontal_out_dir = vec_horiz(exit0);
+    let mut horizontal_in_dir = vec_horiz(exit1);
+    let dm = entity.delta_movement();
+    if (vec_len(dm) > EXPERIMENTAL_STEP_EPSILON
+        && vec_dot(dm, horizontal_out_dir) < vec_dot(dm, horizontal_in_dir))
+        || shape.is_descending(horizontal_in_dir)
+    {
+        std::mem::swap(&mut horizontal_out_dir, &mut horizontal_in_dir);
+    }
+
+    let flipped = data_of(entity).flipped;
+    let mut y_rot =
+        180.0 - (horizontal_out_dir.z.atan2(horizontal_out_dir.x) * 180.0 / std::f64::consts::PI) as f32;
+    if flipped {
+        y_rot += 180.0;
+    }
+    let previous_position = entity.position();
+    let in_corner = exit0.x != exit1.x && exit0.z != exit1.z;
+    let target_position = if in_corner {
+        let from0_to_1 = vec_sub(exit1, exit0);
+        let from0_to_pos = vec_sub(vec_sub(previous_position, bottom_center(target_pos)), exit0);
+        let denom = vec_dot(from0_to_1, from0_to_1);
+        let travel = if denom > 0.0 {
+            from0_to_1.scale(vec_dot(from0_to_1, from0_to_pos) / denom)
+        } else {
+            VEC3_ZERO
+        };
+        y_rot = 180.0 - (travel.z.atan2(travel.x) * 180.0 / std::f64::consts::PI) as f32;
+        if flipped {
+            y_rot += 180.0;
+        }
+        bottom_center(target_pos).plus(exit0).plus(travel)
+    } else {
+        let z_snap = (exit0.x - exit1.x) != 0.0;
+        let x_snap = (exit0.z - exit1.z) != 0.0;
+        Vec3d {
+            x: if x_snap {
+                f64::from(target_pos.x) + 0.5
+            } else {
+                previous_position.x
+            },
+            y: f64::from(target_pos.y),
+            z: if z_snap {
+                f64::from(target_pos.z) + 0.5
+            } else {
+                previous_position.z
+            },
+        }
+    };
+    let in_hill = exit0.y != exit1.y;
+    let (final_pos, x_rot) = if in_hill {
+        let in_pos = bottom_center(target_pos).plus(horizontal_in_dir);
+        let dist_from_in = in_pos.distance_to_sqr(target_position).sqrt();
+        (
+            target_position.plus(Vec3d {
+                x: 0.0,
+                y: dist_from_in + EXPERIMENTAL_ON_RAIL_Y_OFFSET,
+                z: 0.0,
+            }),
+            if flipped { 45.0 } else { -45.0 },
+        )
+    } else {
+        (
+            target_position.plus(Vec3d {
+                x: 0.0,
+                y: EXPERIMENTAL_ON_RAIL_Y_OFFSET,
+                z: 0.0,
+            }),
+            0.0,
+        )
+    };
+    entity.set_pos(final_pos);
+    store.refile_detached(entity);
+    set_experimental_rotation(entity, y_rot, x_rot);
+    let adjust_distance = previous_position.distance_to_sqr(entity.position()).sqrt();
+    if adjust_distance > 0.0 {
+        entity.push_minecart_lerp_step(bbb_protocol::packets::MinecartStep {
+            position: entity.position(),
+            movement: entity.delta_movement(),
+            y_rot: entity.y_rot(),
+            x_rot: entity.x_rot(),
+            weight: if instant { 0.0 } else { adjust_distance as f32 },
+        });
+    }
+}
+
+/// `NewMinecartBehavior.calculateTrackSpeed` (`NewMinecartBehavior.java:302-404`).
+#[allow(clippy::too_many_arguments)]
+fn calculate_track_speed_experimental(
+    entity: &mut Entity,
+    store: &EntityStore,
+    level: &LevelCtx<'_, '_>,
+    delta_movement: Vec3d,
+    iter: &mut ExperimentalTrackIteration,
+    current_pos: BlockPos,
+    current_state: i32,
+    shape: RailShape,
+) -> Vec3d {
+    let mut new_dm = delta_movement;
+    if !iter.has_gained_slope_speed {
+        let mut slide = 0.0078125_f64.max(vec_horiz_dist(new_dm) * 0.02);
+        if entity.was_touching_water() {
+            slide *= 0.2;
+        }
+        let sloped = match shape {
+            RailShape::AscendingEast => Vec3d {
+                x: new_dm.x - slide,
+                ..new_dm
+            },
+            RailShape::AscendingWest => Vec3d {
+                x: new_dm.x + slide,
+                ..new_dm
+            },
+            RailShape::AscendingNorth => Vec3d {
+                z: new_dm.z + slide,
+                ..new_dm
+            },
+            RailShape::AscendingSouth => Vec3d {
+                z: new_dm.z - slide,
+                ..new_dm
+            },
+            _ => new_dm,
+        };
+        if sloped.horizontal_distance_sqr() != new_dm.horizontal_distance_sqr() {
+            iter.has_gained_slope_speed = true;
+            new_dm = sloped;
+        }
+    }
+
+    if iter.first_iteration {
+        let intent = store
+            .passengers(entity.id())
+            .first()
+            .and_then(|id| store.player(*id))
+            .map(crate::world::PlayerState::last_client_move_intent);
+        if let Some(intent) = intent.filter(|intent| intent.length_sqr() > 0.0) {
+            let rider_movement = intent.normalize();
+            if rider_movement.length_sqr() > 0.0 && new_dm.horizontal_distance_sqr() < 0.01 {
+                let pushed = new_dm.plus(vec_horiz(rider_movement).normalize().scale(0.001));
+                if pushed.horizontal_distance_sqr() != new_dm.horizontal_distance_sqr() {
+                    iter.has_halted = true;
+                    new_dm = pushed;
+                }
+            }
+        }
+    }
+
+    let powered_rail = block_type(current_state) == Some(VANILLA_BLOCK_POWERED_RAIL_ID);
+    let powered = powered_rail
+        && bbb_server_types::block_queries::bool_property(current_state, "powered")
+            .unwrap_or(false);
+
+    if !iter.has_halted && powered_rail && !powered {
+        let halted = if vec_len(new_dm) < 0.03 {
+            VEC3_ZERO
+        } else {
+            new_dm.scale(0.5)
+        };
+        if halted.horizontal_distance_sqr() != new_dm.horizontal_distance_sqr() {
+            iter.has_halted = true;
+            new_dm = halted;
+        }
+    }
+
+    if iter.first_iteration {
+        let ridden = !store.passengers(entity.id()).is_empty();
+        new_dm = apply_natural_slowdown(entity, new_dm, ridden, true);
+        if new_dm.length_sqr() > 0.0 {
+            let speed = vec_len(new_dm).min(max_speed(entity, level));
+            new_dm = new_dm.normalize().scale(speed);
+        }
+    }
+
+    if !iter.has_boosted && powered {
+        let boosted = if vec_len(new_dm) > 0.01 {
+            new_dm.normalize().scale(vec_len(new_dm) + 0.06)
+        } else {
+            // `AbstractMinecart.getRedstoneDirection` (`AbstractMinecart.java:433-459`).
+            let content_registry = level.content_registry();
+            let dir = match shape {
+                RailShape::EastWest => {
+                    if crate::redstone::is_redstone_conductor_with_registry(
+                        level.block_state(offset(current_pos, -1, 0, 0)),
+                        content_registry,
+                    ) {
+                        Vec3d {
+                            x: 1.0,
+                            y: 0.0,
+                            z: 0.0,
+                        }
+                    } else if crate::redstone::is_redstone_conductor_with_registry(
+                        level.block_state(offset(current_pos, 1, 0, 0)),
+                        content_registry,
+                    ) {
+                        Vec3d {
+                            x: -1.0,
+                            y: 0.0,
+                            z: 0.0,
+                        }
+                    } else {
+                        VEC3_ZERO
+                    }
+                }
+                RailShape::NorthSouth => {
+                    if crate::redstone::is_redstone_conductor_with_registry(
+                        level.block_state(offset(current_pos, 0, 0, -1)),
+                        content_registry,
+                    ) {
+                        Vec3d {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 1.0,
+                        }
+                    } else if crate::redstone::is_redstone_conductor_with_registry(
+                        level.block_state(offset(current_pos, 0, 0, 1)),
+                        content_registry,
+                    ) {
+                        Vec3d {
+                            x: 0.0,
+                            y: 0.0,
+                            z: -1.0,
+                        }
+                    } else {
+                        VEC3_ZERO
+                    }
+                }
+                _ => VEC3_ZERO,
+            };
+            if dir.length_sqr() > 0.0 {
+                dir.scale(vec_len(new_dm) + 0.2)
+            } else {
+                new_dm
+            }
+        };
+        if boosted.horizontal_distance_sqr() != new_dm.horizontal_distance_sqr() {
+            iter.has_boosted = true;
+            new_dm = boosted;
+        }
+    }
+
+    new_dm
+}
+
+/// `NewMinecartBehavior.stepAlongTrack` (`NewMinecartBehavior.java:407-480`).
+fn step_along_track_experimental(
+    entity: &mut Entity,
+    store: &mut EntityStore,
+    level: &mut LevelCtx<'_, '_>,
+    pos: BlockPos,
+    shape: RailShape,
+    mut movement_left: f64,
+) -> f64 {
+    if movement_left < EXPERIMENTAL_STEP_EPSILON {
+        return 0.0;
+    }
+    let old_position = entity.position();
+    let (exit0, exit1) = shape.exits();
+    let mut movement = vec_horiz(entity.delta_movement());
+    if vec_len(movement) < EXPERIMENTAL_STEP_EPSILON {
+        entity.set_delta_movement(VEC3_ZERO);
+        return 0.0;
+    }
+    let in_hill = exit0.1 != exit1.1;
+    let horizontal_in_dir = Vec3d {
+        x: f64::from(exit1.0) * 0.5,
+        y: 0.0,
+        z: f64::from(exit1.2) * 0.5,
+    };
+    let mut horizontal_out_dir = Vec3d {
+        x: f64::from(exit0.0) * 0.5,
+        y: 0.0,
+        z: f64::from(exit0.2) * 0.5,
+    };
+    if vec_dot(movement, horizontal_out_dir) < vec_dot(movement, horizontal_in_dir) {
+        horizontal_out_dir = horizontal_in_dir;
+    }
+
+    let mut out_position = bottom_center(pos)
+        .plus(horizontal_out_dir)
+        .plus(Vec3d {
+            x: 0.0,
+            y: EXPERIMENTAL_ON_RAIL_Y_OFFSET,
+            z: 0.0,
+        })
+        .plus(horizontal_out_dir.normalize().scale(EXPERIMENTAL_STEP_EPSILON));
+    if in_hill && !shape.is_descending(movement) {
+        out_position.y += 1.0;
+    }
+
+    let towards_out = vec_sub(out_position, entity.position()).normalize();
+    let towards_out_horiz = vec_horiz_dist(towards_out);
+    if towards_out_horiz > 0.0 {
+        movement = towards_out.scale(vec_len(movement) / towards_out_horiz);
+    }
+    let hill_scale = if in_hill {
+        f64::from(std::f32::consts::SQRT_2)
+    } else {
+        1.0
+    };
+    let mut new_position = old_position.plus(movement.normalize().scale(movement_left * hill_scale));
+    if old_position.distance_to_sqr(out_position) <= old_position.distance_to_sqr(new_position) {
+        movement_left = vec_horiz_dist(vec_sub(out_position, new_position));
+        new_position = out_position;
+    } else {
+        movement_left = 0.0;
+    }
+
+    move_entity(
+        entity,
+        store,
+        level,
+        MoverType::Self_,
+        vec_sub(new_position, old_position),
+    );
+    if in_hill {
+        let next_pos = BlockPos {
+            x: new_position.x.floor() as i32,
+            y: new_position.y.floor() as i32,
+            z: new_position.z.floor() as i32,
+        };
+        let next_state = level.block_state(next_pos);
+        if is_rail_state(level, next_state) {
+            if let Some(new_shape) = RailShape::from_state(next_state) {
+                let dm = entity.delta_movement();
+                if dm.length_sqr() < EXPERIMENTAL_OPPOSING_SLOPES_REST_THRESHOLD
+                    && new_shape.is_slope()
+                    && shape.is_descending(dm)
+                    && !new_shape.is_descending(dm)
+                {
+                    entity.set_delta_movement(VEC3_ZERO);
+                    return 0.0;
+                }
+            }
+        }
+        let horiz_dist_from_out = vec_horiz_dist(vec_sub(out_position, entity.position()));
+        let project_y = out_position.y
+            + if shape.is_descending(movement) {
+                horiz_dist_from_out
+            } else {
+                -horiz_dist_from_out
+            };
+        if entity.position().y < project_y {
+            let current = entity.position();
+            entity.set_pos(Vec3d {
+                y: project_y,
+                ..current
+            });
+            store.refile_detached(entity);
+        }
+    }
+
+    if old_position.distance_to_sqr(entity.position()).sqrt() < EXPERIMENTAL_STEP_EPSILON
+        && old_position.distance_to_sqr(new_position).sqrt() > EXPERIMENTAL_STEP_EPSILON
+    {
+        entity.set_delta_movement(VEC3_ZERO);
+        return 0.0;
+    }
+    entity.set_delta_movement(movement);
+    movement_left
+}
+
 /// Records one `MinecartStep` (`NewMinecartBehavior.java:267-293`) when
-/// `minecraft:minecart_improvements` is active.
+/// `minecraft:minecart_improvements` is active and returns `stepLength`.
 fn record_minecart_interpolation_step(
     entity: &mut Entity,
     old_position: Vec3d,
     initial_horizontal_speed_sqr: f64,
     max_speed: f64,
-) {
-    entity.enable_minecart_track_interpolation();
+) -> f64 {
     let step_position = entity.position();
-    let step_delta = Vec3d {
-        x: step_position.x - old_position.x,
-        y: step_position.y - old_position.y,
-        z: step_position.z - old_position.z,
-    };
-    let step_length = step_delta.length_sqr().sqrt();
-    if step_length > 1.0e-5 {
+    let step_delta = vec_sub(step_position, old_position);
+    let step_length = vec_len(step_delta);
+    if step_length > EXPERIMENTAL_STEP_EPSILON {
         let on_rails = data_of(entity).on_rails;
         let flipped = data_of(entity).flipped;
-        if step_delta.horizontal_distance_sqr() > 1.0e-5 {
+        if step_delta.horizontal_distance_sqr() > EXPERIMENTAL_STEP_EPSILON {
             let mut y_rot =
                 180.0 - (step_delta.z.atan2(step_delta.x) * 180.0 / std::f64::consts::PI) as f32;
             let mut x_rot = if entity.on_ground() && !on_rails {
                 0.0
             } else {
-                90.0 - (step_delta
-                    .horizontal_distance_sqr()
-                    .sqrt()
-                    .atan2(step_delta.y)
-                    * 180.0
+                90.0 - (vec_horiz_dist(step_delta).atan2(step_delta.y) * 180.0
                     / std::f64::consts::PI) as f32
             };
             if flipped {
                 y_rot += 180.0;
                 x_rot = -x_rot;
             }
-            entity.set_rot(y_rot % 360.0, x_rot % 360.0);
+            set_experimental_rotation(entity, y_rot, x_rot);
         } else if !on_rails {
             let x_rot = if entity.on_ground() {
                 0.0
@@ -1081,6 +1718,7 @@ fn record_minecart_interpolation_step(
             weight: 1.0,
         });
     }
+    step_length
 }
 
 pub(crate) fn tick_stored(

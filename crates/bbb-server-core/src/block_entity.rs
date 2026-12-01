@@ -1773,6 +1773,36 @@ impl BlockEntity {
         )
     }
 
+    /// Whether a saved block-entity record is a worldgen `DUMMY` placeholder
+    /// (`WorldGenRegion.java:277-282`).
+    #[must_use]
+    pub fn is_dummy_record(record: &[NbtSummaryEntry]) -> bool {
+        matches!(
+            unique_field(record, "id"),
+            Some(NbtSummaryValue::String(id)) if id.with_utf8(|text| text == "DUMMY") == Some(true)
+        )
+    }
+
+    /// `LevelChunk.promotePendingBlockEntity(pos, tag)`
+    /// (`LevelChunk.java:598-620`): a `DUMMY` placeholder builds a fresh live
+    /// block entity for the block at `pos` when that block has one, and every
+    /// other record goes through [`Self::load_static_with_resolver`].
+    pub fn promote_pending_with_resolver(
+        pos: BlockPos,
+        block_state_id: i32,
+        record: &[NbtSummaryEntry],
+        resolver: &dyn PersistentItemStackHolderResolver,
+    ) -> bbb_server_types::Result<Option<Self>> {
+        if Self::is_dummy_record(record) {
+            return Ok(if block_state_has_block_entity(block_state_id) {
+                new_block_entity(pos, block_state_id)
+            } else {
+                None
+            });
+        }
+        Self::load_static_with_resolver(pos, block_state_id, record, resolver)
+    }
+
     /// [`Self::load_static`] through the registry publication the caller
     /// holds, so a saved stack carrying a named holder projects.
     pub fn load_static_with_resolver(

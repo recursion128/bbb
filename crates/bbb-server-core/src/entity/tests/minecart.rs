@@ -1259,3 +1259,144 @@ fn a_minecart_in_lava_breaks_under_its_own_tick() {
     }
     assert!(level.world.stored_entity_for_test(DIMENSION, id).is_none());
 }
+
+#[test]
+fn experimental_minecart_honors_max_minecart_speed_gamerule_and_legacy_stays_capped() {
+    use bbb_protocol::block_state_types::{
+        vanilla_block_default_state_id, vanilla_block_state_id_by_name_and_properties,
+    };
+    use bbb_protocol::block_types::vanilla_block_type_for_resource_id;
+
+    let rail = vanilla_block_state_id_by_name_and_properties(
+        "minecraft:rail",
+        &[
+            ("shape".to_string(), "east_west".to_string()),
+            ("waterlogged".to_string(), "false".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let stone = vanilla_block_default_state_id(
+        vanilla_block_type_for_resource_id("minecraft:stone")
+            .unwrap()
+            .id,
+    )
+    .unwrap();
+
+    let lay_track = |world: &mut crate::world::ServerWorld| {
+        for x in 0..=15 {
+            world.set_block(DIMENSION, pos(x, 63, 0), stone, 2 | 16);
+            world.set_block(DIMENSION, pos(x, 64, 0), rail, 2 | 16);
+        }
+    };
+
+    // Legacy world (`minecart_improvements` disabled): capped at 0.4 blocks/tick.
+    let (sender, receiver) = crate::tests::mailbox();
+    let mut legacy_world =
+        crate::world::ServerWorld::new(crate::tests::creative_fixture_config()).unwrap();
+    crate::tests::join_loaded(&sender, &receiver, &mut legacy_world, 1, "alice", 1);
+    lay_track(&mut legacy_world);
+    let legacy_id = legacy_world
+        .spawn_minecart_for_test(
+            DIMENSION,
+            Vec3d {
+                x: 1.5,
+                y: 64.0625,
+                z: 0.5,
+            },
+            Vec3d {
+                x: 2.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        )
+        .unwrap();
+    legacy_world.tick(Vec::new());
+    let legacy_x = legacy_world
+        .stored_entity_for_test(DIMENSION, legacy_id)
+        .unwrap()
+        .position()
+        .x;
+    assert!(
+        legacy_x - 1.5 <= 0.4 + 1.0e-6,
+        "legacy minecart remains capped at 0.4 blocks/tick, got dx={}",
+        legacy_x - 1.5
+    );
+
+    // Experimental world (`minecart_improvements` enabled): `max_minecart_speed = 40` -> 2.0 blocks/tick.
+    let (sender, receiver) = crate::tests::mailbox();
+    let mut config = crate::tests::datapack_config();
+    std::sync::Arc::make_mut(config.datapacks.as_mut().unwrap())
+        .enabled_features
+        .insert("minecraft:minecart_improvements".to_string());
+    let mut exp_world = crate::world::ServerWorld::new(config).unwrap();
+    crate::tests::join_loaded(&sender, &receiver, &mut exp_world, 1, "alice", 1);
+    let set_rule = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut exp_world,
+        1,
+        "gamerule minecraft:max_minecart_speed 40",
+    );
+    assert_eq!(crate::tests::console_command_answer(&set_rule).0, Some(40));
+    lay_track(&mut exp_world);
+
+    let fast_id = exp_world
+        .spawn_minecart_for_test(
+            DIMENSION,
+            Vec3d {
+                x: 1.5,
+                y: 64.0625,
+                z: 0.5,
+            },
+            Vec3d {
+                x: 5.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        )
+        .unwrap();
+    exp_world.tick(Vec::new());
+    let fast_x = exp_world
+        .stored_entity_for_test(DIMENSION, fast_id)
+        .unwrap()
+        .position()
+        .x;
+    let dx = fast_x - 1.5;
+    assert!(
+        dx > 1.5 && dx <= 2.0 + 1.0e-3,
+        "experimental minecart with max_minecart_speed=40 should exceed 0.4 and clamp at 2.0 blocks/tick, got dx={dx}"
+    );
+
+    // Furnace minecart still scales `super.getMaxSpeed(level)` by 0.5 in air (`MinecartFurnace.java:70-72`).
+    let (furnace_id, _) = exp_world.spawn_stored_entity_for_test(
+        DIMENSION,
+        VANILLA_ENTITY_TYPE_FURNACE_MINECART_ID,
+        Vec3d {
+            x: 1.5,
+            y: 64.0625,
+            z: 0.5,
+        },
+        EntityData::FurnaceMinecart(crate::entity::FurnaceMinecartData::new()),
+    );
+    exp_world
+        .stored_entity_mut_for_test(DIMENSION, furnace_id)
+        .unwrap()
+        .set_delta_movement(Vec3d {
+            x: 5.0,
+            y: 0.0,
+            z: 0.0,
+        });
+    exp_world.tick(Vec::new());
+    let furnace_dx = exp_world
+        .stored_entity_for_test(DIMENSION, furnace_id)
+        .unwrap()
+        .position()
+        .x
+        - 1.5;
+    assert!(
+        furnace_dx > 0.7 && furnace_dx <= 1.0 + 1.0e-3,
+        "experimental furnace minecart scales max_minecart_speed=40 by 0.5 -> 1.0 blocks/tick, got dx={furnace_dx}"
+    );
+}

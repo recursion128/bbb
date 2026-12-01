@@ -302,7 +302,15 @@ pub(super) fn effective_permission(index: u16) -> CommandPermission {
 /// `getCompletionSuggestions` does not; [`implemented_children`] is what a
 /// caller that must not apply it reads.
 pub(super) fn is_usable(index: u16, permission: CommandPermission) -> bool {
-    implemented(index) && permission >= effective_permission(index)
+    is_usable_with_features(index, permission, DEFAULT_ENABLED_FEATURES_26_1)
+}
+
+pub(super) fn is_usable_with_features(
+    index: u16,
+    permission: CommandPermission,
+    enabled_features: &[&str],
+) -> bool {
+    implemented_with_features(index, enabled_features) && permission >= effective_permission(index)
 }
 
 /// `ResourceArgument.resource(context, Registries.ATTRIBUTE)`
@@ -356,6 +364,10 @@ const UNREGISTERED_SUBTREES: &[&[&str]] = &[
 /// `/gamerule` rule — whether the rule is one this server's feature set has at
 /// all.
 fn implemented(index: u16) -> bool {
+    implemented_with_features(index, DEFAULT_ENABLED_FEATURES_26_1)
+}
+
+fn implemented_with_features(index: u16, enabled_features: &[&str]) -> bool {
     let root = root_literal(index).name;
     if !IMPLEMENTED_COMMANDS.contains(&root) {
         return false;
@@ -364,7 +376,7 @@ fn implemented(index: u16) -> bool {
         return false;
     }
     match game_rule_literal(index) {
-        Some(literal) => game_rule_is_enabled(node(literal).name),
+        Some(literal) => game_rule_is_enabled_for_features(node(literal).name, enabled_features),
         None => true,
     }
 }
@@ -420,14 +432,18 @@ fn game_rule_literal(index: u16) -> Option<u16> {
 /// Both spellings are looked up because vanilla registers each rule twice, once
 /// under `gameRule.id()` and once under the qualified identifier
 /// (GameRuleCommand.java:21-23); the catalog is keyed by the qualified one.
-fn game_rule_is_enabled(name: &str) -> bool {
+pub(super) fn is_gamerule_node(index: u16) -> bool {
+    game_rule_literal(index).is_some()
+}
+
+fn game_rule_is_enabled_for_features(name: &str, enabled_features: &[&str]) -> bool {
     let qualified = if name.contains(':') {
         name.to_string()
     } else {
         format!("minecraft:{name}")
     };
     match vanilla_game_rule(&qualified) {
-        Some(entry) => entry.is_enabled(DEFAULT_ENABLED_FEATURES_26_1),
+        Some(entry) => entry.is_enabled(enabled_features),
         // A literal under `gamerule` that names no rule is not a rule literal;
         // 26.1 registers none, and refusing to publish one would be this
         // module inventing a cut rather than reproducing vanilla's.

@@ -722,3 +722,158 @@ fn deferred_chunk_save_preserves_registered_custom_mod_block() {
         "modded:crystal_block"
     );
 }
+
+#[test]
+fn restoring_dummy_block_entities_promotes_live_objects_and_drops_stale_markers() {
+    use bbb_protocol::packets::BlockPos;
+    use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
+    use bbb_server_types::save::NamedCompound;
+
+    let overworld = Java26BuiltinDimension::Overworld;
+    let chest_pos = BlockPos { x: 2, y: 65, z: 3 };
+    let furnace_pos = BlockPos { x: 4, y: 65, z: 3 };
+    let stone_pos = BlockPos { x: 6, y: 65, z: 3 };
+    let chest_state = vanilla_block_state_id_by_name_and_properties(
+        "minecraft:chest",
+        &[
+            ("facing".to_string(), "north".to_string()),
+            ("type".to_string(), "single".to_string()),
+            ("waterlogged".to_string(), "false".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let furnace_state = vanilla_block_state_id_by_name_and_properties(
+        "minecraft:furnace",
+        &[
+            ("facing".to_string(), "north".to_string()),
+            ("lit".to_string(), "false".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .unwrap();
+    let stone_state = vanilla_block_state_id_by_name_and_properties(
+        "minecraft:stone",
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+
+    let mut world = ServerWorld::new(ServerWorldConfig::default()).unwrap();
+    {
+        let level = world.level_mut(overworld);
+        level.chunks.try_load_column(0, 0).unwrap();
+        level.saved_chunks.insert((0, 0));
+    }
+    assert!(world.set_block(overworld, chest_pos, chest_state, crate::fluid::SET_BLOCK_UPDATE_ALL));
+    assert!(world.set_block(
+        overworld,
+        furnace_pos,
+        furnace_state,
+        crate::fluid::SET_BLOCK_UPDATE_ALL
+    ));
+    assert!(world.set_block(overworld, stone_pos, stone_state, crate::fluid::SET_BLOCK_UPDATE_ALL));
+
+    let request = world
+        .save_request(1_786_000_000_100, 10, RegionCompression::Zlib)
+        .unwrap();
+    let write = request
+        .chunk_writes
+        .iter()
+        .find(|write| write.chunk_x == 0 && write.chunk_z == 0)
+        .expect("saved chunk (0, 0)");
+
+    let dummy = |p: BlockPos| {
+        NbtSummaryValue::Compound(vec![
+            NbtSummaryEntry {
+                name: "x".into(),
+                value: NbtSummaryValue::Int(p.x),
+            },
+            NbtSummaryEntry {
+                name: "y".into(),
+                value: NbtSummaryValue::Int(p.y),
+            },
+            NbtSummaryEntry {
+                name: "z".into(),
+                value: NbtSummaryValue::Int(p.z),
+            },
+            NbtSummaryEntry {
+                name: "id".into(),
+                value: NbtSummaryValue::string("DUMMY"),
+            },
+        ])
+    };
+    let mut entries = write.document.entries().to_vec();
+    entries.retain(|entry| entry.name != "block_entities");
+    entries.push(NbtSummaryEntry {
+        name: "block_entities".into(),
+        value: NbtSummaryValue::List(vec![dummy(chest_pos), dummy(furnace_pos), dummy(stone_pos)]),
+    });
+    let doc = NamedCompound::new("", entries);
+    let ctx = Java26ChunkContext {
+        expected_x: 0,
+        expected_z: 0,
+        min_section_y: -4,
+        section_count: 24,
+    };
+    let parsed = Java26ChunkData::parse(doc, ctx).unwrap();
+    let candidate = crate::tests::restore_candidate(world.game_time(), Some(parsed), Vec::new());
+
+    let mut restored = ServerWorld::restore(ServerWorldConfig::default(), &candidate).unwrap();
+    assert!(
+        restored
+            .get_block_entity(overworld, chest_pos)
+            .and_then(crate::block_entity::BlockEntity::chest)
+            .is_some(),
+        "DUMMY chest marker promoted to live ChestBlockEntity"
+    );
+    assert!(
+        restored
+            .get_block_entity(overworld, furnace_pos)
+            .and_then(crate::block_entity::BlockEntity::furnace)
+            .is_some(),
+        "DUMMY furnace marker promoted to live FurnaceBlockEntity"
+    );
+    assert!(
+        restored.get_block_entity(overworld, stone_pos).is_none(),
+        "stale DUMMY marker over stone creates no block entity"
+    );
+    assert!(
+        restored
+            .level(overworld)
+            .chunks
+            .packed_block_entities((0, 0))
+            .is_none_or(std::collections::BTreeMap::is_empty),
+        "neither promoted nor stale DUMMY records remain in packed_block_entities"
+    );
+
+    restored.level_mut(overworld).saved_chunks.insert((0, 0));
+    let resaved = restored
+        .save_request(1_786_000_000_200, 20, RegionCompression::Zlib)
+        .unwrap();
+    let resaved_write = resaved
+        .chunk_writes
+        .iter()
+        .find(|write| write.chunk_x == 0 && write.chunk_z == 0)
+        .expect("re-saved chunk (0, 0)");
+    let reparsed = Java26ChunkData::parse(&resaved_write.document, ctx).unwrap();
+    let saved_ids = reparsed
+        .block_entities()
+        .iter()
+        .filter_map(|record| {
+            record.iter().find_map(|entry| match (&entry.name, &entry.value) {
+                (name, NbtSummaryValue::String(id)) if name == "id" => id.try_to_string().ok(),
+                _ => None,
+            })
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        saved_ids,
+        std::collections::BTreeSet::from([
+            "minecraft:chest".to_string(),
+            "minecraft:furnace".to_string(),
+        ]),
+        "re-saved chunk emits real block entity ids and no DUMMY entries"
+    );
+}

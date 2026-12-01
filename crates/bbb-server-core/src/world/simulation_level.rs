@@ -136,6 +136,7 @@ pub(super) struct SimulationGameRules {
     pub(super) raids: bool,
     pub(super) spawn_wardens: bool,
     pub(super) max_entity_cramming: i32,
+    pub(super) max_minecart_speed: i32,
     pub(super) max_snow_accumulation_height: i32,
 }
 
@@ -187,6 +188,9 @@ pub(super) const RULE_RAIDS: &str = "minecraft:raids";
 
 /// `minecraft:max_entity_cramming` (`gamerules/GameRules.java:54`).
 pub(super) const RULE_MAX_ENTITY_CRAMMING: &str = "minecraft:max_entity_cramming";
+
+/// `minecraft:max_minecart_speed` (`gamerules/GameRules.java:55-57`).
+pub(super) const RULE_MAX_MINECART_SPEED: &str = "minecraft:max_minecart_speed";
 
 /// `minecraft:max_snow_accumulation_height` (`gamerules/GameRules.java:58`).
 pub(super) const RULE_MAX_SNOW_ACCUMULATION_HEIGHT: &str = "minecraft:max_snow_accumulation_height";
@@ -256,6 +260,7 @@ impl SimulationGameRules {
             raids: false,
             spawn_wardens: false,
             max_entity_cramming: 0,
+            max_minecart_speed: 0,
             max_snow_accumulation_height: 0,
         };
         for key in [
@@ -277,6 +282,7 @@ impl SimulationGameRules {
             RULE_RAIDS,
             RULE_SPAWN_WARDENS,
             RULE_MAX_ENTITY_CRAMMING,
+            RULE_MAX_MINECART_SPEED,
             RULE_MAX_SNOW_ACCUMULATION_HEIGHT,
         ] {
             if let Some(entry) = vanilla_game_rule(key) {
@@ -325,6 +331,9 @@ impl SimulationGameRules {
             }
             (RULE_MAX_ENTITY_CRAMMING, GameRuleValue::Integer(value)) => {
                 self.max_entity_cramming = value;
+            }
+            (RULE_MAX_MINECART_SPEED, GameRuleValue::Integer(value)) => {
+                self.max_minecart_speed = value;
             }
             (RULE_MAX_SNOW_ACCUMULATION_HEIGHT, GameRuleValue::Integer(value)) => {
                 self.max_snow_accumulation_height = value;
@@ -568,6 +577,10 @@ impl<'w> LevelCtx<'_, 'w> {
 
     pub(crate) const fn minecart_improvements_enabled(&self) -> bool {
         self.feature_flags.minecart_improvements
+    }
+
+    pub(crate) const fn max_minecart_speed(&self) -> i32 {
+        self.game_rules.max_minecart_speed
     }
 
     pub(crate) fn is_in_world_bounds(&self, pos: BlockPos) -> bool {

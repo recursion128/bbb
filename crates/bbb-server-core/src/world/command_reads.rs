@@ -1235,7 +1235,7 @@ impl ServerWorld {
     }
 
     pub(crate) fn committed_command_datapacks(&self) -> CommandDatapacks {
-        match self.cold.config.datapacks.as_deref() {
+        let mut packs = match self.cold.config.datapacks.as_deref() {
             Some(startup) => CommandDatapacks {
                 available: startup.available.iter().map(command_datapack).collect(),
                 selected: startup
@@ -1252,7 +1252,13 @@ impl ServerWorld {
                     .into_iter()
                     .collect(),
             },
+        };
+        for feature in self.feature_flags.enabled_ids() {
+            if !packs.enabled_features.contains(&feature) {
+                packs.enabled_features.push(feature);
+            }
         }
+        packs
     }
 }
 

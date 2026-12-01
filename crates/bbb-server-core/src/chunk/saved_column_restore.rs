@@ -368,6 +368,7 @@ impl ChunkStore {
         chunk: &bbb_server_persistence::Java26LoadedChunk,
         resolver: &dyn PersistentItemStackHolderResolver,
     ) -> SaveResult<()> {
+        let mut promoted_or_dropped_dummy = false;
         for record in chunk.data.block_entities() {
             let coordinate = |name: &str| match record
                 .iter()
@@ -388,13 +389,28 @@ impl ChunkStore {
             let Some(block_state_id) = self.get_block_state(x, y, z) else {
                 continue;
             };
-            let Some(block_entity) =
-                BlockEntity::load_static_with_resolver(pos, block_state_id, record, resolver)
-                    .map_err(|error| SaveError::InvalidNbt {
-                        path: None,
-                        detail: error.to_string(),
-                    })?
+            let is_dummy = BlockEntity::is_dummy_record(record);
+            let Some(block_entity) = BlockEntity::promote_pending_with_resolver(
+                pos,
+                block_state_id,
+                record,
+                resolver,
+            )
+            .map_err(|error| SaveError::InvalidNbt {
+                path: None,
+                detail: error.to_string(),
+            })?
             else {
+                // `LevelChunk.promotePendingBlockEntity` (`LevelChunk.java:601-607`):
+                // drop a stale `DUMMY` marker whose block no longer carries a block entity.
+                if is_dummy
+                    && !bbb_server_types::block_queries::block_state_has_block_entity(
+                        block_state_id,
+                    )
+                {
+                    promoted_or_dropped_dummy = true;
+                    continue;
+                }
                 if let Some(loaded) = self.chunks.get_mut(&(chunk.data.x(), chunk.data.z())) {
                     loaded
                         .packed_block_entities
@@ -403,6 +419,14 @@ impl ChunkStore {
                 continue;
             };
             self.block_entities_mut().add_and_register(block_entity);
+            if is_dummy {
+                promoted_or_dropped_dummy = true;
+            }
+        }
+        if promoted_or_dropped_dummy {
+            if let Some(loaded) = self.chunks.get_mut(&(chunk.data.x(), chunk.data.z())) {
+                loaded.mark_save_dirty();
+            }
         }
         Ok(())
     }

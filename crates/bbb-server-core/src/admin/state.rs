@@ -247,6 +247,18 @@ impl AdminState {
         }
     }
 
+    /// Registers any feature-gated game rules unlocked by `enabled_features`
+    /// without overwriting rules already present.
+    pub(crate) fn enable_features(&mut self, enabled_features: &[&str]) {
+        for entry in VANILLA_GAME_RULES {
+            if entry.is_enabled(enabled_features) {
+                self.game_rules
+                    .entry(entry.resource_id)
+                    .or_insert(entry.default_value);
+            }
+        }
+    }
+
     pub fn settings(&self) -> &AdminSettings {
         &self.settings
     }
