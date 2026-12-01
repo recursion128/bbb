@@ -700,7 +700,8 @@ fn portal_collision_boxes(chunks: &crate::chunk::ChunkStore, pos: BlockPos) -> V
     let Some(state) = chunks.get_block_state(pos.x, pos.y, pos.z) else {
         return vec![Aabb::of_block(BlockPos { x: 0, y: 0, z: 0 })];
     };
-    super::movement_collision::static_collision_shape_with_live_piston(chunks, pos, state)
+    super::movement_collision::block_state_collision_shape_checked(chunks, state, pos, None)
+        .unwrap_or_else(|| vec![Aabb::of_block(BlockPos { x: 0, y: 0, z: 0 })])
 }
 
 // `PortalShape.findCollisionFreePosition` (`PortalShape.java:225-239`) over
@@ -1281,6 +1282,13 @@ impl ServerWorld {
             TO_OVERWORLD_RADIUS
         };
         let game_time = self.game_time();
+        self.level_mut_by_id(&target)
+            .chunks
+            .ensure_poi_loaded_and_valid(
+                [approximate_exit.x, approximate_exit.y, approximate_exit.z],
+                radius,
+            )?;
+        self.reconcile_saved_column_accesses(&target);
         let poi_candidates = portal_poi_candidates(
             &mut self.level_mut_by_id(&target).chunks,
             target_border,

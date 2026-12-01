@@ -651,14 +651,13 @@ impl ServerWorld {
         if !lectern.set_page(next_page) {
             return;
         }
-        self.level_mut_by_id(&dimension)
-            .chunks
-            .block_entities_mut()
-            .set_changed(pos);
         let Some(block_state_id) = self.block_state(dimension, pos) else {
             return;
         };
         self.with_level(dimension, |level| {
+            // `LecternBlockEntity.setPage` (`LecternBlockEntity.java:159-166`):
+            // `setChanged` notifies comparators even when the lectern is already powered.
+            level.block_entity_set_changed(pos, block_state_id);
             lectern_block::signal_page_change(level, pos, block_state_id);
         });
         // `handleContainerButtonClick` broadcasts the clicker's menu at once;

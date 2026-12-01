@@ -8,6 +8,7 @@ use bbb_server_types::fluid::FluidFamily;
 
 use crate::fluid::{with_property, FlowingFluid, SET_BLOCK_UPDATE_ALL};
 use crate::level_event::VanillaGameEvent;
+use crate::registry_tags::RegistryTagSnapshot;
 
 use super::block_type_of;
 use super::bool_property;
@@ -65,11 +66,17 @@ pub fn is_lit(block_state_id: i32) -> bool {
     bool_property(block_state_id, LIT) == Some(true)
 }
 
+/// `CampfireBlock.canLight` (`CampfireBlock.java:328-330`) against live tags.
 #[must_use]
-pub fn can_light(block_state_id: i32) -> bool {
-    is_campfire(block_state_id)
+pub fn can_light_with_tags(block_state_id: i32, tags: &RegistryTagSnapshot) -> bool {
+    tags.block_state_in("minecraft:campfires", block_state_id)
         && bool_property(block_state_id, LIT) == Some(false)
         && bool_property(block_state_id, WATERLOGGED) == Some(false)
+}
+
+#[must_use]
+pub fn can_light(block_state_id: i32) -> bool {
+    can_light_with_tags(block_state_id, RegistryTagSnapshot::builtin())
 }
 
 pub(crate) fn dowse(level: &mut LevelCtx<'_, '_>, pos: BlockPos, source_entity_id: Option<i32>) {
@@ -126,7 +133,9 @@ pub(super) fn light_by_projectile(
     pos: BlockPos,
     block_state_id: i32,
 ) {
-    if !can_light(block_state_id) {
+    if bool_property(block_state_id, LIT) != Some(false)
+        || bool_property(block_state_id, WATERLOGGED) != Some(false)
+    {
         return;
     }
     if let Some(lit) = with_property(block_state_id, LIT, "true") {

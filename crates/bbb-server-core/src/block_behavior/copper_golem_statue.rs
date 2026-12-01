@@ -2,18 +2,15 @@
 //! pose cycle and analog.
 
 use super::{BlockShapeCtx, LevelCtx};
-use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use crate::fluid::{with_property, FlowingFluid};
-use bbb_facts::persistent_registry_facts_26_1::vanilla_persistent_registry_tag_members_26_1;
+use crate::registry_tags::RegistryTagSnapshot;
 use bbb_protocol::block_state_types::{
     vanilla_block_property_values, vanilla_block_state_property,
 };
 use bbb_protocol::block_types::{vanilla_block_type, VanillaBlockUseItemOnOverride};
-use bbb_protocol::item_types::{vanilla_item_type_for_resource_id, VANILLA_ITEM_HONEYCOMB_ID};
+use bbb_protocol::item_types::{vanilla_item_type, VANILLA_ITEM_HONEYCOMB_ID};
 use bbb_protocol::packets::{BlockPos, Direction};
-use bbb_protocol::PersistentRegistryTagMembers;
 use bbb_server_types::chunk_ticks::{FluidTickType, TickPriority};
 use bbb_server_types::directions::opposite;
 use bbb_server_types::fluid::{block_state_fluid_state, FluidFamily};
@@ -51,10 +48,27 @@ pub fn is_weathering(block_state_id: i32) -> bool {
         == Some(VanillaBlockUseItemOnOverride::WeatheringCopperGolemStatueBlock)
 }
 
-/// `ItemTags.AXES` (`CopperGolemStatueBlock.java`).
+/// `ItemTags.AXES` (`CopperGolemStatueBlock.java:111`,
+/// `WeatheringCopperGolemStatueBlock.java:61`) against the live tag snapshot.
+#[must_use]
+pub fn item_is_axe_with_tags(item_id: Option<i32>, tags: &RegistryTagSnapshot) -> bool {
+    item_id
+        .and_then(|id| {
+            vanilla_item_type(id)
+                .map(|entry| entry.resource_id)
+                .or_else(|| {
+                    tags.content_registry()
+                        .item_by_id(id)
+                        .map(|entry| entry.resource_id())
+                })
+        })
+        .is_some_and(|resource_id| tags.contains("minecraft:item", "minecraft:axes", resource_id))
+}
+
+/// `ItemTags.AXES` (`CopperGolemStatueBlock.java:111`) using built-in tags.
 #[must_use]
 pub fn item_is_axe(item_id: Option<i32>) -> bool {
-    item_id.is_some_and(|id| axe_item_ids().contains(&id))
+    item_is_axe_with_tags(item_id, RegistryTagSnapshot::builtin())
 }
 
 /// `Items.HONEYCOMB` (`WeatheringCopperGolemStatueBlock.java`).
@@ -164,19 +178,4 @@ pub(super) fn update_shape(
 fn pose_values(block_state_id: i32) -> Option<&'static [&'static str]> {
     let resource_id = vanilla_block_type(block_type_of(block_state_id)?)?.resource_id;
     vanilla_block_property_values(resource_id, POSE)
-}
-
-fn axe_item_ids() -> &'static HashSet<i32> {
-    static IDS: OnceLock<HashSet<i32>> = OnceLock::new();
-    IDS.get_or_init(|| {
-        let PersistentRegistryTagMembers::Present(members) =
-            vanilla_persistent_registry_tag_members_26_1("minecraft:item", "minecraft:axes")
-        else {
-            return HashSet::new();
-        };
-        members
-            .iter()
-            .filter_map(|member| vanilla_item_type_for_resource_id(member).map(|entry| entry.id))
-            .collect()
-    })
 }

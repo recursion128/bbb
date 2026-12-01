@@ -76,6 +76,10 @@ impl ChunkStore {
         self.saved_column_restoration.inputs.contains_key(&chunk)
     }
 
+    pub(super) fn saved_column_input(&self, chunk: (i32, i32)) -> Option<&Java26RuntimeColumn> {
+        self.saved_column_restoration.inputs.get(&chunk)
+    }
+
     pub fn take_saved_column_activations(&mut self) -> Vec<Arc<SavedColumnEffects>> {
         std::mem::take(&mut self.saved_column_restoration.activated)
     }

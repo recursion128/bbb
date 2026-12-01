@@ -25,9 +25,10 @@ pub(super) fn dispense(
             return true;
         }
         let state = level.block_state(target);
-        if campfire::can_light(state)
-            || candle::can_light(state)
-            || candle::candle_cake_can_light(state)
+        let tags = level.tags();
+        if campfire::can_light_with_tags(state, tags)
+            || candle::can_light_with_tags(state, tags)
+            || candle::candle_cake_can_light_with_tags(state, tags)
         {
             if let Some(lit) = with_property(state, "lit", "true") {
                 level.set_block(target, lit, SET_BLOCK_UPDATE_ALL, UPDATE_LIMIT);

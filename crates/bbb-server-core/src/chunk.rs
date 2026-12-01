@@ -179,6 +179,10 @@ pub struct ChunkStore {
     path_navigation: path_navigation::PathNavigationState,
     /// Level-wide block-entity state; the objects live in their [`Chunk`].
     block_entities: LevelBlockEntities,
+    /// Latest scheduler game time observed via tick registration or ticking,
+    /// used when chunk upgrades schedule neighbor ticks into active columns.
+    tick_game_time: i64,
+    upgrade_sub_tick_order: i64,
 }
 
 /// One loaded column and the state that is generated, saved and unloaded with it.
@@ -371,6 +375,8 @@ impl ChunkStore {
             biome_registry_len,
             path_navigation: path_navigation::PathNavigationState::default(),
             block_entities: LevelBlockEntities::default(),
+            tick_game_time: 0,
+            upgrade_sub_tick_order: 0,
         }
     }
 
@@ -409,6 +415,8 @@ impl ChunkStore {
             biome_registry_len,
             path_navigation: path_navigation::PathNavigationState::default(),
             block_entities: LevelBlockEntities::default(),
+            tick_game_time: 0,
+            upgrade_sub_tick_order: 0,
         }
     }
 
@@ -495,6 +503,8 @@ impl ChunkStore {
             biome_registry_len: VANILLA_26_1_BIOME_REGISTRY_LEN,
             path_navigation: path_navigation::PathNavigationState::default(),
             block_entities: LevelBlockEntities::default(),
+            tick_game_time: 0,
+            upgrade_sub_tick_order: 0,
         };
         store.install_content_registry(content_registry);
         Ok(store)

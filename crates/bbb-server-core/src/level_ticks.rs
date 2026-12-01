@@ -61,6 +61,7 @@ pub trait LevelTickType: TickType + 'static {
     fn registered(ticks: &TickContainers) -> &ChunkTicks<Self>;
     fn registered_mut(ticks: &mut TickContainers) -> &mut ChunkTicks<Self>;
     fn parked(column: &ChunkColumn) -> &ChunkTicks<Self>;
+    fn parked_mut(column: &mut ChunkColumn) -> &mut ChunkTicks<Self>;
 }
 
 impl LevelTickType for BlockTickType {
@@ -75,6 +76,10 @@ impl LevelTickType for BlockTickType {
     fn parked(column: &ChunkColumn) -> &ChunkTicks<Self> {
         column.block_ticks()
     }
+
+    fn parked_mut(column: &mut ChunkColumn) -> &mut ChunkTicks<Self> {
+        column.block_ticks_mut()
+    }
 }
 
 impl LevelTickType for FluidTickType {
@@ -88,6 +93,10 @@ impl LevelTickType for FluidTickType {
 
     fn parked(column: &ChunkColumn) -> &ChunkTicks<Self> {
         column.fluid_ticks()
+    }
+
+    fn parked_mut(column: &mut ChunkColumn) -> &mut ChunkTicks<Self> {
+        column.fluid_ticks_mut()
     }
 }
 
@@ -142,6 +151,7 @@ impl<T: LevelTickType> LevelTicks<T> {
         max_ticks: usize,
         ticking: &[ChunkKey],
     ) {
+        chunks.set_tick_game_time(now);
         self.handling_tick = true;
         self.due_scratch.clear();
         let due_now = |container: &ChunkTicks<T>| {

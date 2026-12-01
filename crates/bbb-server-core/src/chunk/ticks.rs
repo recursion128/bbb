@@ -2,7 +2,7 @@
 //! registered it.
 
 use bbb_protocol::packets::BlockPos;
-use bbb_server_types::chunk_ticks::{ChunkTicks, Java26SavedTick, ScheduledTick};
+use bbb_server_types::chunk_ticks::{ChunkTicks, Java26SavedTick, SavedTick, ScheduledTick};
 
 use super::ChunkStore;
 use crate::level_ticks::{
@@ -10,15 +10,42 @@ use crate::level_ticks::{
 };
 
 impl ChunkStore {
+    pub(crate) fn set_tick_game_time(&mut self, now: i64) {
+        self.tick_game_time = now;
+    }
+
     /// Hands a column's parked containers to the level scheduler, loading the
     /// column first when nothing has yet.
     pub fn register_ticks(&mut self, chunk: ChunkKey, now: i64) {
+        self.tick_game_time = now;
         if !self.is_loaded(chunk.0, chunk.1) {
             self.load_column(chunk.0, chunk.1);
         }
         let loaded = self.loaded_mut(chunk);
         if loaded.ticks.is_none() {
             loaded.ticks = Some(TickContainers::register(&mut loaded.column, now));
+        }
+    }
+
+    /// Schedules an `UpgradeData` neighbor tick (`UpgradeData.java:97-105`):
+    /// directly into the active container when the target column is already
+    /// registered, or parked on the column while it awaits registration.
+    pub(super) fn append_upgrade_tick<T: LevelTickType>(
+        &mut self,
+        chunk: ChunkKey,
+        tick: SavedTick<T>,
+    ) -> Option<bool> {
+        let now = self.tick_game_time;
+        let sub_tick_order = self.upgrade_sub_tick_order;
+        let loaded = self.chunk_mut(chunk)?;
+        if let Some(ticks) = loaded.ticks.as_mut() {
+            let accepted = T::registered_mut(ticks).schedule(tick.unpack(now, sub_tick_order));
+            if accepted {
+                self.upgrade_sub_tick_order = sub_tick_order.wrapping_add(1);
+            }
+            Some(accepted)
+        } else {
+            Some(T::parked_mut(&mut loaded.column).push_saved_tick(tick))
         }
     }
 

@@ -78,17 +78,20 @@ fn can_be_replaced_with(
     state: FluidState,
     level: &LevelCtx<'_, '_>,
     pos: BlockPos,
-    other: Option<FluidFamily>,
+    other: VanillaFluidIdentity,
     direction: Direction,
 ) -> bool {
+    let other_is_water =
+        level
+            .tags()
+            .contains("minecraft:fluid", "minecraft:water", other.resource_id());
     match state.family() {
         None => true,
-        Some(FluidFamily::Water) => {
-            direction == Direction::Down && other != Some(FluidFamily::Water)
-        }
+        // `WaterFluid.canBeReplacedWith` (`WaterFluid.java:117-119`).
+        Some(FluidFamily::Water) => direction == Direction::Down && !other_is_water,
+        // `LavaFluid.canBeReplacedWith` (`LavaFluid.java:170-172`).
         Some(FluidFamily::Lava) => {
-            fluid_height(state, level, pos) >= LAVA_MIN_LEVEL_CUTOFF
-                && other == Some(FluidFamily::Water)
+            fluid_height(state, level, pos) >= LAVA_MIN_LEVEL_CUTOFF && other_is_water
         }
     }
 }
@@ -178,13 +181,10 @@ pub(crate) fn liquid_block_container(
         .and_then(|entry| entry.liquid_block_container_override)
 }
 
-/// `FlowingFluid.canHoldAnyFluid` (`FlowingFluid.java`).
+/// `FlowingFluid.canHoldAnyFluid` (`FlowingFluid.java:409-425`).
 ///
-/// The two class/tag tests vanilla writes as `instanceof DoorBlock` and
-/// `state.is(BlockTags.SIGNS)` are answered off the generated 26.1 tag
-/// snapshot: `#minecraft:doors` holds exactly the `DoorBlock` instances (the
-/// twelve wooden doors, the eight copper doors and the iron door) and
-/// `#minecraft:signs` is the tag vanilla itself queries.
+/// `instanceof DoorBlock` uses the generated door-class predicate, whereas
+/// `state.is(BlockTags.SIGNS)` queries the level's live tag snapshot.
 fn can_hold_any_fluid(tags: &RegistryTagSnapshot, block_state_id: i32) -> bool {
     if liquid_block_container(block_state_id).is_some() {
         return true;
@@ -195,7 +195,7 @@ fn can_hold_any_fluid(tags: &RegistryTagSnapshot, block_state_id: i32) -> bool {
     let Some(block_type_id) = vanilla_block_state_block_type_id(block_state_id) else {
         return false;
     };
-    !tags.contains_block("minecraft:doors", block_type_id)
+    !crate::block_behavior::door::is_door(block_state_id)
         && !tags.contains_block("minecraft:signs", block_type_id)
         && block_type_id != VANILLA_BLOCK_LADDER_ID
         && block_type_id != VANILLA_BLOCK_SUGAR_CANE_ID
@@ -1040,7 +1040,7 @@ impl FlowingFluid {
                 below_fluid,
                 level,
                 below_pos,
-                FluidFamily::of_identity(new_below_type),
+                new_below_type,
                 Direction::Down,
             ) && can_hold_specific_fluid(below_state, new_below_type)
             {
@@ -1049,6 +1049,7 @@ impl FlowingFluid {
                     below_pos,
                     below_state,
                     Direction::Down,
+                    fluid_state.identity(),
                     new_below_fluid,
                 );
                 if self.source_neighbor_count(level, pos) >= 3 {
@@ -1096,6 +1097,7 @@ impl FlowingFluid {
                 neighbor_pos,
                 neighbor_state,
                 direction,
+                fluid_state.identity(),
                 new_neighbor_fluid,
             );
         }
@@ -1180,16 +1182,28 @@ impl FlowingFluid {
         pos: BlockPos,
         block_state_id: i32,
         direction: Direction,
+        source_fluid: VanillaFluidIdentity,
         target: FluidState,
     ) {
-        // `LavaFluid.spreadTo` (`LavaFluid.java`): lava flowing down
+        // `LavaFluid.spreadTo` (`LavaFluid.java:204-215`): lava flowing down
         // onto water turns to stone instead of spreading. Note it re-reads the
         // fluid at the target from the level and that it only replaces the
         // block when the target really is a `LiquidBlock` -- a waterlogged
         // block just fizzes and keeps the lava out.
-        if self.family == FluidFamily::Lava && direction == Direction::Down {
+        if self.family == FluidFamily::Lava
+            && direction == Direction::Down
+            && level.tags().contains(
+                "minecraft:fluid",
+                "minecraft:lava",
+                source_fluid.resource_id(),
+            )
+        {
             let target_fluid = level.fluid_state(pos);
-            if target_fluid.is_same_family(FluidFamily::Water) {
+            if level.tags().contains(
+                "minecraft:fluid",
+                "minecraft:water",
+                target_fluid.identity().resource_id(),
+            ) {
                 if is_liquid_block(block_state_id) {
                     level.set_block(
                         pos,
@@ -1372,7 +1386,7 @@ impl FlowingFluid {
                     test_fluid,
                     level,
                     test_pos,
-                    FluidFamily::of_identity(new_fluid.identity()),
+                    new_fluid.identity(),
                     direction,
                 ) {
                     result[usize::from(direction.id())] = Some(new_fluid);
@@ -1515,22 +1529,31 @@ const POSSIBLE_FLOW_DIRECTIONS: [Direction; 5] = [
 /// [`POSSIBLE_FLOW_DIRECTIONS`] but probes `pos.relative(direction.getOpposite())`
 /// (`LiquidBlock.java`), so the positions actually examined are UP, NORTH,
 /// SOUTH, WEST and EAST — the block *below* is never checked.
+/// `LiquidBlock.shouldSpreadLiquid` (`LiquidBlock.java:216-235`).
 pub(crate) fn should_spread_liquid(
     level: &mut LevelCtx<'_, '_>,
     pos: BlockPos,
     block_state_id: i32,
 ) -> bool {
-    if liquid_block_family(block_state_id) != Some(FluidFamily::Lava) {
+    let Some(family) = liquid_block_family(block_state_id) else {
+        return true;
+    };
+    if !level.tags().contains(
+        "minecraft:fluid",
+        "minecraft:lava",
+        family.source_identity().resource_id(),
+    ) {
         return true;
     }
     let is_over_soul_soil = vanilla_block_state_block_type_id(level.fluid_block_state(below(pos)))
         == Some(VANILLA_BLOCK_SOUL_SOIL_ID);
     for direction in POSSIBLE_FLOW_DIRECTIONS {
         let neighbour_pos = relative(pos, opposite(direction));
-        if level
-            .fluid_state(neighbour_pos)
-            .is_same_family(FluidFamily::Water)
-        {
+        if level.tags().contains(
+            "minecraft:fluid",
+            "minecraft:water",
+            level.fluid_state(neighbour_pos).identity().resource_id(),
+        ) {
             let convert_to = if level.fluid_state(pos).is_source() {
                 VANILLA_BLOCK_OBSIDIAN_ID
             } else {

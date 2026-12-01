@@ -16,6 +16,7 @@ use bbb_protocol::packets::{BlockPos, Direction};
 
 use crate::fluid::{below, FlowingFluid};
 use crate::level_event::VanillaGameEvent;
+use crate::registry_tags::RegistryTagSnapshot;
 use bbb_server_types::chunk_ticks::{FluidTickType, TickPriority};
 use bbb_server_types::fluid::FluidFamily;
 
@@ -115,16 +116,29 @@ pub fn is_lit(block_state_id: i32) -> bool {
     bool_property(block_state_id, LIT) == Some(true)
 }
 
+/// `CandleBlock.canLight` (`CandleBlock.java:166-168`) against live tags.
 #[must_use]
-pub fn can_light(block_state_id: i32) -> bool {
-    is_candle(block_state_id)
+pub fn can_light_with_tags(block_state_id: i32, tags: &RegistryTagSnapshot) -> bool {
+    tags.block_state_in("minecraft:candles", block_state_id)
         && bool_property(block_state_id, LIT) == Some(false)
         && bool_property(block_state_id, WATERLOGGED) == Some(false)
 }
 
 #[must_use]
+pub fn can_light(block_state_id: i32) -> bool {
+    can_light_with_tags(block_state_id, RegistryTagSnapshot::builtin())
+}
+
+/// `CandleCakeBlock.canLight` (`CandleCakeBlock.java:155-157`) against live tags.
+#[must_use]
+pub fn candle_cake_can_light_with_tags(block_state_id: i32, tags: &RegistryTagSnapshot) -> bool {
+    tags.block_state_in("minecraft:candle_cakes", block_state_id)
+        && bool_property(block_state_id, LIT) == Some(false)
+}
+
+#[must_use]
 pub fn candle_cake_can_light(block_state_id: i32) -> bool {
-    footing::is_candle_cake(block_state_id) && bool_property(block_state_id, LIT) == Some(false)
+    candle_cake_can_light_with_tags(block_state_id, RegistryTagSnapshot::builtin())
 }
 
 fn set_lit(
@@ -186,7 +200,10 @@ pub(super) fn light_by_projectile(
     pos: BlockPos,
     block_state_id: i32,
 ) {
-    if can_light(block_state_id) || candle_cake_can_light(block_state_id) {
+    let can_be_lit = bool_property(block_state_id, LIT) == Some(false)
+        && (footing::is_candle_cake(block_state_id)
+            || is_candle(block_state_id) && bool_property(block_state_id, WATERLOGGED) == Some(false));
+    if can_be_lit {
         set_lit(level, pos, block_state_id, true, UPDATE_ALL_IMMEDIATE);
     }
 }

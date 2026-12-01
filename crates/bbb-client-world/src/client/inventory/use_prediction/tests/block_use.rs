@@ -1806,7 +1806,29 @@ fn ignition_items_light_blocks_with_exact_client_mutation_and_consumption() {
             ("waterlogged", "false"),
         ],
     );
+    let install_ignition_tags = |world: &mut WorldStore| {
+        world.apply_update_tags(UpdateTags {
+            registries: vec![RegistryTags {
+                registry: "minecraft:block".to_string(),
+                tags: vec![
+                    TagNetworkPayload {
+                        tag: "minecraft:campfires".to_string(),
+                        entries: vec![bbb_protocol::block_types::VANILLA_BLOCK_CAMPFIRE_ID],
+                    },
+                    TagNetworkPayload {
+                        tag: "minecraft:candles".to_string(),
+                        entries: vec![bbb_protocol::block_types::VANILLA_BLOCK_CANDLE_ID],
+                    },
+                    TagNetworkPayload {
+                        tag: "minecraft:candle_cakes".to_string(),
+                        entries: vec![bbb_protocol::block_types::VANILLA_BLOCK_CANDLE_CAKE_ID],
+                    },
+                ],
+            }],
+        });
+    };
     let mut flint = tool_use_world(unlit_campfire);
+    install_ignition_tags(&mut flint);
     set_main_hand(&mut flint, VANILLA_ITEM_FLINT_AND_STEEL_ID);
     assert_eq!(
         flint.predict_local_block_use(
@@ -1825,7 +1847,45 @@ fn ignition_items_light_blocks_with_exact_client_mutation_and_consumption() {
     assert_eq!(flint.probe_block(pos).unwrap().block_state_id, lit_campfire);
     assert_eq!(player_inventory_item(&flint, 0).count, 1);
 
+    let mut untagged_campfire = tool_use_world_with_login(
+        unlit_campfire,
+        Some(("minecraft:the_end", VANILLA_GAME_TYPE_SURVIVAL_ID as i8)),
+    );
+    untagged_campfire.apply_update_tags(UpdateTags {
+        registries: vec![RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![
+                TagNetworkPayload {
+                    tag: "minecraft:campfires".to_string(),
+                    entries: Vec::new(),
+                },
+                TagNetworkPayload {
+                    tag: "minecraft:candles".to_string(),
+                    entries: Vec::new(),
+                },
+                TagNetworkPayload {
+                    tag: "minecraft:candle_cakes".to_string(),
+                    entries: Vec::new(),
+                },
+            ],
+        }],
+    });
+    set_main_hand(&mut untagged_campfire, VANILLA_ITEM_FLINT_AND_STEEL_ID);
+    let _ = untagged_campfire.predict_local_block_use(
+        pos,
+        ProtocolDirection::Up,
+        InteractionHand::MainHand,
+        false,
+        10,
+    );
+    assert_eq!(
+        untagged_campfire.probe_block(pos).unwrap().block_state_id,
+        unlit_campfire,
+        "removing campfire from #minecraft:campfires must prevent lighting prediction"
+    );
+
     let mut charge = tool_use_world(unlit_campfire);
+    install_ignition_tags(&mut charge);
     charge.apply_set_player_inventory(SetPlayerInventory {
         slot: 0,
         item: ItemStackSummary {
@@ -1855,6 +1915,7 @@ fn ignition_items_light_blocks_with_exact_client_mutation_and_consumption() {
         unlit_campfire,
         Some(("minecraft:overworld", VANILLA_GAME_TYPE_CREATIVE_ID as i8)),
     );
+    install_ignition_tags(&mut creative);
     creative.apply_set_player_inventory(SetPlayerInventory {
         slot: 0,
         item: ItemStackSummary {
@@ -1892,6 +1953,7 @@ fn ignition_items_light_blocks_with_exact_client_mutation_and_consumption() {
     ];
     for (unlit, lit) in lightable_states {
         let mut world = tool_use_world(unlit);
+        install_ignition_tags(&mut world);
         set_main_hand(&mut world, VANILLA_ITEM_FLINT_AND_STEEL_ID);
         assert!(matches!(
             world.predict_local_block_use(

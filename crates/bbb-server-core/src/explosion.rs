@@ -8,7 +8,7 @@ use bbb_protocol::packets::{
     BlockPos, ParticlePayload, SoundEventHolder, Vec3d, WeightedExplosionParticle,
 };
 use rustc_hash::FxHashSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use bbb_server_types::fluid::{block_state_fluid_state, block_state_is_air, FluidState};
@@ -217,12 +217,26 @@ pub enum ExplosionDamageProfile {
         knockback_multiplier: f32,
         immune_blocks: Option<Arc<FxHashSet<i32>>>,
     },
+    /// `WindCharge.EXPLOSION_DAMAGE_CALCULATOR` (`WindCharge.java:23-25`) and
+    /// `AbstractWindCharge.EXPLOSION_DAMAGE_CALCULATOR` (`AbstractWindCharge.java:29-31`),
+    /// resolving `#minecraft:blocks_wind_charge_explosions` against the level's live tags.
+    WindCharge {
+        damages_entities: bool,
+        knockback_multiplier: f32,
+    },
 }
 
 impl ExplosionDamageProfile {
+    pub const fn is_simple(&self) -> bool {
+        matches!(self, Self::Simple { .. } | Self::WindCharge { .. })
+    }
+
     pub const fn damages_entities(&self) -> bool {
         match self {
             Self::Simple {
+                damages_entities, ..
+            }
+            | Self::WindCharge {
                 damages_entities, ..
             } => *damages_entities,
             Self::Default
@@ -237,6 +251,10 @@ impl ExplosionDamageProfile {
             Self::Simple {
                 knockback_multiplier,
                 ..
+            }
+            | Self::WindCharge {
+                knockback_multiplier,
+                ..
             } => *knockback_multiplier,
             Self::Default
             | Self::PrimedTntUsedPortal
@@ -246,21 +264,9 @@ impl ExplosionDamageProfile {
     }
 
     pub fn wind_charge(damages_entities: bool, knockback_multiplier: f32) -> Self {
-        static IMMUNE: OnceLock<Arc<FxHashSet<i32>>> = OnceLock::new();
-        let immune = IMMUNE.get_or_init(|| {
-            Arc::new(
-                bbb_server_types::fluid::block_type_ids_in_tag(
-                    "minecraft:blocks_wind_charge_explosions",
-                )
-                .into_iter()
-                .collect(),
-            )
-        });
-        Self::Simple {
-            explodes_blocks: true,
+        Self::WindCharge {
             damages_entities,
             knockback_multiplier,
-            immune_blocks: Some(Arc::clone(immune)),
         }
     }
 }

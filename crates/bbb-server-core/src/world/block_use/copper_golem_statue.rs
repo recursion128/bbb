@@ -34,7 +34,10 @@ impl ServerWorld {
         let block_state_id = context.block_state_id;
         let hand = context.update.hand;
         let selected_item = &context.selected_item;
-        if copper_golem_statue_block::item_is_axe(selected_item.item_id()) {
+        if copper_golem_statue_block::item_is_axe_with_tags(
+            selected_item.item_id(),
+            self.registries.registry_tags(),
+        ) {
             let block_id =
                 bbb_protocol::block_state_types::vanilla_block_state_block_type_id(block_state_id);
             if block_id == Some(bbb_protocol::block_types::VANILLA_BLOCK_COPPER_GOLEM_STATUE_ID)

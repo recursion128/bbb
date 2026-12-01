@@ -189,8 +189,7 @@ impl<'a> ChunkUpgradeLevel<'a> {
         let chunk = (chunk_x, chunk_z);
         self.store
             .get_block_state(tick.pos.x, tick.pos.y, tick.pos.z)?;
-        let column = &mut self.store.chunk_mut(chunk)?.column;
-        if column.block_ticks_mut().push_saved_tick(tick) {
+        if self.store.append_upgrade_tick(chunk, tick)? {
             self.touched_chunks.insert(chunk);
         }
         Some(())
@@ -202,8 +201,7 @@ impl<'a> ChunkUpgradeLevel<'a> {
         let chunk = (chunk_x, chunk_z);
         self.store
             .get_block_state(tick.pos.x, tick.pos.y, tick.pos.z)?;
-        let column = &mut self.store.chunk_mut(chunk)?.column;
-        if column.fluid_ticks_mut().push_saved_tick(tick) {
+        if self.store.append_upgrade_tick(chunk, tick)? {
             self.touched_chunks.insert(chunk);
         }
         Some(())
@@ -259,6 +257,17 @@ impl ChunkUpgradeLevel<'_> {
 impl ChunkUpgradeLevel<'_> {
     pub(crate) fn level_random(&self) -> &GameRandom {
         &self.random
+    }
+
+    pub(crate) fn registry_tags(&self) -> &crate::registry_tags::RegistryTagSnapshot {
+        self.store
+            .registry_tags
+            .as_deref()
+            .unwrap_or_else(|| crate::registry_tags::RegistryTagSnapshot::builtin())
+    }
+
+    pub(crate) fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        self.store.content_registry()
     }
 }
 

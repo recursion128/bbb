@@ -18,7 +18,7 @@ use bbb_protocol::packets::BlockPos;
 use bbb_server_persistence::world_storage::Java26PoiChunkSaveEdits;
 use bbb_server_persistence::{Java26PoiChunkData, Java26PoiRecordEdit, Java26PoiSectionEdit};
 use bbb_server_types::chunk_data::{ChunkColumn, SectionBlocks};
-use bbb_server_types::save::Java26LevelKey;
+use bbb_server_types::save::{Java26LevelKey, SaveResult};
 
 type Position = (i32, i32, i32);
 type SectionKey = (i32, i32, i32);
@@ -139,6 +139,8 @@ impl PoiSection {
 pub struct PoiManager {
     stored: BTreeMap<Column, Java26PoiChunkData>,
     loaded: BTreeSet<Column>,
+    /// Columns already reconciled against their terrain sections (`PoiManager.loadedChunks`).
+    validated_chunks: BTreeSet<Column>,
     /// Keyed as `(chunk_x, chunk_z, section_y)` so column and `(cx, cz)` window queries
     /// scan only the target chunk columns without walking unrelated `chunk_z` ranges.
     sections: BTreeMap<SectionKey, PoiSection>,
@@ -169,6 +171,7 @@ impl PoiManager {
     pub(super) fn unload_chunk(&mut self, chunk: Column) {
         self.stored.remove(&chunk);
         self.loaded.remove(&chunk);
+        self.validated_chunks.remove(&chunk);
         let keys: Vec<_> = self
             .sections
             .range((chunk.0, chunk.1, i32::MIN)..=(chunk.0, chunk.1, i32::MAX))
@@ -307,6 +310,25 @@ impl PoiManager {
             self.sections.insert(key, refreshed);
             self.mark_dirty(key);
         }
+        self.validated_chunks.insert(column);
+    }
+
+    fn needs_terrain_validation(
+        &mut self,
+        column: Column,
+        min_section: i32,
+        max_section: i32,
+    ) -> bool {
+        if self.validated_chunks.contains(&column) {
+            return false;
+        }
+        self.load(column);
+        (min_section..=max_section).any(|section_y| {
+            !self
+                .sections
+                .get(&section_key(column.0, section_y, column.1))
+                .is_some_and(|section| section.valid)
+        })
     }
 
     fn block_changed(&mut self, pos: [i32; 3], old_state: i32, new_state: i32) {
@@ -796,6 +818,71 @@ impl ChunkStore {
         if let Some(blocks) = self.chunks.get(&column).map(|loaded| &loaded.column) {
             self.poi.check_column(column, blocks, saved_sections);
         }
+    }
+
+    /// `PoiManager.ensureLoadedAndValid` (`PoiManager.java:281-290`): reconcile
+    /// missing or invalid POI sections within `radius` against saved terrain
+    /// before enumerating POI records, without generating new chunks.
+    pub(crate) fn ensure_poi_loaded_and_valid(
+        &mut self,
+        center: [i32; 3],
+        radius: i32,
+    ) -> SaveResult<()> {
+        if radius < 0 {
+            return Ok(());
+        }
+        let chunk_radius = i64::from(radius).div_euclid(16);
+        let center_x = i64::from(center[0] >> 4);
+        let center_z = i64::from(center[2] >> 4);
+        let min_x = (center_x - chunk_radius).max(i64::from(i32::MIN >> 4)) as i32;
+        let max_x = (center_x + chunk_radius).min(i64::from(i32::MAX >> 4)) as i32;
+        let min_z = (center_z - chunk_radius).max(i64::from(i32::MIN >> 4)) as i32;
+        let max_z = (center_z + chunk_radius).min(i64::from(i32::MAX >> 4)) as i32;
+        let min_section = self.min_y().div_euclid(16);
+        let max_section = min_section + i32::try_from(self.section_count()).unwrap_or(0) - 1;
+        for cx in min_x..=max_x {
+            for cz in min_z..=max_z {
+                let column = (cx, cz);
+                if let Some(record) = self.saved_column_input(column) {
+                    let all_valid = !self.poi.loaded.contains(&column)
+                        && record.poi.as_ref().is_some_and(|poi| {
+                            (min_section..=max_section).all(|sy| {
+                                poi.data
+                                    .sections()
+                                    .iter()
+                                    .any(|section| section.y() == sy && section.valid())
+                            })
+                        });
+                    if all_valid {
+                        continue;
+                    }
+                    if self.poi.loaded.contains(&column)
+                        && !self
+                            .poi
+                            .needs_terrain_validation(column, min_section, max_section)
+                    {
+                        continue;
+                    }
+                    self.restore_saved_column_input(column)?;
+                } else if self.is_stored_readable(column) {
+                    if self
+                        .poi
+                        .needs_terrain_validation(column, min_section, max_section)
+                    {
+                        self.read_stored_column(column)?;
+                    }
+                } else if self.chunks.contains_key(&column)
+                    && self
+                        .poi
+                        .needs_terrain_validation(column, min_section, max_section)
+                {
+                    let sections: Vec<(i32, bool)> =
+                        (min_section..=max_section).map(|y| (y, true)).collect();
+                    self.check_poi_consistency(column, &sections);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

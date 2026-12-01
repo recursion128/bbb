@@ -13,7 +13,7 @@ use super::{
     LocalInteractionSuccess, LocalTargetUsePrediction,
 };
 use crate::{
-    block_name_is_air, block_name_is_campfire, block_name_is_candle, block_name_is_candle_cake,
+    block_name_is_air,
     client::block_collision_shape_has_full_up_face,
     terrain::{block_name_is_fire_flammable, block_name_is_soul_fire_base},
     BlockPos, BlockView, WorldStore,
@@ -235,29 +235,50 @@ impl WorldStore {
         }))
     }
 
+    fn ignition_block_in_tag(&self, block: &BlockView, tag: &str) -> Option<bool> {
+        let block_type_id = bbb_protocol::block_state_types::vanilla_block_state_block_type_id(
+            block.block_state_id,
+        )
+        .or_else(|| {
+            block.block_name.and_then(|name| {
+                self.registry_holder_id_by_resource_id("minecraft:block", name)
+            })
+        })?;
+        self.registry_holder_ids_for_tag("minecraft:block", tag)
+            .map(|holder_ids| holder_ids.contains(&block_type_id))
+    }
+
     fn lightable_block_state(&self, block: &BlockView) -> Result<Option<i32>, ()> {
-        let name = block.block_name.ok_or(())?;
-        let lightable = if block_name_is_campfire(name) || block_name_is_candle(name) {
-            match (
-                block.block_properties.get("lit").map(String::as_str),
-                block
-                    .block_properties
-                    .get("waterlogged")
-                    .map(String::as_str),
-            ) {
-                (Some("false"), Some("false")) => true,
-                (Some("true" | "false"), Some("true" | "false")) => false,
-                _ => return Err(()),
-            }
-        } else if block_name_is_candle_cake(name) {
-            match block.block_properties.get("lit").map(String::as_str) {
-                Some("false") => true,
-                Some("true") => false,
-                _ => return Err(()),
-            }
-        } else {
-            false
-        };
+        let _ = block.block_name.ok_or(())?;
+        if block.block_properties.get("lit").map(String::as_str) != Some("false") {
+            return Ok(None);
+        }
+        // `CampfireBlock.canLight` (`CampfireBlock.java:328-330`),
+        // `CandleBlock.canLight` (`CandleBlock.java:166-168`), and
+        // `CandleCakeBlock.canLight` (`CandleCakeBlock.java:155-157`).
+        let unwaterlogged = block
+            .block_properties
+            .get("waterlogged")
+            .map(String::as_str)
+            == Some("false");
+        let mut lightable = false;
+        if unwaterlogged
+            && (self
+                .ignition_block_in_tag(block, "minecraft:campfires")
+                .ok_or(())?
+                || self
+                    .ignition_block_in_tag(block, "minecraft:candles")
+                    .ok_or(())?)
+        {
+            lightable = true;
+        }
+        if !lightable
+            && self
+                .ignition_block_in_tag(block, "minecraft:candle_cakes")
+                .ok_or(())?
+        {
+            lightable = true;
+        }
         if !lightable {
             return Ok(None);
         }

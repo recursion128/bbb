@@ -10,7 +10,6 @@ use bbb_server_worldgen::WorldGenLevel;
 
 use crate::block_getter::{BlockGetter, BlockTags};
 use crate::chunk::upgrade_data::ChunkUpgradeLevel;
-use crate::registry_tags::RegistryTagSnapshot;
 use crate::world::simulation_level::LevelCtx;
 
 pub(crate) enum BlockShapeCtx<'a, 'b, 'w> {
@@ -55,7 +54,7 @@ impl BlockShapeCtx<'_, '_, '_> {
     pub(crate) fn block_state_in_tag(&self, state: i32, tag: &str) -> bool {
         match self {
             Self::Live(level) => level.block_state_in_tag(state, tag),
-            Self::Upgrade(_) => RegistryTagSnapshot::builtin().block_state_in(tag, state),
+            Self::Upgrade(level) => level.registry_tags().block_state_in(tag, state),
             Self::Generation { level, .. } => block_type_of(state)
                 .and_then(bbb_protocol::block_types::vanilla_block_type)
                 .is_some_and(|block| {
@@ -68,7 +67,7 @@ impl BlockShapeCtx<'_, '_, '_> {
         match self {
             Self::Live(level) => level.registry_tag_membership(registry, tag, id),
             Self::Generation { level, .. } => level.registry_tag_contains(registry, tag, id),
-            Self::Upgrade(_) => RegistryTagSnapshot::builtin().contains(registry, tag, id),
+            Self::Upgrade(level) => level.registry_tags().contains(registry, tag, id),
         }
     }
 
@@ -183,9 +182,8 @@ impl BlockTags for BlockShapeCtx<'_, '_, '_> {
     fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
         match self {
             Self::Live(level) => level.content_registry(),
-            Self::Generation { .. } | Self::Upgrade(_) => {
-                bbb_protocol::content_registry::ContentRegistry::vanilla()
-            }
+            Self::Upgrade(level) => level.content_registry(),
+            Self::Generation { .. } => bbb_protocol::content_registry::ContentRegistry::vanilla(),
         }
     }
 

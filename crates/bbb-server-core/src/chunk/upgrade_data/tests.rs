@@ -348,3 +348,138 @@ fn upgraded_leaves_schedule_the_real_tick_that_recomputes_log_distance() {
         Some("1")
     );
 }
+
+#[test]
+fn upgrade_data_schedules_neighbor_ticks_into_already_registered_neighbor_chunk() {
+    use bbb_server_types::chunk_ticks::{BlockTickType, FluidTickType};
+
+    let (mut store, _) = restored_store(1, 0);
+    let neighbor = (1, 0);
+    let mut neighbor_column = store.generated_column();
+    neighbor_column
+        .set_block_state(0, 0, 1, state("minecraft:oak_leaves", &[("distance", "7"), ("persistent", "false"), ("waterlogged", "true")]))
+        .unwrap();
+    store.insert_column(neighbor.0, neighbor.1, neighbor_column);
+    store.loaded_mut(neighbor).storage_backed_generation = true;
+    store.register_ticks(neighbor, 250);
+    store.set_tick_game_time(400);
+
+    let column = store.column(0, 0).unwrap().clone();
+    let mut raw = generation_state_chunk_document(
+        &column,
+        CHUNK.0,
+        CHUNK.1,
+        &|_| Some("minecraft:plains".to_string()),
+        &ChunkGenerationState::Carvers {
+            postprocessing_positions: Vec::new(),
+            carving_mask: Vec::new(),
+        },
+        None,
+        &[],
+    )
+    .unwrap();
+    raw.entries_mut().push(entry(
+        "UpgradeData",
+        NbtSummaryValue::Compound(vec![
+            entry("Sides", NbtSummaryValue::Byte(0)),
+            entry(
+                "neighbor_block_ticks",
+                NbtSummaryValue::List(vec![tick("minecraft:oak_leaves", 16, 0, 1, 7)]),
+            ),
+            entry(
+                "neighbor_fluid_ticks",
+                NbtSummaryValue::List(vec![tick("minecraft:water", 16, 0, 1, 5)]),
+            ),
+        ]),
+    ));
+    let parsed = Java26ChunkData::parse(
+        raw,
+        Java26ChunkContext {
+            expected_x: CHUNK.0,
+            expected_z: CHUNK.1,
+            min_section_y: column.min_y().div_euclid(16),
+            section_count: store.section_count(),
+        },
+    )
+    .unwrap();
+    store.restore_saved_generation_metadata(&parsed).unwrap();
+    store
+        .require_legacy_generation_work_completed(CHUNK)
+        .unwrap();
+
+    let saved_blocks = store.saved_ticks::<BlockTickType>(neighbor, 400);
+    assert_eq!(saved_blocks.len(), 1);
+    assert_eq!(saved_blocks[0].id, "minecraft:oak_leaves");
+    assert_eq!(saved_blocks[0].delay, 7);
+    let saved_fluids = store.saved_ticks::<FluidTickType>(neighbor, 400);
+    assert_eq!(saved_fluids.len(), 1);
+    assert_eq!(saved_fluids[0].id, "minecraft:water");
+    assert_eq!(saved_fluids[0].delay, 5);
+}
+
+#[test]
+fn upgrade_data_fence_shape_repair_uses_active_registry_tags() {
+    use std::sync::Arc;
+    use crate::registry_tags::RegistryTagSnapshot;
+
+    let mut store = ChunkStore::new(
+        crate::world_creation::default_overworld_level_source().unwrap(),
+        0,
+    );
+    // Custom tags: mark nether_brick_fence as wooden so oak_fence connects to it.
+    store.install_registry_tags(Arc::new(RegistryTagSnapshot::new([
+        (
+            "minecraft:block".to_owned(),
+            "minecraft:fences".to_owned(),
+            vec![
+                "minecraft:oak_fence".to_owned(),
+                "minecraft:nether_brick_fence".to_owned(),
+            ],
+        ),
+        (
+            "minecraft:block".to_owned(),
+            "minecraft:wooden_fences".to_owned(),
+            vec![
+                "minecraft:oak_fence".to_owned(),
+                "minecraft:nether_brick_fence".to_owned(),
+            ],
+        ),
+    ])));
+    let mut column = store.generated_column();
+    let oak_fence = state(
+        "minecraft:oak_fence",
+        &[
+            ("north", "false"),
+            ("south", "false"),
+            ("east", "false"),
+            ("west", "false"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let nether_fence = state(
+        "minecraft:nether_brick_fence",
+        &[
+            ("north", "false"),
+            ("south", "false"),
+            ("east", "false"),
+            ("west", "false"),
+            ("waterlogged", "false"),
+        ],
+    );
+    column.set_block_state(4, 0, 1, oak_fence).unwrap();
+    column.set_block_state(5, 0, 1, nether_fence).unwrap();
+    let parsed = parsed_upgrade_document(&store, &column, 4, 0);
+    store.insert_column(0, 0, column);
+    store.restore_saved_generation_metadata(&parsed).unwrap();
+    store.loaded_mut(CHUNK).storage_backed_generation = true;
+    store
+        .require_legacy_generation_work_completed(CHUNK)
+        .unwrap();
+    assert_eq!(
+        bbb_protocol::block_state_types::vanilla_block_state_property(
+            store.get_block_state(4, 0, 1).unwrap(),
+            "east"
+        ),
+        Some("true")
+    );
+}

@@ -35,7 +35,13 @@ pub(super) fn use_without_item(
     )
 }
 
-fn teleport(level: &mut LevelCtx<'_, '_>, border: WorldBorder, pos: BlockPos, state: i32) {
+fn teleport(
+    level: &mut LevelCtx<'_, '_>,
+    border: WorldBorder,
+    game_time: i64,
+    pos: BlockPos,
+    state: i32,
+) {
     for _ in 0..TELEPORT_TRIES {
         let dx = level.level_random().next_int(16) - level.level_random().next_int(16);
         let dy = level.level_random().next_int(8) - level.level_random().next_int(8);
@@ -47,7 +53,7 @@ fn teleport(level: &mut LevelCtx<'_, '_>, border: WorldBorder, pos: BlockPos, st
         };
         if block_state_is_air(level.block_state(dest))
             && !block_state_is_air(level.block_state(below(dest)))
-            && border.contains_block(dest)
+            && border.contains_block_at(dest, game_time)
             && dest.y >= level.get_min_y()
             && dest.y <= level.get_max_y()
         {
@@ -73,8 +79,9 @@ impl ServerWorld {
     ) -> bool {
         let dimension = dimension.into();
         let border = self.level_by_id(&dimension).world_border;
+        let game_time = self.game_time();
         self.with_level(dimension, |level| {
-            teleport(level, border, pos, block_state_id);
+            teleport(level, border, game_time, pos, block_state_id);
         });
         true
     }

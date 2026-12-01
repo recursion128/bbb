@@ -1103,11 +1103,19 @@ impl ServerWorld {
             .and_then(|row| row.item_on)
             .map(|handler| handler(self, &context, events))
             .unwrap_or_else(|| {
-                block_use_item_on(
-                    block_state_id,
-                    selected_item.item_id(),
-                    update.hit.direction,
-                )
+                if note_block::is_note_block(block_state_id) {
+                    crate::block_behavior::note_block::use_item_on_with_tags(
+                        selected_item.item_id(),
+                        update.hit.direction,
+                        self.registries.registry_tags(),
+                    )
+                } else {
+                    block_use_item_on(
+                        block_state_id,
+                        selected_item.item_id(),
+                        update.hit.direction,
+                    )
+                }
             });
         match use_item_on {
             BlockUseResult::Consumed => {

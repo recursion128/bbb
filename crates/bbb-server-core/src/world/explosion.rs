@@ -226,6 +226,12 @@ fn block_explosion_resistance_with_profile_at(
     {
         return Ok(Some(0.0));
     }
+    if matches!(profile, ExplosionDamageProfile::WindCharge { .. }) {
+        return Ok(chunks
+            .block_tags()
+            .block_state_in("minecraft:blocks_wind_charge_explosions", block_state_id)
+            .then_some(3_600_000.0));
+    }
     if let ExplosionDamageProfile::Simple {
         immune_blocks: Some(immune),
         ..
@@ -848,8 +854,7 @@ impl ServerWorld {
             else {
                 continue;
             };
-            let simple_flying = matches!(damage_profile, ExplosionDamageProfile::Simple { .. })
-                && player.abilities.flying;
+            let simple_flying = damage_profile.is_simple() && player.abilities.flying;
             let multiplier = if simple_flying {
                 0.0
             } else {

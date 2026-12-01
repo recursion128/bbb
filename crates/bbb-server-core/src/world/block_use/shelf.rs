@@ -229,12 +229,16 @@ impl ServerWorld {
         any
     }
 
-    /// `ShelfBlockEntity.setChanged` (`ShelfBlockEntity.java:87-100`) also
-    /// sends the block update that carries the new items to watchers.
+    /// `ShelfBlockEntity.setChanged` (`ShelfBlockEntity.java:87-100`) marks the
+    /// column dirty, notifies comparators, and queues the block update for watchers.
     fn shelf_changed(&mut self, dimension: &LevelId, pos: BlockPos) {
-        let level = self.level_mut_by_id(dimension);
-        level.chunks.block_entities_mut().set_changed(pos);
-        level.changed_block_broadcasts.insert((pos.x, pos.y, pos.z));
+        let block_state = self.block_state_or_air(*dimension, pos);
+        self.with_level(*dimension, |level| {
+            level.block_entity_set_changed(pos, block_state);
+        });
+        self.level_mut_by_id(dimension)
+            .changed_block_broadcasts
+            .insert((pos.x, pos.y, pos.z));
     }
 
     fn shelf_chain(&self, dimension: &LevelId, pos: BlockPos) -> Vec<BlockPos> {

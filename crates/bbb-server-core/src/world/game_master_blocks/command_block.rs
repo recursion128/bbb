@@ -81,6 +81,9 @@ impl ServerWorld {
             packet.pos,
             self.game_rules.command_blocks_work,
         );
+        // `CommandBlockEntity.onUpdated` (`CommandBlockEntity.java:31`) calls `setChanged`,
+        // notifying comparators after `setCommand` resets `success_count`.
+        self.update_command_block_output(&dimension, packet.pos, state);
         if !packet.command.is_empty() {
             self.send_system_message(
                 connection_id,

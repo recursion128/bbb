@@ -54,16 +54,14 @@
 //! `None` is vanilla's silent player head.
 
 use super::{BlockShapeCtx, LevelCtx};
-use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use crate::random::GameRandom;
-use bbb_facts::persistent_registry_facts_26_1::vanilla_persistent_registry_tag_members_26_1;
+use crate::registry_tags::RegistryTagSnapshot;
 use bbb_protocol::block_state_types::{
     vanilla_block_note_instrument, vanilla_block_state_property,
 };
 use bbb_protocol::block_types::VANILLA_BLOCK_NOTE_BLOCK_ID;
-use bbb_protocol::item_types::vanilla_item_type_for_resource_id;
+use bbb_protocol::item_types::vanilla_item_type;
 use bbb_protocol::note_block_instruments::{
     vanilla_note_block_instrument_for_name, NoteBlockInstrumentCatalogEntry,
     NoteBlockInstrumentType,
@@ -72,7 +70,6 @@ use bbb_protocol::packets::{
     BlockPos, Direction, SoundEvent, SoundEventHolder, SoundSource, Vec3d,
 };
 use bbb_protocol::sound_event_types::vanilla_sound_event_registry_id;
-use bbb_protocol::PersistentRegistryTagMembers;
 
 use crate::fluid::{above, below, SET_BLOCK_UPDATE_ALL};
 use crate::level_event::VanillaGameEvent;
@@ -314,51 +311,41 @@ pub(super) fn neighbor_changed(level: &mut LevelCtx<'_, '_>, pos: BlockPos, bloc
     );
 }
 
-/// `ItemTags.NOTE_BLOCK_TOP_INSTRUMENTS` (`ItemTags.java`).
-///
-/// Note the constant's Java name and its tag id disagree: the field is
-/// `NOTE_BLOCK_TOP_INSTRUMENTS` but it binds `noteblock_top_instruments`,
-/// which is the id the data file and the generated tag snapshot carry. Its
-/// seven members are the six mob heads plus `player_head`, i.e. exactly the
-/// items whose block has a `worksAboveNoteBlock` instrument.
-fn note_block_top_instruments() -> &'static HashSet<i32> {
-    static IDS: OnceLock<HashSet<i32>> = OnceLock::new();
-    IDS.get_or_init(|| {
-        let PersistentRegistryTagMembers::Present(members) =
-            vanilla_persistent_registry_tag_members_26_1(
+/// `NoteBlock.useItemOn` (`NoteBlock.java:109-120`) against the live
+/// `ItemTags.NOTE_BLOCK_TOP_INSTRUMENTS` (`ItemTags.java:157`, tag id
+/// `minecraft:noteblock_top_instruments`).
+pub(crate) fn use_item_on_with_tags(
+    held_item_type_id: Option<i32>,
+    face: Direction,
+    tags: &RegistryTagSnapshot,
+) -> BlockUseResult {
+    let head_on_top = held_item_type_id
+        .and_then(|item_type_id| {
+            vanilla_item_type(item_type_id)
+                .map(|entry| entry.resource_id)
+                .or_else(|| {
+                    tags.content_registry()
+                        .item_by_id(item_type_id)
+                        .map(|entry| entry.resource_id())
+                })
+        })
+        .is_some_and(|resource_id| {
+            tags.contains(
                 "minecraft:item",
                 "minecraft:noteblock_top_instruments",
+                resource_id,
             )
-        else {
-            return HashSet::new();
-        };
-        members
-            .iter()
-            .filter_map(|member| vanilla_item_type_for_resource_id(member))
-            .map(|entry| entry.id)
-            .collect()
-    })
-}
-
-/// `NoteBlock.useItemOn` (`NoteBlock.java`).
-///
-/// One test with two halves (`:118-120`): a head that can sit on top of a note
-/// block, clicked on the note block's *upward* face, passes — which is what
-/// lets the head be placed there instead of the note being tuned. Anything else
-/// falls through to `BlockBehaviour.useItemOn`
-/// (`BlockBehaviour.java`), the request to try the empty hand.
-///
-/// Placing that head is not this crate's: it needs `SkullBlock`'s own
-/// placement and a block entity. The gate is still transcribed, because it is
-/// what decides whether the *note* moves.
-pub(super) fn use_item_on(held_item_type_id: Option<i32>, face: Direction) -> BlockUseResult {
-    let head_on_top = held_item_type_id
-        .is_some_and(|item_type_id| note_block_top_instruments().contains(&item_type_id));
+        });
     if head_on_top && face == Direction::Up {
         BlockUseResult::Pass
     } else {
         BlockUseResult::TryWithEmptyHand
     }
+}
+
+/// `NoteBlock.useItemOn` (`NoteBlock.java:109-120`) using built-in tags.
+pub(super) fn use_item_on(held_item_type_id: Option<i32>, face: Direction) -> BlockUseResult {
+    use_item_on_with_tags(held_item_type_id, face, RegistryTagSnapshot::builtin())
 }
 
 /// `NoteBlock.useWithoutItem` (`NoteBlock.java`).

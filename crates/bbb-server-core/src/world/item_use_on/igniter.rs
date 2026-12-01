@@ -8,7 +8,7 @@ use bbb_server_types::directions::relative;
 use super::ItemUseOnContext;
 use crate::block_behavior::campfire;
 use crate::block_behavior::candle::{
-    self, candle_cake_can_light, FIRE_CHARGE_SOUND, FLINT_AND_STEEL_SOUND,
+    self, candle_cake_can_light_with_tags, FIRE_CHARGE_SOUND, FLINT_AND_STEEL_SOUND,
 };
 use crate::block_behavior::fire::igniter_fire_state;
 use crate::connection::ConnectionId;
@@ -88,8 +88,11 @@ pub(super) fn fire_charge(
 /// `CandleCakeBlock.canLight` holds (`FlintAndSteelItem.java:31`).
 fn lightable_state(world: &mut ServerWorld, context: &ItemUseOnContext<'_>) -> Option<i32> {
     let state = world.block_state_or_air(context.dimension, context.pos());
-    (campfire::can_light(state) || candle::can_light(state) || candle_cake_can_light(state))
-        .then_some(state)
+    let tags = world.registries.registry_tags();
+    (campfire::can_light_with_tags(state, tags)
+        || candle::can_light_with_tags(state, tags)
+        || candle_cake_can_light_with_tags(state, tags))
+    .then_some(state)
 }
 
 impl ServerWorld {
