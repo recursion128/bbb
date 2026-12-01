@@ -17,7 +17,6 @@ pub(crate) struct ResolvedBlockModel {
     gui_light: Option<BlockModelGuiLight>,
     display_transforms: ResolvedBlockModelDisplayTransforms,
     inherits_builtin_generated: bool,
-    has_explicit_empty_elements: bool,
     inherits_missing_parent_geometry: bool,
     /// Exact geometry before rotation; `shape()` adds the fast paths.
     pub(crate) shape: BlockModelShape,
@@ -87,10 +86,6 @@ impl ResolvedBlockModel {
 
     pub(crate) fn inherits_builtin_generated(&self) -> bool {
         self.inherits_builtin_generated
-    }
-
-    pub(crate) fn has_explicit_empty_elements(&self) -> bool {
-        self.has_explicit_empty_elements
     }
 
     pub(crate) fn inherits_missing_parent_geometry(&self) -> bool {
@@ -247,8 +242,6 @@ pub(crate) fn resolve_cuboid_model(
     }
 
     resolved.inherits_builtin_generated = reaches_builtin_generated && active_elements.is_none();
-    resolved.has_explicit_empty_elements =
-        active_elements.is_some_and(|elements| elements.is_empty());
     resolved.inherits_missing_parent_geometry = has_missing_parent && active_elements.is_none();
     Some(resolved)
 }

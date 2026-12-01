@@ -2797,6 +2797,18 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
             "parent": "minecraft:block/does_not_exist"
         }"#,
     );
+    // F-110 edge: an empty `{}` model (no parent, no elements) in a multipart block
+    // hides just that selector's geometry without rejecting the rest of the blockstate.
+    write_json(
+        &assets.join("blockstates/oak_fence.json"),
+        r#"{
+            "multipart": [
+                { "apply": { "model": "minecraft:block/cube_a" } },
+                { "when": { "north": "true" }, "apply": { "model": "minecraft:block/empty_side" } }
+            ]
+        }"#,
+    );
+    write_json(&assets.join("models/block/empty_side.json"), "{}");
     // F-109 edge: misspelled negated value (`!nroth`) on a known Vanilla block (`minecraft:furnace`)
     // must be rejected instead of matching every facing (`KeyValueCondition.java:142-154`).
     write_json(
@@ -2887,6 +2899,20 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
     assert!(catalog
         .block_render_model("minecraft:missing_parent_child", &BTreeMap::new())
         .is_none());
+    let fence_with_empty_side = catalog
+        .block_render_model(
+            "minecraft:oak_fence",
+            &BTreeMap::from([("north".to_string(), "true".to_string())]),
+        )
+        .unwrap();
+    assert_eq!(
+        fence_with_empty_side.face_textures.get(BlockModelFace::North),
+        "minecraft:block/stone"
+    );
+    let empty_direct = catalog
+        .resolve_direct_block_model("minecraft:block/empty_side")
+        .unwrap();
+    assert_eq!(empty_direct.shape, BlockModelShape::Boxes(Vec::new()));
 
     // Verify F-310
     let literal = catalog

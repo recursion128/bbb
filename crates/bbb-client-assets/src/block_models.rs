@@ -445,8 +445,7 @@ impl BlockModelCatalog {
             return None;
         }
         let face_textures = model.face_textures().or_else(|| {
-            model
-                .has_explicit_empty_elements()
+            matches!(&model.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty())
                 .then(|| BlockFaceTextures::uniform("minecraft:missingno"))
         })?;
         let particle_texture = model
@@ -497,11 +496,11 @@ impl BlockModelCatalog {
         if model.inherits_missing_parent_geometry() {
             return None;
         }
-        // Vanilla `SimpleModelWrapper` bakes elementless models (`"elements": []`) with zero
-        // quads even when no `"particle"` texture slot is set (falling back to `missingno`).
+        // Vanilla `SimpleModelWrapper` bakes elementless models (either explicit
+        // `"elements": []` or an empty `{}` model with a resolved parent chain) with
+        // zero quads even when no `"particle"` texture slot is set.
         let local = model.face_textures().or_else(|| {
-            model
-                .has_explicit_empty_elements()
+            matches!(&model.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty())
                 .then(|| BlockFaceTextures::uniform("minecraft:missingno"))
         })?;
         let particle_texture = model

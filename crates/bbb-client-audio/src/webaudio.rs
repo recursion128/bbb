@@ -715,24 +715,14 @@ impl WebAudioRuntime {
                     spatial,
                 );
             }
-            return match self.queue_ogg_decode(key.clone(), true, false)? {
-                QueueDecodeStatus::Queued => Ok(WebSoundHandle::Pending {
-                    key,
-                    looping,
-                    streaming: true,
-                    spatial,
-                    deadline: pending_deadline,
-                }),
-                QueueDecodeStatus::Saturated if suspended && defer_while_suspended => {
-                    Ok(WebSoundHandle::Deferred {
-                        key,
-                        looping,
-                        streaming: true,
-                        spatial,
-                    })
-                }
-                QueueDecodeStatus::Saturated => Ok(WebSoundHandle::Stopped),
-            };
+            return self.resolve_uncached_handle(
+                key,
+                looping,
+                true,
+                defer_while_suspended,
+                spatial,
+                pending_deadline,
+            );
         }
         if let Some(buffer) = self.lookup_cached_buffer(&key) {
             self.residency_obs.static_cache_hits =
@@ -755,27 +745,52 @@ impl WebAudioRuntime {
                 spatial,
             );
         }
-        match self.queue_ogg_decode(key.clone(), false, false)? {
+        self.resolve_uncached_handle(
+            key,
+            looping,
+            false,
+            defer_while_suspended,
+            spatial,
+            pending_deadline,
+        )
+    }
+
+    fn resolve_uncached_handle(
+        &mut self,
+        key: AudioBufferKey,
+        looping: bool,
+        streaming: bool,
+        defer_on_saturation: bool,
+        spatial: Option<SpatialConfig>,
+        pending_deadline: Option<PendingOneShotDeadline>,
+    ) -> Result<WebSoundHandle> {
+        match self.queue_ogg_decode(key.clone(), streaming, false)? {
             QueueDecodeStatus::Queued => {
-                self.residency_obs.static_cache_misses =
-                    self.residency_obs.static_cache_misses.saturating_add(1);
+                if !streaming {
+                    self.residency_obs.static_cache_misses =
+                        self.residency_obs.static_cache_misses.saturating_add(1);
+                }
                 Ok(WebSoundHandle::Pending {
                     key,
                     looping,
-                    streaming: false,
+                    streaming,
                     spatial,
                     deadline: pending_deadline,
                 })
             }
-            QueueDecodeStatus::Saturated if suspended && defer_while_suspended => {
-                Ok(WebSoundHandle::Deferred {
-                    key,
-                    looping,
-                    streaming: false,
-                    spatial,
-                })
+            QueueDecodeStatus::Saturated if defer_on_saturation => Ok(WebSoundHandle::Deferred {
+                key,
+                looping,
+                streaming,
+                spatial,
+            }),
+            QueueDecodeStatus::Saturated => {
+                self.scheduler.channel_admission_rejections = self
+                    .scheduler
+                    .channel_admission_rejections
+                    .saturating_add(1);
+                Ok(WebSoundHandle::Stopped)
             }
-            QueueDecodeStatus::Saturated => Ok(WebSoundHandle::Stopped),
         }
     }
 
@@ -836,10 +851,6 @@ impl WebAudioRuntime {
             return Ok(QueueDecodeStatus::Queued);
         }
         if !was_preload && !self.can_admit_playback_decode(streaming) {
-            self.scheduler.channel_admission_rejections = self
-                .scheduler
-                .channel_admission_rejections
-                .saturating_add(1);
             return Ok(QueueDecodeStatus::Saturated);
         }
         let Some(ctx) = self.ctx.clone() else {
@@ -2381,10 +2392,27 @@ mod tests {
         runtime.scheduler.tick_count = PENDING_ONE_SHOT_TIMEOUT_TICKS;
         runtime.expire_stale_pending_sounds();
         assert_eq!(runtime.scheduler.channel_counts(), (0, 0));
-        assert_eq!(
-            runtime.queue_ogg_decode(key_c.clone(), false, false).unwrap(),
-            QueueDecodeStatus::Saturated
-        );
+        // Saturated one-shots are dropped and recorded as admission rejections.
+        assert!(matches!(
+            runtime
+                .resolve_uncached_handle(key_c.clone(), false, false, false, None, None)
+                .unwrap(),
+            WebSoundHandle::Stopped
+        ));
+        assert_eq!(runtime.scheduler.channel_admission_rejections, 1);
+        // Saturated looping sounds (e.g. uncached elytra loop) defer instead of
+        // dropping, so `activate_deferred_sounds` starts them once a slot frees.
+        let deferred_loop = runtime
+            .resolve_uncached_handle(key_c.clone(), true, false, true, None, None)
+            .unwrap();
+        assert!(matches!(
+            deferred_loop,
+            WebSoundHandle::Deferred {
+                looping: true,
+                streaming: false,
+                ..
+            }
+        ));
         assert_eq!(runtime.scheduler.channel_admission_rejections, 1);
         // Joining an already in-flight decode does not spawn extra work.
         assert_eq!(
@@ -2402,5 +2430,8 @@ mod tests {
             });
         runtime.drain_completed_decodes();
         assert!(runtime.can_admit_playback_decode(false));
+        // With a decode slot now free, retrying the deferred loop's key is no
+        // longer saturated (it proceeds past admission to the AudioContext check).
+        assert!(runtime.queue_ogg_decode(key_c, false, false).is_err());
     }
 }
