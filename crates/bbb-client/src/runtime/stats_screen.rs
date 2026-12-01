@@ -692,21 +692,21 @@ impl<'a> StatsScreenData<'a> {
             .unwrap_or_default()
     }
 
-    fn mob_resources(&self) -> impl Iterator<Item = &'static str> + '_ {
-        bbb_protocol::entity_types::VANILLA_ENTITY_TYPES
-            .iter()
-            .filter_map(|entry| {
-                (self.amount("minecraft:killed", entry.resource_id) > 0
-                    || self.amount("minecraft:killed_by", entry.resource_id) > 0)
-                    .then_some(entry.resource_id)
-            })
+    fn mob_resources(&self) -> Vec<&'a str> {
+        let mut resources = BTreeSet::new();
+        for (&(stat_type, resource), &amount) in &self.amounts {
+            if amount > 0 && matches!(stat_type, "minecraft:killed" | "minecraft:killed_by") {
+                resources.insert(resource);
+            }
+        }
+        resources.into_iter().collect()
     }
 
     fn row_counts(&self) -> [usize; 3] {
         [
             bbb_protocol::stat_types::VANILLA_CUSTOM_STATS.len(),
             self.items.len(),
-            self.mob_resources().count(),
+            self.mob_resources().len(),
         ]
     }
 }
@@ -750,6 +750,7 @@ fn stats_mob_rows(
 ) -> Vec<HudStatsRow> {
     let mut rows = data
         .mob_resources()
+        .into_iter()
         .map(|resource| {
             let key = format!("entity.{}", resource.replace(':', "."));
             (localized_gui_text(item_runtime, &key, resource), resource)

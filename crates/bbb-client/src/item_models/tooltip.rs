@@ -262,6 +262,7 @@ pub struct NativeItemTooltipOptions<'a> {
     pub item_inspector: bool,
     pub furnace_burn_ticks: Option<u32>,
     pub mod_display_name: Option<&'a str>,
+    pub content_registry: Option<&'a bbb_protocol::content_registry::ContentRegistry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1216,16 +1217,28 @@ fn localized_entity_name(language: &LanguageCatalog, resource_id: &str) -> Strin
         .to_string()
 }
 
+fn entity_type_allowed_in_peaceful(
+    entity_type_id: i32,
+    content_registry: Option<&bbb_protocol::content_registry::ContentRegistry>,
+) -> bool {
+    if let Some(spec) = content_registry.and_then(|registry| registry.entity_by_id(entity_type_id))
+    {
+        return spec.allowed_in_peaceful;
+    }
+    vanilla_entity_type_allowed_in_peaceful(entity_type_id)
+}
+
 fn push_entity_data_tooltip_lines(
     language: &LanguageCatalog,
     component_patch: &DataComponentPatchSummary,
     peaceful: bool,
+    content_registry: Option<&bbb_protocol::content_registry::ContentRegistry>,
     lines: &mut Vec<NativeItemTooltipLine>,
 ) {
     let Some(entity_type_id) = component_patch.entity_data_entity_type_id else {
         return;
     };
-    if peaceful && !vanilla_entity_type_allowed_in_peaceful(entity_type_id) {
+    if peaceful && !entity_type_allowed_in_peaceful(entity_type_id, content_registry) {
         lines.push(NativeItemTooltipLine::plain(
             language.get_or_key(SPAWN_EGG_PEACEFUL_KEY).to_string(),
             TOOLTIP_TEXT_RED,
@@ -1247,6 +1260,7 @@ fn push_adventure_mode_predicate_tooltip_lines(
     language: &LanguageCatalog,
     header_key: &str,
     predicate: &AdventureModePredicateDataSummary,
+    content_registry: Option<&bbb_protocol::content_registry::ContentRegistry>,
     lines: &mut Vec<NativeItemTooltipLine>,
 ) {
     let predicate = adventure_mode_predicate_tooltip_summary(predicate);
@@ -1267,11 +1281,18 @@ fn push_adventure_mode_predicate_tooltip_lines(
     }
 
     for block_id in &predicate.block_registry_ids {
-        let Some(block) = vanilla_block_type(*block_id) else {
+        let Some(resource_id) = vanilla_block_type(*block_id)
+            .map(|block| block.resource_id)
+            .or_else(|| {
+                content_registry
+                    .and_then(|registry| registry.block_by_id(*block_id))
+                    .map(|spec| spec.resource_id())
+            })
+        else {
             continue;
         };
         lines.push(NativeItemTooltipLine::plain(
-            localized_block_name(language, block.resource_id),
+            localized_block_name(language, resource_id),
             TOOLTIP_TEXT_DARK_GRAY,
         ));
     }
@@ -1941,7 +1962,13 @@ fn push_stack_detail_tooltip_lines(
         push_block_state_tooltip_lines(language, &component_patch.block_state_properties, lines);
     }
     if shows(component_id::VANILLA_DATA_COMPONENT_ENTITY_DATA_TYPE_ID) {
-        push_entity_data_tooltip_lines(language, component_patch, options.peaceful, lines);
+        push_entity_data_tooltip_lines(
+            language,
+            component_patch,
+            options.peaceful,
+            options.content_registry,
+            lines,
+        );
     }
     if item_is_spawner(item_id)
         && shows(component_id::VANILLA_DATA_COMPONENT_BLOCK_ENTITY_DATA_TYPE_ID)
@@ -1957,6 +1984,7 @@ fn push_stack_detail_tooltip_lines(
             language,
             CAN_BREAK_HEADER_KEY,
             predicate,
+            options.content_registry,
             lines,
         );
     }
@@ -1969,6 +1997,7 @@ fn push_stack_detail_tooltip_lines(
             language,
             CAN_PLACE_HEADER_KEY,
             predicate,
+            options.content_registry,
             lines,
         );
     }

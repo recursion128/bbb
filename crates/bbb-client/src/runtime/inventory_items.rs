@@ -113,6 +113,7 @@ pub(super) fn hud_item_tooltip_with_inspector(
             item_inspector,
             furnace_burn_ticks,
             mod_display_name: None,
+            content_registry: Some(world.content_registry()),
         },
     )
     .map(|lines| HudItemTooltipContent {

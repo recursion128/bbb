@@ -74,6 +74,11 @@ impl HudDebugNetworkSampler {
                     self.record_net_event(bundled);
                 }
             }
+            NetEvent::StartConfiguration => {
+                // Reconfiguration clears the active Play level's chart histories
+                // while retaining the ongoing transport's inbound metrics handle.
+                self.clear_history();
+            }
             NetEvent::Disconnected { .. } => {
                 self.reset();
             }
@@ -154,12 +159,16 @@ impl HudDebugNetworkSampler {
         }
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(super) fn clear_history(&mut self) {
         self.last_sample_at = None;
         self.pending_bandwidth_bytes = 0;
-        self.inbound_metrics = None;
         self.ping_millis.clear();
         self.bandwidth_bytes_per_tick.clear();
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.clear_history();
+        self.inbound_metrics = None;
     }
 
     pub(super) fn ping_millis(&self) -> Vec<u64> {
@@ -260,7 +269,7 @@ impl HudDebugTpsSampler {
                     self.record_net_event(bundled);
                 }
             }
-            NetEvent::Disconnected { .. } => {
+            NetEvent::StartConfiguration | NetEvent::Disconnected { .. } => {
                 self.reset();
             }
             _ => {}
@@ -343,5 +352,32 @@ impl HudDebugTpsSampler {
 
     pub(super) fn reset(&mut self) {
         self.samples.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_configuration_clears_chart_histories_while_retaining_inbound_metrics() {
+        let metrics = std::sync::Arc::new(bbb_client_net::InboundPacketMetrics::default());
+        let mut net_sampler = HudDebugNetworkSampler::default();
+        net_sampler.record_net_event(&NetEvent::InboundMetrics(std::sync::Arc::clone(&metrics)));
+        net_sampler.record_pong_response(100, 140);
+        net_sampler.record_received_packet(256);
+        assert_eq!(net_sampler.ping_millis(), vec![40]);
+
+        let mut tps_sampler = HudDebugTpsSampler::default();
+        tps_sampler.record_debug_sample(&[50_000_000, 10_000_000, 5_000_000, 35_000_000]);
+        assert_eq!(tps_sampler.samples().len(), 1);
+
+        // Reconfiguration clears both chart histories while retaining inbound_metrics.
+        net_sampler.record_net_event(&NetEvent::StartConfiguration);
+        tps_sampler.record_net_event(&NetEvent::StartConfiguration);
+        assert!(net_sampler.ping_millis().is_empty());
+        assert!(net_sampler.bandwidth_bytes_per_tick().is_empty());
+        assert!(tps_sampler.samples().is_empty());
+        assert!(net_sampler.inbound_metrics.is_some());
     }
 }

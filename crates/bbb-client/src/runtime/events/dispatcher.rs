@@ -315,7 +315,10 @@ fn dispatch_single_net_event(
         }
     }
 
-    if matches!(&event, NetEvent::Disconnected { .. }) {
+    if matches!(
+        &event,
+        NetEvent::Disconnected { .. } | NetEvent::StartConfiguration
+    ) {
         if let Some(sampler) = hud_debug_network_sampler.as_deref_mut() {
             let (packets, _) = sampler.drain_inbound_metrics();
             counters.packets_seen = counters.packets_seen.saturating_add(packets as usize);

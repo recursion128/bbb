@@ -1,5 +1,6 @@
 use bbb_protocol::environment_audio::SoundEventHolderValue as ClientSoundEventHolder;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use bbb_client_assets::{
@@ -22,8 +23,19 @@ use thiserror::Error;
 use super::random::LegacyRandom;
 
 const MAX_SOUND_EVENT_DEPTH: usize = 32;
+static JUKEBOX_SEED_STATE: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
 #[cfg(test)]
 static VANILLA_JUKEBOX_REGISTRY: OnceLock<JukeboxSongRegistry> = OnceLock::new();
+
+/// Vanilla `SimpleSoundInstance.forJukeboxSong` (`SimpleSoundInstance.java:38-40`)
+/// constructs a fresh unseeded random source per jukebox start so weighted record
+/// variants are re-sampled on each play.
+fn next_jukebox_sound_seed() -> i64 {
+    let mut z = JUKEBOX_SEED_STATE.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) as i64
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AudioResolveError {
@@ -106,7 +118,7 @@ impl<'a> AudioCommandResolver<'a> {
         &self,
         state: &SoundEventState,
     ) -> Result<AudioCommand, AudioResolveError> {
-        let (event_id, fixed_range) = self.event_id_for_holder(&state.sound)?;
+        let (event_id, _fixed_range) = self.event_id_for_holder(&state.sound)?;
         let sound = self.resolve_event_for_seed(&event_id, state.seed)?;
         let category = AudioCategory::from_world_source(&state.source);
         let gain = state.volume * sound.entry_volume;
@@ -120,7 +132,7 @@ impl<'a> AudioCommandResolver<'a> {
                 packet_pitch: state.pitch,
                 position: [state.position.x, state.position.y, state.position.z],
                 seed: state.seed,
-                fixed_range,
+                fixed_range: None,
                 distance_delay: state.distance_delay,
                 category,
                 sound,
@@ -200,7 +212,7 @@ impl<'a> AudioCommandResolver<'a> {
         state: &SoundEntityEventState,
         position: Option<[f64; 3]>,
     ) -> Result<AudioCommand, AudioResolveError> {
-        let (event_id, fixed_range) = self.event_id_for_holder(&state.sound)?;
+        let (event_id, _fixed_range) = self.event_id_for_holder(&state.sound)?;
         let sound = self.resolve_event_for_seed(&event_id, state.seed)?;
         let category = AudioCategory::from_world_source(&state.source);
         let gain = state.volume * sound.entry_volume;
@@ -214,7 +226,7 @@ impl<'a> AudioCommandResolver<'a> {
             entity_id: state.entity_id,
             position,
             seed: state.seed,
-            fixed_range,
+            fixed_range: None,
             category,
             sound,
             looping: state.looping,
@@ -267,10 +279,7 @@ impl<'a> AudioCommandResolver<'a> {
             .ok_or(AudioResolveError::UnknownJukeboxSongRegistryId {
                 registry_id: song_registry_id,
             })?;
-        let fixed_range = self
-            .jukebox_registry
-            .sound_event_fixed_range(song_registry_id);
-        let seed = 0;
+        let seed = next_jukebox_sound_seed();
         let sound = self.resolve_event_for_seed(event_id, seed)?;
         let category = AudioCategory::Records;
         let packet_volume = 4.0;
@@ -285,7 +294,7 @@ impl<'a> AudioCommandResolver<'a> {
             packet_pitch,
             seed,
             category,
-            fixed_range,
+            fixed_range: None,
             position: [
                 f64::from(state.pos.x) + 0.5,
                 f64::from(state.pos.y) + 0.5,
@@ -773,7 +782,7 @@ mod tests {
         assert_eq!(play.sound.attenuation_distance, 32);
         assert_near(play.gain, 0.3);
         assert_near(play.playback_rate, 2.4);
-        assert_eq!(play.fixed_range, Some(24.0));
+        assert_eq!(play.fixed_range, None);
         assert!(play.distance_delay);
     }
 
@@ -1428,6 +1437,49 @@ mod tests {
         assert_eq!(play.fixed_range, None);
         assert_near(play.gain, 4.0);
         assert_near(play.playback_rate, 1.0);
+    }
+
+    #[test]
+    fn jukebox_song_uses_fresh_seeds_across_plays() {
+        let assets_dir = unique_assets_dir("jukebox-multi-variant");
+        let catalog = test_catalog(
+            &assets_dir,
+            br#"{
+                "music_disc.cat": {
+                    "sounds": [
+                        { "name": "records/alt1", "stream": true },
+                        { "name": "records/alt2", "stream": true }
+                    ]
+                }
+            }"#,
+        );
+        let registry = SoundEventRegistry::default();
+        let jukebox_registry =
+            JukeboxSongRegistry::from_sound_event_ids([Some("minecraft:music_disc.cat")]);
+        let resolver = AudioCommandResolver::with_jukebox_registry(
+            &catalog,
+            &registry,
+            &jukebox_registry,
+            AudioVolumeSettings::default(),
+        );
+        let event = JukeboxLevelEventState {
+            action: JukeboxLevelEventAction::Start,
+            pos: bbb_client_world::BlockPos { x: 0, y: 64, z: 0 },
+            song_registry_id: Some(0),
+            stopped_existing: false,
+        };
+        let mut seen_names = std::collections::BTreeSet::new();
+        let mut seen_seeds = std::collections::BTreeSet::new();
+        for _ in 0..16 {
+            let AudioCommand::PlayJukeboxSong(play) = resolver.play_jukebox_song(&event).unwrap()
+            else {
+                panic!("expected jukebox song command");
+            };
+            seen_seeds.insert(play.seed);
+            seen_names.insert(play.sound.sound_name);
+        }
+        assert_eq!(seen_seeds.len(), 16);
+        assert_eq!(seen_names.len(), 2);
     }
 
     #[test]

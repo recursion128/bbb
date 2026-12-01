@@ -604,16 +604,14 @@ fn java_clamped_volume(gain: f32) -> f32 {
     gain.clamp(0.0, 1.0)
 }
 
+/// Vanilla `SoundEngine.play` (`SoundEngine.java:375-376, 421`): client spatial
+/// falloff always derives from `sound.getAttenuationDistance() * max(volume, 1.0)`.
+/// A sound holder's `fixed_range` is a server broadcast boundary, not a client override.
 pub(crate) fn spatial_max_distance(
     sound: &ResolvedSound,
     gain: f32,
-    fixed_range: Option<f32>,
+    _fixed_range: Option<f32>,
 ) -> f32 {
-    if let Some(range) = fixed_range {
-        if range.is_finite() {
-            return range.max(MIN_SPATIAL_DISTANCE + f32::EPSILON);
-        }
-    }
     let gain = if gain.is_finite() { gain } else { 0.0 };
     (sound.attenuation_distance as f32 * gain.max(1.0)).max(MIN_SPATIAL_DISTANCE + f32::EPSILON)
 }
@@ -626,24 +624,23 @@ pub(crate) fn local_playback_event(sound: &ResolvedSound) -> AudioPlaybackEvent 
     }
 }
 
+/// Vanilla `SoundEngine.play` (`SoundEngine.java:383-387`): subtitle reach uses
+/// the sample attenuation distance scaled by `max(instanceVolume, 1.0)` when
+/// linear attenuation is active, or infinity otherwise.
 pub(crate) fn spatial_playback_event(
     sound: &ResolvedSound,
     position: [f64; 3],
     gain: f32,
-    fixed_range: Option<f32>,
+    _fixed_range: Option<f32>,
     linear_attenuation: bool,
 ) -> AudioPlaybackEvent {
     let range = if linear_attenuation {
-        if let Some(fixed) = fixed_range.filter(|r| r.is_finite()) {
-            f64::from(fixed)
+        let subtitle_gain = if gain.is_nan() {
+            f64::NAN
         } else {
-            let subtitle_gain = if gain.is_nan() {
-                f64::NAN
-            } else {
-                f64::from(gain.max(1.0))
-            };
-            f64::from(sound.attenuation_distance) * subtitle_gain
-        }
+            f64::from(gain.max(1.0))
+        };
+        f64::from(sound.attenuation_distance) * subtitle_gain
     } else {
         f64::INFINITY
     };
@@ -840,12 +837,12 @@ mod tests {
         assert_eq!(spatial_max_distance(&sound, 0.5, None), 16.0);
         assert_eq!(spatial_max_distance(&sound, 2.0, None), 32.0);
         assert_eq!(spatial_max_distance(&sound, f32::NAN, None), 16.0);
-        assert_eq!(spatial_max_distance(&sound, 2.0, Some(24.0)), 24.0);
+        // Holder fixed_range is a server broadcast range and never overrides client falloff or subtitle range.
+        assert_eq!(spatial_max_distance(&sound, 2.0, Some(24.0)), 32.0);
         assert_eq!(spatial_max_distance(&sound, 2.0, Some(f32::NAN)), 32.0);
-        assert_eq!(
-            spatial_max_distance(&sound, 1.0, Some(0.0)),
-            MIN_SPATIAL_DISTANCE + f32::EPSILON
-        );
+        assert_eq!(spatial_max_distance(&sound, 1.0, Some(0.0)), 16.0);
+        let subtitle = spatial_playback_event(&sound, [0.0; 3], 2.0, Some(8.0), true);
+        assert_eq!(subtitle.range, 32.0);
     }
 
     #[test]
@@ -1060,7 +1057,7 @@ mod tests {
         );
         assert_eq!(
             spatial_playback_event(&sound, [1.0, 2.0, 3.0], 2.5, Some(24.0), true).range,
-            24.0
+            40.0
         );
         assert_eq!(
             spatial_playback_event(&sound, [1.0, 2.0, 3.0], 1.0, Some(24.0), false).range,

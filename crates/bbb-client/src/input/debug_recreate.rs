@@ -9,7 +9,7 @@ use super::debug_keys::{push_debug_feedback_chat_message, DebugKeyContext};
 use super::*;
 use bbb_client_world::{EntityState, TagQueryResponseState};
 use bbb_protocol::entity_types::{
-    vanilla_entity_resource_id_for_type_id, VANILLA_ENTITY_TYPE_ARMOR_STAND_ID,
+    VANILLA_ENTITY_TYPE_ARMOR_STAND_ID,
     VANILLA_ENTITY_TYPE_FALLING_BLOCK_ID, VANILLA_ENTITY_TYPE_GLOW_ITEM_FRAME_ID,
     VANILLA_ENTITY_TYPE_ITEM_FRAME_ID, VANILLA_ENTITY_TYPE_LEASH_KNOT_ID,
     VANILLA_ENTITY_TYPE_MANNEQUIN_ID, VANILLA_ENTITY_TYPE_PAINTING_ID,
@@ -247,7 +247,8 @@ fn pending_server_query(
         },
         DebugRecreateTarget::Entity(entity_id) => {
             let entity = world.probe_entity(entity_id)?;
-            let entity_type = vanilla_entity_resource_id_for_type_id(entity.entity_type_id)?;
+            let entity_type =
+                world.registry_resource_id_by_holder_id("minecraft:entity_type", entity.entity_type_id)?;
             PendingDebugRecreateServerQueryTarget::Entity {
                 entity_id,
                 entity_uuid: entity.uuid,
@@ -319,13 +320,14 @@ pub(super) fn client_entity_command(
     add_nbt: bool,
 ) -> Option<DebugRecreateCopy> {
     let entity = world.probe_entity(entity_id)?;
-    let entity_type = vanilla_entity_resource_id_for_type_id(entity.entity_type_id)?;
+    let entity_type =
+        world.registry_resource_id_by_holder_id("minecraft:entity_type", entity.entity_type_id)?;
     let tag = add_nbt
         .then(|| pretty_snbt(client_entity_tag(world, &entity, None, 0)))
         .flatten();
     Some(DebugRecreateCopy {
         command: summon_command(
-            &entity_type,
+            entity_type,
             [entity.position.x, entity.position.y, entity.position.z],
             tag,
         ),
@@ -484,9 +486,11 @@ fn client_entity_tag(
             .iter()
             .filter_map(|id| {
                 let passenger = world.probe_entity(*id)?;
-                let passenger_type =
-                    vanilla_entity_resource_id_for_type_id(passenger.entity_type_id)?;
-                let mut passenger_tag = vec![entry("id", string(&passenger_type))];
+                let passenger_type = world.registry_resource_id_by_holder_id(
+                    "minecraft:entity_type",
+                    passenger.entity_type_id,
+                )?;
+                let mut passenger_tag = vec![entry("id", string(passenger_type))];
                 passenger_tag.extend(client_entity_tag(
                     world,
                     &passenger,

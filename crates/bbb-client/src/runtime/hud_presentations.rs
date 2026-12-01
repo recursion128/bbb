@@ -334,8 +334,11 @@ impl HudRenderRuntime {
             match &selected {
                 None => state.highlight_ticks = 0,
                 Some(hover) => {
+                    // Vanilla `Gui.tick` (`Gui.java:1171-1184`) compares hover-name
+                    // components (including style/color runs, not just plain text).
                     if state.last_item_id != selected_item_id
                         || state.last_hover_name.as_deref() != Some(hover.text.as_str())
+                        || state.last_runs != hover.runs
                     {
                         state.highlight_ticks =
                             (40.0 * f64::from(notification_display_time)) as i32;
@@ -1119,4 +1122,47 @@ fn panorama_wrap_degrees(degrees: f32) -> f32 {
         wrapped += 360.0;
     }
     wrapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_only_hover_name_change_restarts_highlight_timer() {
+        let mut presentation = HudRenderRuntime::default();
+        let make_hover = |color: u32| NativeItemHoverName {
+            text: "Blade".to_string(),
+            runs: vec![bbb_client_render::HudComponentTextRun {
+                visual: bbb_client_render::HudStyledTextRun {
+                    shadow_color: None,
+                    text: "Blade".to_string(),
+                    style: bbb_client_render::HudTextStyle::default(),
+                    color: Some(color),
+                },
+                font: None,
+            }],
+        };
+
+        // Initial selection starts 40-tick highlight and fades out after 40 ticks.
+        let initial = presentation
+            .selected_item_name_frame(1, false, Some(make_hover(0xFF5555)), Some(1), 1.0)
+            .unwrap();
+        assert_eq!(initial.highlight_ticks, 40);
+        let faded = presentation.selected_item_name_frame(
+            40,
+            false,
+            Some(make_hover(0xFF5555)),
+            Some(1),
+            1.0,
+        );
+        assert!(faded.is_none());
+
+        // Switching to the same item & text with a different style color restarts highlight_ticks.
+        let restyled = presentation
+            .selected_item_name_frame(1, false, Some(make_hover(0x55FFFF)), Some(1), 1.0)
+            .unwrap();
+        assert_eq!(restyled.highlight_ticks, 40);
+        assert_eq!(restyled.runs[0].visual.color, Some(0x55FFFF));
+    }
 }
