@@ -259,11 +259,14 @@ pub(super) fn run_dialog_action(
                 if let Some(command) = suggested_command {
                     // `DialogScreen.java:158-169`, `Screen.java:278-284`:
                     // `defaultHandleClickEvent` calls `activeScreen.insertText(command, true)`
-                    // on the restored parent screen (`ChatScreen`).
-                    let mut glyphs = bbb_client_render::HudFontGlyphMap::new();
-                    glyphs.set_missing_glyph(bbb_client_render::HudAsciiGlyph::empty(6.0));
-                    if input.replace_chat_entry_java_text_with_measurer(command, &glyphs) {
-                        input.refresh_chat_command_suggestions(counters, world, net_commands);
+                    // on the restored parent screen; only `ChatScreen` overrides `insertText`
+                    // while command-block editors inherit the no-op `Screen.insertText`.
+                    if input.chat_entry_is_active() {
+                        let mut glyphs = bbb_client_render::HudFontGlyphMap::new();
+                        glyphs.set_missing_glyph(bbb_client_render::HudAsciiGlyph::empty(6.0));
+                        if input.replace_chat_entry_java_text_with_measurer(command, &glyphs) {
+                            input.refresh_chat_command_suggestions(counters, world, net_commands);
+                        }
                     }
                 }
                 input.refresh_dialog_parent_suggestions(world, counters, net_commands);
@@ -492,6 +495,102 @@ mod tests {
                 .expect("restored chat screen")
                 .input_text,
             "/say from-dialog"
+        );
+    }
+
+    #[test]
+    fn suggest_command_with_close_leaves_command_block_editor_untouched() {
+        let mut input = crate::input::ClientInputState::new(true);
+        let mut world = WorldStore::new();
+        let mut counters = NetCounters::default();
+        world.apply_login(&bbb_protocol::packets::PlayLogin {
+            player_id: 1,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".to_string()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 8,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+                dimension_type_id: 0,
+                dimension: "minecraft:overworld".to_string(),
+                seed: 0,
+                game_type: 1,
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            enforces_secure_chat: false,
+        });
+        world.apply_player_abilities(bbb_protocol::packets::PlayerAbilities {
+            invulnerable: true,
+            flying: false,
+            can_fly: true,
+            instabuild: true,
+            flying_speed: 0.05,
+            walking_speed: 0.1,
+        });
+        world.apply_entity_event(bbb_protocol::packets::EntityEvent {
+            entity_id: 1,
+            event_id: 26,
+        });
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 300,
+            uuid: uuid::Uuid::from_u128(300),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COMMAND_BLOCK_MINECART_ID,
+            position: bbb_protocol::packets::Vec3d {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        assert!(world.try_open_minecart_command_block_editor(300));
+        input.apply_screen_requests(&mut world, &mut counters, &None);
+        assert!(input.replace_chat_entry_text("say keep-me".into()));
+
+        world.apply_show_dialog(bbb_protocol::packets::ShowDialog {
+            dialog: bbb_protocol::packets::DialogHolder::Direct {
+                dialog: NbtSummaryValue::Compound(vec![
+                    bbb_protocol::NbtSummaryEntry {
+                        name: "type".into(),
+                        value: NbtSummaryValue::string("minecraft:notice"),
+                    },
+                    bbb_protocol::NbtSummaryEntry {
+                        name: "title".into(),
+                        value: NbtSummaryValue::string("Notice"),
+                    },
+                ]),
+            },
+        });
+        input.apply_screen_requests(&mut world, &mut counters, &None);
+        assert!(input.current_dialog().is_some());
+
+        let suggest = DialogActionState::SuggestCommand {
+            command: "/say overwrite-attempt".into(),
+        };
+        assert!(run_dialog_action(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &None,
+            None,
+            Some(&suggest),
+            "close",
+        ));
+        assert!(input.current_dialog().is_none());
+        assert_eq!(
+            input.command_block_editor_command_text().as_deref(),
+            Some("say keep-me")
         );
     }
 }

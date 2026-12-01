@@ -457,6 +457,15 @@ fn pointer_clone_right_pickup_number_key_and_throw_emit_creative_actions() {
         0,
         false,
     ));
+    assert!(state.handle_action_release(
+        &mut world,
+        &mut counters,
+        &commands,
+        None,
+        &catalog,
+        0,
+        false,
+    ));
     assert!(world.inventory().cursor_item.item_id.is_none());
 
     state.hovered = Some(CreativeInventoryHover::Slot(CreativeInventorySlot::Picker(
@@ -1309,4 +1318,130 @@ fn creative_search_plain_query_matches_tooltip_only_and_namespaced_matches_id() 
             .len(),
         1
     );
+}
+
+#[test]
+fn creative_shift_press_on_trash_with_carried_stack_arms_quick_craft_and_clears_only_on_release_without_drag(
+) {
+    let mut world = creative_action_world();
+    let mut counters = NetCounters::default();
+    let (tx, mut rx) = mpsc::channel(64);
+    let commands = Some(tx);
+    let inventory_tab = tab(
+        "minecraft:inventory",
+        CreativeInventoryTabRow::Bottom,
+        0,
+        CreativeInventoryTabType::Inventory,
+        0,
+    );
+    let mut catalog = snapshot(1, false);
+    catalog.tabs = vec![inventory_tab];
+    let mut state = CreativeInventoryInputState::default();
+    state.refresh_catalog(&catalog);
+
+    let mut carried = stack(VANILLA_ITEM_STONE_ID);
+    carried.count = 4;
+    world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
+        container_id: 0,
+        state_id: 1,
+        items: {
+            let mut items = vec![ItemStackSummary::empty(); 46];
+            items[38] = stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID);
+            items
+        },
+        carried_item: carried,
+    });
+    world.open_local_inventory();
+    state.hovered = Some(CreativeInventoryHover::Slot(CreativeInventorySlot::Trash));
+
+    // Shift-press on Trash while carrying must arm quick-craft instead of clearing inventory.
+    assert!(state.handle_action_press(
+        &mut world,
+        &mut counters,
+        &commands,
+        None,
+        &catalog,
+        0,
+        true,
+    ));
+    assert_eq!(
+        world.inventory().inventory_menu_slot_item(38),
+        Some(&stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID))
+    );
+    assert!(rx.try_recv().is_err());
+
+    // Dragging onto hotbar slots 36 & 37 distributes the carried stack without clearing slot 38.
+    state.hovered = Some(CreativeInventoryHover::Slot(
+        CreativeInventorySlot::Inventory(36),
+    ));
+    state.maybe_add_quick_craft_slot(&world, &catalog.tabs[0]);
+    state.hovered = Some(CreativeInventoryHover::Slot(
+        CreativeInventorySlot::Inventory(37),
+    ));
+    state.maybe_add_quick_craft_slot(&world, &catalog.tabs[0]);
+    assert!(state.handle_action_release(
+        &mut world,
+        &mut counters,
+        &commands,
+        None,
+        &catalog,
+        0,
+        true,
+    ));
+    assert_eq!(
+        world.inventory().inventory_menu_slot_item(36).map(|s| s.count),
+        Some(2)
+    );
+    assert_eq!(
+        world.inventory().inventory_menu_slot_item(37).map(|s| s.count),
+        Some(2)
+    );
+    assert_eq!(
+        world.inventory().inventory_menu_slot_item(38),
+        Some(&stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID)),
+        "dragging from Trash onto inventory slots must distribute, not clear inventory"
+    );
+    while rx.try_recv().is_ok() {}
+
+    // Shift-press and release on Trash without dragging clears the entire inventory.
+    world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
+        container_id: 0,
+        state_id: 2,
+        items: {
+            let mut items = vec![ItemStackSummary::empty(); 46];
+            items[38] = stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID);
+            items
+        },
+        carried_item: stack(VANILLA_ITEM_STONE_ID),
+    });
+    state.hovered = Some(CreativeInventoryHover::Slot(CreativeInventorySlot::Trash));
+    assert!(state.handle_action_press(
+        &mut world,
+        &mut counters,
+        &commands,
+        None,
+        &catalog,
+        0,
+        true,
+    ));
+    assert_eq!(
+        world.inventory().inventory_menu_slot_item(38),
+        Some(&stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID)),
+        "mouse-down alone must not clear inventory before release"
+    );
+    assert!(state.handle_action_release(
+        &mut world,
+        &mut counters,
+        &commands,
+        None,
+        &catalog,
+        0,
+        true,
+    ));
+    assert_eq!(
+        world.inventory().inventory_menu_slot_item(38),
+        Some(&ItemStackSummary::empty()),
+        "Shift-release on Trash without dragging clears inventory"
+    );
+    assert!(rx.try_recv().is_ok());
 }

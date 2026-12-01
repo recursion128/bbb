@@ -584,11 +584,13 @@ impl CreativeInventoryInputState {
         };
         if matches!(button_num, 0..=2)
             && !item_stack_is_empty(&world.inventory().cursor_item)
-            && self.slot_can_quick_craft(selected.tab_type, slot)
+            && (self.slot_can_quick_craft(selected.tab_type, slot)
+                || slot == CreativeInventorySlot::Trash)
         {
             // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:369-379`):
             // arm quick-craft whenever carrying a stack regardless of Shift, so
-            // release decides between quick-craft distribution, PickupAll, and QuickMove/Pickup.
+            // release decides between quick-craft distribution, PickupAll, and QuickMove/Pickup
+            // (including Trash / Shift+Trash clear-all on single-click release).
             self.quick_craft_button_num = Some(button_num);
             self.quick_craft_mouse_button = mouse_button;
             self.quick_craft_slots.clear();

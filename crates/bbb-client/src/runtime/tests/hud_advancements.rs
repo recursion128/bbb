@@ -1941,6 +1941,8 @@ fn hud_inventory_screen_projects_merchant_future_xp_result() {
         title: bbb_protocol::RichTextComponent::plain("Merchant"),
     });
     let mut items = vec![bbb_protocol::packets::ItemStackSummary::empty(); 39];
+    items[0] = item_stack(44, 3);
+    items[1] = item_stack(54, 2);
     items[2] = item_stack(101, 1);
     world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
         container_id: 7,
