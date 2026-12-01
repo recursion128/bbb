@@ -1121,33 +1121,43 @@ impl NoiseFinalDensityProgram {
             })?;
         }
         let full_noise_min_y = self.source.min_y().max(self.dimension_shape.min_y);
-        let full_noise_max_y = self
+        let full_noise_height = self
             .source
             .min_y()
             .saturating_add(self.source.height())
-            .min(self.dimension_shape.max_y_exclusive());
-        let (noise_min_y, noise_height) = generation_shape.unwrap_or((
-            full_noise_min_y,
-            full_noise_max_y.saturating_sub(full_noise_min_y),
-        ));
+            .min(self.dimension_shape.max_y_exclusive())
+            .saturating_sub(full_noise_min_y)
+            .max(0);
+        let full_noise_max_y = full_noise_min_y.saturating_add(full_noise_height);
+        let (noise_min_y, noise_height) =
+            generation_shape.unwrap_or((full_noise_min_y, full_noise_height));
         let noise_max_y = noise_min_y.saturating_add(noise_height);
-        if noise_min_y < full_noise_min_y || noise_max_y > full_noise_max_y {
+        if noise_height < 0 || noise_min_y < full_noise_min_y || noise_max_y > full_noise_max_y {
             return Err(invalid_schema(
                 &path,
                 "generation accessor is outside the clamped noise shape",
             ));
         }
-        let cell_width = self.source.cell_width();
+        // `NoiseBasedChunkGenerator.java:352-368`, `NoiseSettings.java:12-58`,
+        // `NoiseChunk.java:92,107-111`: floor-divide cell origin and vertical
+        // count, leaving any unfilled top remainder untouched and returning an
+        // untouched air column when zero cells fit.
         let cell_height = self.source.cell_height();
-        if noise_height <= 0
-            || noise_min_y.rem_euclid(cell_height) != 0
-            || noise_height.rem_euclid(cell_height) != 0
-            || 16_i32.rem_euclid(cell_width) != 0
-        {
-            return Err(invalid_schema(
-                &path,
-                "clamped noise shape must contain complete generation cells",
-            ));
+        let cell_min_y = noise_min_y.div_euclid(cell_height);
+        let cell_count_y = noise_height.div_euclid(cell_height);
+        if cell_count_y > 0 {
+            let filled_min_y = cell_min_y.saturating_mul(cell_height);
+            let filled_max_y = cell_min_y
+                .saturating_add(cell_count_y)
+                .saturating_mul(cell_height);
+            if filled_min_y < self.dimension_shape.min_y
+                || filled_max_y > self.dimension_shape.max_y_exclusive()
+            {
+                return Err(invalid_schema(
+                    &path,
+                    "floor-divided generation cells extend outside the dimension sections",
+                ));
+            }
         }
         let section_count = usize::try_from(self.dimension_shape.section_count())
             .map_err(|_| invalid_schema(&path, "dimension section count is invalid"))?;
@@ -1207,8 +1217,8 @@ impl NoiseFinalDensityProgram {
             biome_source.registry_len(),
         );
         self.fill_column_biomes(chunk_x, chunk_z, &mut column, &mut sampler, biome_blender)?;
-        let (ocean_floor_wg, world_surface_wg, postprocessing_positions) = self
-            .fill_column_noise_with_sampler(
+        let (ocean_floor_wg, world_surface_wg, postprocessing_positions) = if cell_count_y > 0 {
+            self.fill_column_noise_with_sampler(
                 &mut sampler,
                 &mut aquifer,
                 [chunk_start_x, chunk_start_z],
@@ -1216,7 +1226,14 @@ impl NoiseFinalDensityProgram {
                 noise_height,
                 beardifier,
                 &mut column,
-            );
+            )
+        } else {
+            (
+                [self.dimension_shape.min_y; 256],
+                [self.dimension_shape.min_y; 256],
+                Vec::new(),
+            )
+        };
 
         Ok(NoiseGeneratedChunk {
             chunk_x,
@@ -1522,12 +1539,9 @@ impl NoiseFinalDensityProgram {
             .checked_add(self.source.height())?
             .min(self.dimension_shape.max_y_exclusive());
         let noise_height = noise_max_y.checked_sub(noise_min_y)?;
-        if noise_height <= 0 {
-            return Some(self.dimension_shape.min_y);
-        }
         let cell_height = self.source.cell_height();
-        if noise_min_y.rem_euclid(cell_height) != 0 || noise_height.rem_euclid(cell_height) != 0 {
-            return None;
+        if noise_height <= 0 || noise_height.div_euclid(cell_height) <= 0 {
+            return Some(self.dimension_shape.min_y);
         }
         // Single-column height probes use disabled aquifers so structure placement does
         // not construct an 81-point preliminary surface grid per (x, z) query.
@@ -1569,11 +1583,14 @@ impl NoiseFinalDensityProgram {
             return Some((noise_min_y, Vec::new()));
         }
         let cell_height = self.source.cell_height();
-        if noise_min_y.rem_euclid(cell_height) != 0 || noise_height.rem_euclid(cell_height) != 0 {
-            return None;
-        }
         let mut states =
             vec![self.source.air_block_state_id(); usize::try_from(noise_height).ok()?];
+        if noise_height.div_euclid(cell_height) <= 0 {
+            return Some((noise_min_y, states));
+        }
+        // `NoiseBasedChunkGenerator.java:239-252` writes `cellYIndex * cellHeight + yInCell`
+        // (`y - cell_min_y * cell_height`) into `NoiseColumn(noise_min_y, writeTo)`.
+        let cell_origin_y = noise_min_y.div_euclid(cell_height) * cell_height;
         let mut aquifer = Aquifer::Disabled;
         let mut sampler =
             NoiseChunkSampler::for_column(&self.source, x, z, noise_min_y, noise_height);
@@ -1582,7 +1599,7 @@ impl NoiseFinalDensityProgram {
         let _ = sampler.iterate_column(x, z, &beardifier, |_sampler, y, density| {
             let decision = aquifer.compute(&self.source, x, y, z, density);
             let state = decision.state.unwrap_or(default_block);
-            if let Ok(index) = usize::try_from(y - noise_min_y) {
+            if let Ok(index) = usize::try_from(y - cell_origin_y) {
                 if let Some(slot) = states.get_mut(index) {
                     *slot = state;
                 }
@@ -1714,7 +1731,7 @@ impl NoiseFinalDensityProgram {
         let cell_height = self.source.cell_height();
         let cell_count_xz = 16 / cell_width;
         let cell_min_y = noise_min_y.div_euclid(cell_height);
-        let cell_count_y = noise_height / cell_height;
+        let cell_count_y = noise_height.div_euclid(cell_height);
         let ore = OreVein::new(&self.source);
         let air = self.source.air_block_state_id();
         let default_block = self.source.default_block_state_id();
@@ -1823,7 +1840,7 @@ impl NoiseFinalDensityProgram {
         let cell_height = self.source.cell_height();
         let cell_count_xz = 16 / cell_width;
         let cell_min_y = noise_min_y.div_euclid(cell_height);
-        let cell_count_y = noise_height / cell_height;
+        let cell_count_y = noise_height.div_euclid(cell_height);
         let ore = OreVein::new(&self.source);
         let mut material = NoiseMaterialChunk {
             min_y: noise_min_y,

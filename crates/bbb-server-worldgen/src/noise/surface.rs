@@ -272,6 +272,16 @@ impl NoiseSurfaceProgram {
         postprocessing: &mut Vec<(i32, i32, i32)>,
         mut biome_override: impl FnMut(i32, i32, i32) -> Option<i32>,
     ) {
+        // `NoiseBasedChunkGenerator.java:269` builds `WorldGenerationContext(this, region)`
+        // (`WorldGenerationContext.java:10-13`): `min_y = max(dim_min_y, gen_min_y)`,
+        // `height = min(dim_height, gen_height)`.
+        let column_min_y = column.min_y();
+        let column_height = i32::try_from(column.section_count())
+            .ok()
+            .and_then(|sections| sections.checked_mul(16))
+            .unwrap_or(self.height);
+        let generation_min_y = column_min_y.max(self.min_y);
+        let generation_height = column_height.min(self.height);
         self.apply_with_biome_override_and_generation_shape(
             source,
             biome_source,
@@ -282,8 +292,8 @@ impl NoiseSurfaceProgram {
             world_surface_wg,
             postprocessing,
             &mut biome_override,
-            self.min_y,
-            self.height,
+            generation_min_y,
+            generation_height,
         );
     }
 
@@ -410,7 +420,8 @@ impl NoiseSurfaceProgram {
                     generation_height,
                 };
                 let mut next_ceiling_stone_y = i32::MAX;
-                for y in (self.min_y..=height).rev() {
+                let end_y = column.min_y();
+                for y in (end_y..=height).rev() {
                     let old = column
                         .get_block_state(local_x, y, local_z)
                         .unwrap_or(self.air);
@@ -424,7 +435,7 @@ impl NoiseSurfaceProgram {
                     } else {
                         if next_ceiling_stone_y >= y {
                             next_ceiling_stone_y = i32::MIN / 2;
-                            for lookahead in ((self.min_y - 1)..y).rev() {
+                            for lookahead in ((end_y - 1)..y).rev() {
                                 let next = column
                                     .get_block_state(local_x, lookahead, local_z)
                                     .unwrap_or(self.air);
@@ -454,7 +465,7 @@ impl NoiseSurfaceProgram {
                                     x,
                                     z,
                                     state,
-                                    self.min_y,
+                                    end_y,
                                 );
                             }
                         }
@@ -552,13 +563,9 @@ impl NoiseSurfaceProgram {
         y: i32,
         world_z: i32,
         under_fluid: bool,
-        upgrading: bool,
+        generation_min_y: i32,
+        generation_height: i32,
     ) -> Option<i32> {
-        let (generation_min_y, generation_height) = if upgrading {
-            (-64, 64)
-        } else {
-            (self.min_y, self.height)
-        };
         self.top_material_with_generation_shape(
             source,
             biome_source,
@@ -682,19 +689,29 @@ impl NoiseSurfaceProgram {
         if height > start_y {
             return;
         }
-        let default_block_type = vanilla_block_state_block_type_id(self.default_block);
-        for y in (self.min_y..=start_y).rev() {
+        // `SurfaceSystem.erodedBadlandsExtension` (`SurfaceSystem.java:217-230`)
+        // scans and fills down to `protoChunk.getMinY()`.
+        let column_min_y = column.min_y();
+        let block_type = |state: i32| {
+            vanilla_block_state_block_type_id(state).or_else(|| {
+                self.content_registry
+                    .block_by_state_id(state)
+                    .map(|(spec, _)| spec.block_id)
+            })
+        };
+        let default_block_type = block_type(self.default_block);
+        for y in (column_min_y..=start_y).rev() {
             let old = column
                 .get_block_state(local_x, y, local_z)
                 .unwrap_or(self.air);
-            if vanilla_block_state_block_type_id(old) == default_block_type {
+            if block_type(old) == default_block_type {
                 break;
             }
             if old == self.water {
                 return;
             }
         }
-        for y in (self.min_y..=start_y).rev() {
+        for y in (column_min_y..=start_y).rev() {
             if !block_state_is_air(
                 column
                     .get_block_state(local_x, y, local_z)
@@ -714,7 +731,7 @@ impl NoiseSurfaceProgram {
                 x,
                 z,
                 self.default_block,
-                self.min_y,
+                column_min_y,
             );
         }
     }
@@ -797,6 +814,7 @@ impl NoiseSurfaceProgram {
                 } else {
                     self.packed_ice
                 };
+                let column_min_y = column.min_y();
                 set_surface_block(
                     column,
                     ocean,
@@ -809,7 +827,7 @@ impl NoiseSurfaceProgram {
                     x,
                     z,
                     state,
-                    self.min_y,
+                    column_min_y,
                 );
             }
         }

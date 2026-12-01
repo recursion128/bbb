@@ -186,3 +186,127 @@ fn mod_default_block_updates_ocean_floor_heightmaps_and_compiles_carver_replacea
         Ok(())
     });
 }
+
+#[test]
+fn non_divisible_noise_height_uses_floor_division_and_leaves_top_remainder_untouched() {
+    let mut startup = fresh_vanilla_startup();
+    let generation = &mut *startup.registries;
+    let element = generation
+        .registry("minecraft:worldgen/noise_settings")
+        .unwrap()
+        .elements
+        .iter()
+        .find(|element| element.id == "minecraft:floating_islands")
+        .unwrap()
+        .clone();
+    let mut settings: serde_json::Value = serde_json::from_slice(&element.source_json).unwrap();
+    settings["noise"] = serde_json::json!({
+        "min_y": 0,
+        "height": 256,
+        "size_horizontal": 1,
+        "size_vertical": 3
+    });
+    settings["aquifers_enabled"] = serde_json::json!(false);
+    settings["ore_veins_enabled"] = serde_json::json!(false);
+    settings["noise_router"]["final_density"] = serde_json::json!(1.0);
+    let mut custom = element.clone();
+    custom.id = "example:cell_height_12".to_string();
+    custom.source_json = serde_json::to_vec(&settings).unwrap().into();
+    publish_worldgen_element(generation, "minecraft:worldgen/noise_settings", custom);
+
+    // Non-multiple `min_y = 16, height = 32, size_vertical = 3` (`cell_height = 12`):
+    // Vanilla samples Y=12..35 and writes those 24 samples at column indices 0..24
+    // (`NoiseBasedChunkGenerator.java:239-252`).
+    let mut offset_settings = settings;
+    offset_settings["noise"] = serde_json::json!({
+        "min_y": 16,
+        "height": 32,
+        "size_horizontal": 1,
+        "size_vertical": 3
+    });
+    offset_settings["noise_router"]["final_density"] = serde_json::json!({
+        "type": "minecraft:y_clamped_gradient",
+        "from_y": 12,
+        "to_y": 20,
+        "from_value": -1.0,
+        "to_value": 1.0
+    });
+    let mut offset_custom = element;
+    offset_custom.id = "example:offset_cell_height_12".to_string();
+    offset_custom.source_json = serde_json::to_vec(&offset_settings).unwrap().into();
+    publish_worldgen_element(generation, "minecraft:worldgen/noise_settings", offset_custom);
+
+    let startup = Arc::new(startup);
+    let mut stem = overworld_noise_stem();
+    stem.dimension_type = "minecraft:the_nether".to_string();
+    let NbtSummaryValue::Compound(entries) = &mut stem.raw_generator else {
+        unreachable!()
+    };
+    entries
+        .iter_mut()
+        .find(|entry| entry.name == "settings")
+        .unwrap()
+        .value = NbtSummaryValue::string("example:cell_height_12");
+
+    let program = compile_noise_level_source(
+        &stem,
+        Arc::clone(&startup),
+        0,
+        "dimensions.example:cell_height_12.generator",
+    )
+    .unwrap();
+    assert_eq!((program.min_y(), program.height()), (0, 256));
+    assert_eq!(program.cell_height(), 12);
+
+    let stone = program.source.default_block_state_id();
+    let air = program.source.air_block_state_id();
+    let generated = program.generate_fresh_base_chunk(0, 0).unwrap();
+    assert_eq!(generated.column().get_block_state(0, 0, 0), Some(stone));
+    assert_eq!(generated.column().get_block_state(0, 251, 0), Some(stone));
+    for y in 252..256 {
+        assert_eq!(generated.column().get_block_state(0, y, 0), Some(air));
+    }
+    assert_eq!(
+        program.fresh_base_height(
+            0,
+            0,
+            bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID
+        ),
+        Some(252)
+    );
+    let (col_min_y, col) = program.fresh_base_column(0, 0).unwrap();
+    assert_eq!(col_min_y, 0);
+    assert_eq!(col.len(), 256);
+    assert_eq!(col[251], stone);
+    assert_eq!(col[252], air);
+    assert_eq!(program.fresh_column_state(0, 251, 0), Some(stone));
+    assert_eq!(program.fresh_column_state(0, 252, 0), Some(air));
+
+    let NbtSummaryValue::Compound(entries) = &mut stem.raw_generator else {
+        unreachable!()
+    };
+    entries
+        .iter_mut()
+        .find(|entry| entry.name == "settings")
+        .unwrap()
+        .value = NbtSummaryValue::string("example:offset_cell_height_12");
+    let offset_program = compile_noise_level_source(
+        &stem,
+        startup,
+        0,
+        "dimensions.example:offset_cell_height_12.generator",
+    )
+    .unwrap();
+    let (offset_min_y, offset_col) = offset_program.fresh_base_column(0, 0).unwrap();
+    assert_eq!(offset_min_y, 16);
+    assert_eq!(offset_col.len(), 32);
+    // Samples at Y=12..15 (density <= 0) occupy indices 0..4; Y=17..35 occupy 5..24;
+    // indices 24..32 remain unfilled air.
+    assert!(offset_col[..4].iter().all(|&state| state == air));
+    assert!(offset_col[5..24].iter().all(|&state| state == stone));
+    assert!(offset_col[24..32].iter().all(|&state| state == air));
+    assert_eq!(offset_program.fresh_column_state(0, 16, 0), Some(air));
+    assert_eq!(offset_program.fresh_column_state(0, 21, 0), Some(stone));
+    assert_eq!(offset_program.fresh_column_state(0, 39, 0), Some(stone));
+    assert_eq!(offset_program.fresh_column_state(0, 40, 0), Some(air));
+}

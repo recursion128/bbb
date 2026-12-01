@@ -208,14 +208,10 @@ impl OverworldCarverProgram {
                     "target column height overflows",
                 )
             })?;
-        // `WorldGenerationContext` and `NoiseChunk.forChunk` clamp the noise vertical range to the
-        // target chunk accessor (`WorldGenerationContext.java:10-13`, `NoiseSettings.java:54-58`).
+        // `WorldGenerationContext.java:10-13` computes `min_y = max(dim_min_y, gen_min_y)`
+        // and `height = min(dim_height, gen_height)`, allowing legal zero-height settings.
         let generation_min_y = source.min_y().max(column_min_y);
-        let generation_max_y = source
-            .min_y()
-            .saturating_add(source.height())
-            .min(column_min_y.saturating_add(column_height));
-        let generation_height = generation_max_y.saturating_sub(generation_min_y);
+        let generation_height = source.height().min(column_height);
         self.apply_with_generation_shape(
             source,
             biome_source,
@@ -254,14 +250,11 @@ impl OverworldCarverProgram {
             .ok()
             .and_then(|sections| sections.checked_mul(16))
             .ok_or_else(|| error(path, "target column height overflows"))?;
-        let clamped_min_y = source.min_y().max(column_min_y);
-        let clamped_max_y = source
-            .min_y()
-            .saturating_add(source.height())
-            .min(column_min_y.saturating_add(column_height));
-        if generation_height <= 0
-            || generation_min_y < clamped_min_y
-            || generation_min_y.saturating_add(generation_height) > clamped_max_y
+        let context_min_y = source.min_y().max(column_min_y);
+        let context_max_y = context_min_y.saturating_add(source.height().min(column_height));
+        if generation_height < 0
+            || generation_min_y < context_min_y
+            || generation_min_y.saturating_add(generation_height) > context_max_y
         {
             return Err(error(
                 path,
@@ -894,7 +887,8 @@ impl CarverRuntime<'_> {
                     below_y,
                     world_z,
                     !block_state_fluid_state(state).is_empty(),
-                    self.upgrading,
+                    self.generation_min_y,
+                    self.generation_height,
                 );
                 if let Some(top) = top {
                     set_generated_block(
@@ -1027,10 +1021,15 @@ impl CarvingMask {
     }
 
     pub fn set_if_absent(&mut self, x: i32, y: i32, z: i32) -> bool {
-        let index = usize::try_from((x & 15) | ((z & 15) << 4) | ((y - self.min_y) << 8))
-            .expect("carving coordinates stay in the target height");
+        let Ok(index) = usize::try_from((x & 15) | ((z & 15) << 4) | ((y - self.min_y) << 8))
+        else {
+            return false;
+        };
         let word = index / 64;
         let bit = 1_u64 << (index % 64);
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
         if self.words[word] & bit != 0 {
             false
         } else {

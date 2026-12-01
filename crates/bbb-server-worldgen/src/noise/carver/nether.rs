@@ -40,6 +40,9 @@ impl NetherCarverProgram {
             world_seed,
             "noise_settings.minecraft:nether.carvers",
         )?;
+        let possible_biomes = biome_source
+            .nether_biome_order()
+            .unwrap_or(&NETHER_BIOMES);
         Ok(Self {
             world_seed,
             program: OverworldCarverProgram::from_registry(
@@ -47,7 +50,7 @@ impl NetherCarverProgram {
                 tags,
                 content_registry,
                 world_seed,
-                &NETHER_BIOMES,
+                possible_biomes,
             )?,
         })
     }
@@ -89,21 +92,19 @@ impl NetherCarverProgram {
     }
 }
 
+// `NoiseBasedChunkGenerator.java:51-58,314-345` decodes biome source and noise
+// settings independently and dispatches carving through each biome's carvers
+// over the active generation bounds.
 fn validate_source(
     source: &NoiseDensitySource,
     biome_source: &NoiseBiomeSource,
     world_seed: i64,
     path: &str,
 ) -> Result<(), NoiseDensityError> {
-    if source.min_y() != 0
-        || source.height() != 128
-        || source.aquifers_enabled()
-        || source.ore_veins_enabled()
-        || source.world_seed() != world_seed
-    {
+    if source.world_seed() != world_seed {
         return Err(error(
             path,
-            "carver runtime owns only the compatible Nether generation shape and seed",
+            "carver runtime requires the matching world seed",
         ));
     }
     if !matches!(biome_source.create_search(), NoiseBiomeSearch::Nether(_)) {

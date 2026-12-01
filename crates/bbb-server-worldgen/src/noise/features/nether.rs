@@ -22,27 +22,17 @@ impl NetherFeaturesProgram {
     pub fn from_registry(
         generation: &DatapackGeneration,
         tags: &TagLoadReport,
-        source: &NoiseDensitySource,
+        _source: &NoiseDensitySource,
         biome_source: &NoiseBiomeSource,
     ) -> Result<Self, NoiseFeaturesError> {
-        if source.min_y() != 0 || source.height() != 128 {
+        let Some(biomes) = biome_source.nether_biome_order() else {
             return Err(refuse(
                 "noise_settings.minecraft:nether.features",
-                "requires a compatible Nether density source",
+                "requires the built-in Nether biome source",
             ));
-        }
-        if biome_source.nether_biome_order() != Some(NETHER_FEATURE_BIOMES.as_slice()) {
-            return Err(refuse(
-                "noise_settings.minecraft:nether.features",
-                "requires the exact built-in Nether biome source",
-            ));
-        }
+        };
         Ok(Self {
-            plan: NoiseFeaturesPlan::from_registry_with_tags(
-                generation,
-                tags,
-                &NETHER_FEATURE_BIOMES,
-            )?,
+            plan: NoiseFeaturesPlan::from_registry_with_tags(generation, tags, biomes)?,
         })
     }
 

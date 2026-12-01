@@ -386,15 +386,26 @@ impl NoiseFinalDensityProgram {
             return Some(self.source.air_block_state_id());
         }
         let noise_height = noise_max_y.checked_sub(noise_min_y)?;
-        if noise_height <= 0
-            || noise_min_y.rem_euclid(self.source.cell_height()) != 0
-            || noise_height.rem_euclid(self.source.cell_height()) != 0
-        {
-            return None;
+        let cell_height = self.source.cell_height();
+        if noise_height <= 0 {
+            return Some(self.source.air_block_state_id());
         }
+        let cell_min_y = noise_min_y.div_euclid(cell_height);
+        let cell_count_y = noise_height.div_euclid(cell_height);
+        if cell_count_y <= 0 {
+            return Some(self.source.air_block_state_id());
+        }
+        // Match `NoiseBasedChunkGenerator.java:239-252` (`NoiseColumn(noise_min_y, writeTo)`):
+        // index `offset = y - noise_min_y` stores the sample at `cell_min_y * cell_height + offset`.
+        let offset = y.checked_sub(noise_min_y)?;
+        let filled_height = cell_count_y.checked_mul(cell_height)?;
+        if offset < 0 || offset >= filled_height {
+            return Some(self.source.air_block_state_id());
+        }
+        let sample_y = cell_min_y.checked_mul(cell_height)?.checked_add(offset)?;
         let mut aquifer = Aquifer::Disabled;
-        let density = self.source.sample_interpolated(x, y, z);
-        let decision = aquifer.compute(&self.source, x, y, z, density);
+        let density = self.source.sample_interpolated(x, sample_y, z);
+        let decision = aquifer.compute(&self.source, x, sample_y, z, density);
         Some(
             decision
                 .state
