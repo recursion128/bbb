@@ -21,10 +21,12 @@ use bbb_server_core::world::{
 };
 use bbb_server_persistence::world_storage::Java26RuntimeColumn;
 use bbb_server_persistence::{
-    Java26LevelKey, Java26LoadedEntityChunk, Java26PlayerSaveRequest, Java26SaveRequest,
-    Java26WorldCandidate, Java26WorldStorage, RegionCompression,
+    Java26LevelKey, Java26LoadedEntityChunk, Java26MapSavedData, Java26PlayerAdvancements,
+    Java26PlayerData, Java26PlayerSaveRequest, Java26SaveRequest, Java26WorldCandidate,
+    Java26WorldStorage, PlayerDataSource, RegionCompression,
 };
 use bbb_server_types::save::{SaveError, SaveResult};
+use bbb_server_types::stats::ServerStatsCounter;
 use uuid::Uuid;
 
 use super::{epoch_millis, region_timestamp, write_admin_files, write_persisted_settings};
@@ -67,6 +69,10 @@ enum WriteJob {
 enum RecordRead {
     Column(Java26LevelKey, ChunkKey),
     Entities(Java26LevelKey, ChunkKey),
+    PlayerData(Uuid),
+    PlayerStats(Uuid),
+    PlayerAdvancements(Uuid),
+    Map(i32),
 }
 
 enum RecordReadResult {
@@ -80,6 +86,13 @@ enum RecordReadResult {
         ChunkKey,
         SaveResult<Option<Java26LoadedEntityChunk>>,
     ),
+    PlayerData(
+        Uuid,
+        SaveResult<Option<(PlayerDataSource, Box<Java26PlayerData>)>>,
+    ),
+    PlayerStats(Uuid, SaveResult<Option<Box<ServerStatsCounter>>>),
+    PlayerAdvancements(Uuid, SaveResult<Option<Java26PlayerAdvancements>>),
+    Map(i32, SaveResult<Option<Box<Java26MapSavedData>>>),
 }
 
 pub(super) struct SaveIo {
@@ -301,6 +314,25 @@ impl SaveIo {
                     .into_iter()
                     .map(|(dimension, chunk)| RecordRead::Entities(dimension, chunk)),
             )
+            .chain(
+                world
+                    .pending_runtime_player_data()
+                    .into_iter()
+                    .map(RecordRead::PlayerData),
+            )
+            .chain(
+                world
+                    .pending_runtime_player_stats()
+                    .into_iter()
+                    .map(RecordRead::PlayerStats),
+            )
+            .chain(
+                world
+                    .pending_runtime_player_advancements()
+                    .into_iter()
+                    .map(RecordRead::PlayerAdvancements),
+            )
+            .chain(world.pending_runtime_maps().into_iter().map(RecordRead::Map))
             .filter(|read| !self.reading.contains(read))
             .collect::<Vec<_>>();
         reads.sort();
@@ -309,32 +341,65 @@ impl SaveIo {
             return;
         }
         self.reading.extend(reads.iter().cloned());
-        if !self
-            .read_jobs
-            .as_ref()
-            .is_some_and(|jobs| jobs.send(reads).is_ok())
-        {
+        let failed = match self.read_jobs.as_ref() {
+            Some(jobs) => jobs.send(reads).is_err(),
+            None => true,
+        };
+        if failed {
+            self.read_jobs = None;
             tracing::error!(
                 event = "world.chunk_read_failed",
                 error = "the save reader thread is gone",
             );
+            let stranded = std::mem::take(&mut self.reading);
+            self.fail_stranded_reads(world, stranded);
         }
     }
 
     /// Hands every record that came back to the world.
     pub(super) fn complete_reads(&mut self, world: &mut ServerWorld) {
-        while let Ok(result) = self.read.try_recv() {
-            self.complete_read(world, result);
+        loop {
+            match self.read.try_recv() {
+                Ok(result) => self.complete_read(world, result),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.read_jobs = None;
+                    let stranded = std::mem::take(&mut self.reading);
+                    if !stranded.is_empty() {
+                        tracing::error!(
+                            event = "world.chunk_read_failed",
+                            error = "the save reader thread disconnected",
+                        );
+                        self.fail_stranded_reads(world, stranded);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn fail_stranded_reads(&mut self, world: &mut ServerWorld, stranded: BTreeSet<RecordRead>) {
+        for read in stranded {
+            // Never push a synthetic I/O error into `complete_runtime_columns`:
+            // that discards the unread stored-column marker and lets a later save
+            // regenerate and overwrite valid terrain on disk.
+            if let Some(result) = reader_gone_result(read) {
+                self.complete_read(world, result);
+            }
         }
     }
 
     fn in_flight_read_chunks(&self) -> BTreeSet<(Java26LevelKey, ChunkKey)> {
         self.reading
             .iter()
-            .map(|read| match read {
+            .filter_map(|read| match read {
                 RecordRead::Column(dimension, chunk) | RecordRead::Entities(dimension, chunk) => {
-                    (dimension.clone(), *chunk)
+                    Some((dimension.clone(), *chunk))
                 }
+                RecordRead::PlayerData(_)
+                | RecordRead::PlayerStats(_)
+                | RecordRead::PlayerAdvancements(_)
+                | RecordRead::Map(_) => None,
             })
             .collect()
     }
@@ -342,12 +407,20 @@ impl SaveIo {
     /// Every read the world waits on lands before an explicit save freezes, so
     /// an entity that moved into a chunk still being read is saved with it.
     fn settle_reads(&mut self, world: &mut ServerWorld) {
-        self.pump_reads(world);
-        while !self.reading.is_empty() {
-            let Ok(result) = self.read.recv() else {
+        loop {
+            self.pump_reads(world);
+            if self.reading.is_empty() {
                 break;
-            };
-            self.complete_read(world, result);
+            }
+            match self.read.recv() {
+                Ok(result) => self.complete_read(world, result),
+                Err(_) => {
+                    self.read_jobs = None;
+                    let stranded = std::mem::take(&mut self.reading);
+                    self.fail_stranded_reads(world, stranded);
+                    break;
+                }
+            }
         }
     }
 
@@ -380,6 +453,31 @@ impl SaveIo {
                     }
                     Err(error) => world.fail_runtime_entity_chunk(&dimension, chunk, &error),
                 }
+            }
+            RecordReadResult::PlayerData(uuid, record) => {
+                self.reading.remove(&RecordRead::PlayerData(uuid));
+                world.complete_runtime_player_data(
+                    uuid,
+                    record.map(|loaded| loaded.map(|(source, player)| (source, *player))),
+                );
+            }
+            RecordReadResult::PlayerStats(uuid, record) => {
+                self.reading.remove(&RecordRead::PlayerStats(uuid));
+                world.complete_runtime_player_stats(
+                    uuid,
+                    record.map(|loaded| loaded.map(|stats| *stats)),
+                );
+            }
+            RecordReadResult::PlayerAdvancements(uuid, record) => {
+                self.reading.remove(&RecordRead::PlayerAdvancements(uuid));
+                world.complete_runtime_player_advancements(uuid, record);
+            }
+            RecordReadResult::Map(map_id, record) => {
+                self.reading.remove(&RecordRead::Map(map_id));
+                world.complete_runtime_map(
+                    map_id,
+                    record.map(|loaded| loaded.map(|map| *map)),
+                );
             }
         }
     }
@@ -835,6 +933,33 @@ fn save_writer_gone() -> SaveError {
     }
 }
 
+fn save_reader_gone() -> SaveError {
+    SaveError::Io {
+        operation: "communicating with save reader",
+        path: PathBuf::new(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "the save reader thread is gone",
+        ),
+    }
+}
+
+fn reader_gone_result(read: RecordRead) -> Option<RecordReadResult> {
+    let error = save_reader_gone();
+    match read {
+        RecordRead::Column(_, _) => None,
+        RecordRead::Entities(dimension, chunk) => {
+            Some(RecordReadResult::Entities(dimension, chunk, Err(error)))
+        }
+        RecordRead::PlayerData(uuid) => Some(RecordReadResult::PlayerData(uuid, Err(error))),
+        RecordRead::PlayerStats(uuid) => Some(RecordReadResult::PlayerStats(uuid, Err(error))),
+        RecordRead::PlayerAdvancements(uuid) => {
+            Some(RecordReadResult::PlayerAdvancements(uuid, Err(error)))
+        }
+        RecordRead::Map(map_id) => Some(RecordReadResult::Map(map_id, Err(error))),
+    }
+}
+
 /// Returns `false` when the world thread's read receiver has disconnected.
 fn read_records(
     storage: &Java26WorldStorage,
@@ -862,6 +987,37 @@ fn read_records(
                     Err(error) => Err(unavailable(error)),
                 };
                 RecordReadResult::Entities(dimension, (x, z), record)
+            }
+            RecordRead::PlayerData(uuid) => {
+                let record = match &reader {
+                    Ok(reader) => reader.read_player(uuid),
+                    Err(error) => Err(unavailable(error)),
+                };
+                RecordReadResult::PlayerData(
+                    uuid,
+                    record.map(|loaded| loaded.map(|(source, player)| (source, Box::new(player)))),
+                )
+            }
+            RecordRead::PlayerStats(uuid) => {
+                let record = match &reader {
+                    Ok(reader) => reader.read_player_stats(uuid),
+                    Err(error) => Err(unavailable(error)),
+                };
+                RecordReadResult::PlayerStats(uuid, record.map(|loaded| loaded.map(Box::new)))
+            }
+            RecordRead::PlayerAdvancements(uuid) => {
+                let record = match &reader {
+                    Ok(reader) => reader.read_player_advancements(uuid),
+                    Err(error) => Err(unavailable(error)),
+                };
+                RecordReadResult::PlayerAdvancements(uuid, record)
+            }
+            RecordRead::Map(map_id) => {
+                let record = match &reader {
+                    Ok(reader) => reader.read_map(map_id),
+                    Err(error) => Err(unavailable(error)),
+                };
+                RecordReadResult::Map(map_id, record.map(|loaded| loaded.map(Box::new)))
             }
         });
         if sent.is_err() {
@@ -1189,6 +1345,344 @@ mod tests {
             .join(format!("{}.dat", bob.hyphenated()))
             .exists());
         assert_eq!(std::fs::read(root.join("level.dat")).unwrap(), level_before);
+        assert!(!world.has_unpersisted_departed_players());
+
+        io.close(&mut world);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn returning_player_and_map_reads_run_off_world_thread() {
+        let (root, mut io, mut world) = test_world_setup("async-player-and-map-reads");
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        let alice = Uuid::from_u128(0xA11C_E001);
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: alice,
+                    name: "alice".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        let join_tick = world.tick(receiver.drain());
+        let teleport_id = join_tick
+            .events
+            .iter()
+            .find_map(|event| match event {
+                bbb_server_core::world::WorldEvent::Send {
+                    connection_id: bbb_server_core::connection::ConnectionId(1),
+                    packet:
+                        bbb_server_core::connection::ClientboundPlayPacket::PlayerPosition(update),
+                } => Some(update.id),
+                _ => None,
+            })
+            .expect("join teleport id");
+        let (accept_id, accept_payload) =
+            bbb_protocol::packets::encode_play_accept_teleportation(teleport_id);
+        let (loaded_id, loaded_payload) = bbb_protocol::packets::encode_play_player_loaded();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::PlayPacket {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+                packet_id: accept_id,
+                payload: accept_payload,
+            })
+            .unwrap();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::PlayPacket {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+                packet_id: loaded_id,
+                payload: loaded_payload,
+            })
+            .unwrap();
+        world.tick(receiver.drain());
+        run_admin_command(&sender, &receiver, &mut world, 1, "give alice minecraft:map");
+        let (use_id, use_payload) =
+            bbb_protocol::packets::encode_play_use_item(bbb_protocol::packets::UseItem {
+                hand: bbb_protocol::packets::InteractionHand::MainHand,
+                sequence: 1,
+                y_rot: 0.0,
+                x_rot: 0.0,
+            });
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::PlayPacket {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+                packet_id: use_id,
+                payload: use_payload,
+            })
+            .unwrap();
+        world.tick(receiver.drain());
+        io.save(&mut world, SaveTrigger::Shutdown, true).unwrap();
+        io.close(&mut world);
+
+        // Reopen from disk with async runtime reads enabled (as WorldThread::run does).
+        let storage = Java26WorldStorage::open(
+            WorldSavePaths::new(&root).unwrap(),
+            WorldSaveLimits::default(),
+        )
+        .unwrap();
+        let candidate = storage.load_candidate().unwrap();
+        assert!(candidate.stored_players.contains(&alice));
+        assert!(candidate.stored_maps.contains(&0));
+        let mut world = ServerWorld::restore(ServerWorldConfig::default(), &candidate).unwrap();
+        world.enable_async_runtime_reads();
+        let mut io = SaveIo::start(Some((storage, candidate)), None).unwrap();
+
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        let (tick_end_id, tick_end_payload) = bbb_protocol::packets::encode_play_client_tick_end();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(7),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: alice,
+                    name: "alice".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::PlayPacket {
+                connection_id: bbb_server_core::connection::ConnectionId(7),
+                packet_id: tick_end_id,
+                payload: tick_end_payload,
+            })
+            .unwrap();
+
+        // Tick 1 stages the join without synchronous playerdata/stats reads and
+        // buffers pipelined play packets instead of closing UnknownConnection.
+        let tick1 = world.tick(receiver.drain());
+        assert_eq!(tick1.online_player_count, 0);
+        assert!(
+            !tick1
+                .events
+                .iter()
+                .any(|event| matches!(event, bbb_server_core::world::WorldEvent::Close { .. })),
+            "staged join must not close on pipelined play packets"
+        );
+        assert_eq!(world.pending_runtime_player_data(), vec![alice]);
+        assert_eq!(world.pending_runtime_player_stats(), vec![alice]);
+
+        io.pump_reads(&mut world);
+        io.settle_reads(&mut world);
+        assert!(world.pending_runtime_player_data().is_empty());
+        assert!(world.pending_runtime_player_stats().is_empty());
+
+        // Tick 2 publishes Alice from memory and queues map 0 off-thread.
+        let tick2 = world.tick(Vec::new());
+        assert_eq!(tick2.online_player_count, 1);
+        assert!(tick2.events.iter().any(|event| matches!(
+            event,
+            bbb_server_core::world::WorldEvent::Send {
+                connection_id: bbb_server_core::connection::ConnectionId(7),
+                packet: bbb_server_core::connection::ClientboundPlayPacket::Login(_),
+            }
+        )));
+        assert_eq!(world.pending_runtime_maps(), vec![0]);
+
+        io.pump_reads(&mut world);
+        io.settle_reads(&mut world);
+        assert!(world.pending_runtime_maps().is_empty());
+
+        // Tick 3 delivers MapItemData for the asynchronously loaded map.
+        let tick3 = world.tick(Vec::new());
+        assert!(tick3.events.iter().any(|event| matches!(
+            event,
+            bbb_server_core::world::WorldEvent::Send {
+                connection_id: bbb_server_core::connection::ConnectionId(7),
+                packet: bbb_server_core::connection::ClientboundPlayPacket::MapItemData(update),
+            } if update.map_id == 0
+        )));
+
+        io.close(&mut world);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_returning_player_data_closes_staged_join_off_world_thread() {
+        let (root, mut io, mut world) = test_world_setup("async-corrupt-player");
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        let alice = Uuid::from_u128(0xA11C_E002);
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: alice,
+                    name: "alice".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        world.tick(receiver.drain());
+        io.save(&mut world, SaveTrigger::Shutdown, true).unwrap();
+        io.close(&mut world);
+
+        let paths = WorldSavePaths::new(&root).unwrap();
+        std::fs::write(
+            paths
+                .player_data_dir()
+                .join(format!("{}.dat", alice.hyphenated())),
+            b"not-valid-gzip-nbt",
+        )
+        .unwrap();
+
+        let storage = Java26WorldStorage::open(paths, WorldSaveLimits::default()).unwrap();
+        let candidate = storage.load_candidate().unwrap();
+        let mut world = ServerWorld::restore(ServerWorldConfig::default(), &candidate).unwrap();
+        world.enable_async_runtime_reads();
+        let mut io = SaveIo::start(Some((storage, candidate)), None).unwrap();
+
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(9),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: alice,
+                    name: "alice".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        let tick1 = world.tick(receiver.drain());
+        assert_eq!(tick1.online_player_count, 0);
+        assert_eq!(world.pending_runtime_player_data(), vec![alice]);
+
+        io.pump_reads(&mut world);
+        io.settle_reads(&mut world);
+
+        let tick2 = world.tick(Vec::new());
+        assert_eq!(tick2.online_player_count, 0);
+        assert!(tick2.events.iter().any(|event| matches!(
+            event,
+            bbb_server_core::world::WorldEvent::Close {
+                connection_id: bbb_server_core::connection::ConnectionId(9),
+                reason: bbb_server_core::world::WorldCloseReason::Administrative(msg),
+            } if msg.text().contains("Failed to load player data")
+        )));
+
+        io.close(&mut world);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn staged_join_reserves_capacity_and_honors_same_tick_disconnect() {
+        let (root, mut io, mut world) = test_world_setup("async-staged-join-edges");
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        let alice = Uuid::from_u128(0xA11C_E003);
+        let bob = Uuid::from_u128(0xB0B0_0003);
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: alice,
+                    name: "alice".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        world.tick(receiver.drain());
+        io.save(&mut world, SaveTrigger::Shutdown, true).unwrap();
+        io.close(&mut world);
+
+        let storage = Java26WorldStorage::open(
+            WorldSavePaths::new(&root).unwrap(),
+            WorldSaveLimits::default(),
+        )
+        .unwrap();
+        let candidate = storage.load_candidate().unwrap();
+        let mut world = ServerWorld::restore(
+            ServerWorldConfig {
+                max_players: 1,
+                ..ServerWorldConfig::default()
+            },
+            &candidate,
+        )
+        .unwrap();
+        world.enable_async_runtime_reads();
+        let mut io = SaveIo::start(Some((storage, candidate)), None).unwrap();
+
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(10),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: alice,
+                    name: "alice".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        // Bob needs no disk reads, but Alice's staged join reserves the single slot.
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Join {
+                connection_id: bbb_server_core::connection::ConnectionId(11),
+                profile: bbb_protocol::packets::GameProfile {
+                    uuid: bob,
+                    name: "bob".to_string(),
+                    properties: Vec::new(),
+                },
+                client_information: Default::default(),
+                context: bbb_server_core::world::JoinContext::default(),
+            })
+            .unwrap();
+        let tick1 = world.tick(receiver.drain());
+        assert_eq!(tick1.online_player_count, 0);
+        assert!(tick1.events.iter().any(|event| matches!(
+            event,
+            bbb_server_core::world::WorldEvent::Close {
+                connection_id: bbb_server_core::connection::ConnectionId(11),
+                reason: bbb_server_core::world::WorldCloseReason::PlayerCapacity,
+            }
+        )));
+
+        // Alice's async reads complete, but she disconnects in the same tick;
+        // she must not publish Login or create a departed disconnect save.
+        io.pump_reads(&mut world);
+        io.settle_reads(&mut world);
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Disconnect {
+                connection_id: bbb_server_core::connection::ConnectionId(10),
+            })
+            .unwrap();
+        let tick2 = world.tick(receiver.drain());
+        assert_eq!(tick2.online_player_count, 0);
+        assert!(!tick2.events.iter().any(|event| matches!(
+            event,
+            bbb_server_core::world::WorldEvent::Send {
+                connection_id: bbb_server_core::connection::ConnectionId(10),
+                packet: bbb_server_core::connection::ClientboundPlayPacket::Login(_),
+            }
+        )));
         assert!(!world.has_unpersisted_departed_players());
 
         io.close(&mut world);

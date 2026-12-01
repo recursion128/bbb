@@ -18,6 +18,10 @@ pub(crate) fn unpack_vehicle_cargo(
     container::unpack_vehicle_cargo(entity, fill)
 }
 
+pub(crate) fn for_each_container_item(entity: &Entity, f: impl FnMut(&RuntimeItemStack)) {
+    container::for_each_item(entity, f);
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SlotWriteEffects {
     pub sound: Option<crate::entity::store::PendingEntitySound>,

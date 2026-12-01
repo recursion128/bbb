@@ -15,7 +15,7 @@ use bbb_server_datapack::player_advancements::PlayerAdvancements;
 use bbb_server_datapack::recipe::ItemTagIndex;
 use bbb_server_types::experience::PlayerExperience as ExperienceState;
 use bbb_server_types::food::FoodData;
-use bbb_server_types::save::{Java26BuiltinDimension, SaveError};
+use bbb_server_types::save::Java26BuiltinDimension;
 use bbb_server_types::stats::{custom_stat, CUSTOM_STAT_LEAVE_GAME};
 
 use crate::admin::NameAndId;
@@ -82,7 +82,13 @@ impl ServerWorld {
         };
         let refusal = if self.stopping {
             Some(WorldCloseReason::ServerShutdown)
-        } else if self.levels.contains_player(connection_id) {
+        } else if self.levels.contains_player(connection_id)
+            || self
+                .cold
+                .pending_joins
+                .iter()
+                .any(|pending| pending.connection_id == connection_id)
+        {
             Some(WorldCloseReason::DuplicateConnection)
         } else {
             // `PlayerList.canPlayerLogin` (PlayerList.java:334-362) runs the
@@ -109,6 +115,18 @@ impl ServerWorld {
                     reason: WorldCloseReason::DuplicatePlayer,
                 });
             }
+            let mut remaining = Vec::with_capacity(self.cold.pending_joins.len());
+            for pending in std::mem::take(&mut self.cold.pending_joins) {
+                if pending.profile.uuid == profile.uuid {
+                    events.push(WorldEvent::Close {
+                        connection_id: pending.connection_id,
+                        reason: WorldCloseReason::DuplicatePlayer,
+                    });
+                } else {
+                    remaining.push(pending);
+                }
+            }
+            self.cold.pending_joins = remaining;
         }
         let rejection = if refusal.is_some() {
             refusal
@@ -120,7 +138,7 @@ impl ServerWorld {
             // `ServerConfigurationPacketListenerImpl.java:167-169`: a session
             // whose removal could not complete still holds the profile.
             Some(WorldCloseReason::DuplicatePlayer)
-        } else if self.levels.player_count() >= self.max_players()
+        } else if self.levels.player_count() + self.cold.pending_joins.len() >= self.max_players()
             && !self.admin.bypasses_player_limit(profile.uuid)
         {
             Some(WorldCloseReason::PlayerCapacity)
@@ -146,34 +164,41 @@ impl ServerWorld {
             .get(&profile.uuid)
             .cloned();
         if departed_patch.is_none() {
-            if let Err(error) = self.ensure_restored_player_loaded(profile.uuid) {
-                tracing::error!(
-                    event = "world.player_data_load_failed",
-                    uuid = %profile.uuid,
-                    %error,
-                );
-                events.push(WorldEvent::Close {
-                    connection_id,
-                    reason: WorldCloseReason::Administrative(RichTextComponent::plain(format!(
-                        "Failed to load player data: {error}"
-                    ))),
-                });
-                return;
-            }
-            // `ServerStatsCounter` (ServerStatsCounter.java:66-78) and
-            // `PlayerAdvancements.load` (PlayerAdvancements.java:113-124) log
-            // corrupt or unreadable JSON files and continue with empty defaults.
-            // Reject unsupported DataVersion / path / budget errors so older
-            // saves are never overwritten with empty state.
-            if let Err(error) = self.ensure_restored_player_stats_loaded(profile.uuid) {
-                tracing::error!(
-                    event = "world.player_stats_load_failed",
-                    uuid = %profile.uuid,
-                    %error,
-                );
-                if matches!(error, SaveError::InvalidNbt { .. } | SaveError::Io { .. }) {
-                    self.cold.stored_player_stats.remove(&profile.uuid);
-                } else {
+            if self.cold.async_runtime_reads {
+                let uuid = profile.uuid;
+                let need_player = !self.cold.restored_players.contains_key(&uuid)
+                    && self.cold.stored_players.contains(&uuid);
+                let need_stats = !self.cold.restored_player_stats.contains_key(&uuid)
+                    && self.cold.stored_player_stats.contains(&uuid);
+                let need_advancements = self.has_advancement_manager()
+                    && !self.cold.restored_player_advancements.contains_key(&uuid)
+                    && self.cold.stored_player_advancements.contains(&uuid);
+                if need_player || need_stats || need_advancements {
+                    if need_player {
+                        self.cold.pending_player_data_reads.insert(uuid);
+                    }
+                    if need_stats {
+                        self.cold.pending_player_stats_reads.insert(uuid);
+                    }
+                    if need_advancements {
+                        self.cold.pending_player_advancements_reads.insert(uuid);
+                    }
+                    self.cold.pending_joins.push(crate::world::PendingJoin {
+                        connection_id,
+                        profile,
+                        client_information,
+                        context,
+                        buffered_packets: Vec::new(),
+                    });
+                    return;
+                }
+            } else {
+                if let Err(error) = self.ensure_restored_player_loaded(profile.uuid) {
+                    tracing::error!(
+                        event = "world.player_data_load_failed",
+                        uuid = %profile.uuid,
+                        %error,
+                    );
                     events.push(WorldEvent::Close {
                         connection_id,
                         reason: WorldCloseReason::Administrative(RichTextComponent::plain(
@@ -182,16 +207,19 @@ impl ServerWorld {
                     });
                     return;
                 }
-            }
-            if self.has_advancement_manager() {
-                if let Err(error) = self.ensure_restored_player_advancements_loaded(profile.uuid) {
+                // `ServerStatsCounter` (ServerStatsCounter.java:66-78) and
+                // `PlayerAdvancements.load` (PlayerAdvancements.java:113-124) log
+                // corrupt or unreadable JSON files and continue with empty defaults.
+                // Reject unsupported DataVersion / path / budget errors so older
+                // saves are never overwritten with empty state.
+                if let Err(error) = self.ensure_restored_player_stats_loaded(profile.uuid) {
                     tracing::error!(
-                        event = "world.player_advancements_load_failed",
+                        event = "world.player_stats_load_failed",
                         uuid = %profile.uuid,
                         %error,
                     );
-                    if matches!(error, SaveError::InvalidNbt { .. } | SaveError::Io { .. }) {
-                        self.cold.stored_player_advancements.remove(&profile.uuid);
+                    if crate::world::player_save::is_recoverable_player_json_error(&error) {
+                        self.cold.stored_player_stats.remove(&profile.uuid);
                     } else {
                         events.push(WorldEvent::Close {
                             connection_id,
@@ -200,6 +228,28 @@ impl ServerWorld {
                             )),
                         });
                         return;
+                    }
+                }
+                if self.has_advancement_manager() {
+                    if let Err(error) =
+                        self.ensure_restored_player_advancements_loaded(profile.uuid)
+                    {
+                        tracing::error!(
+                            event = "world.player_advancements_load_failed",
+                            uuid = %profile.uuid,
+                            %error,
+                        );
+                        if crate::world::player_save::is_recoverable_player_json_error(&error) {
+                            self.cold.stored_player_advancements.remove(&profile.uuid);
+                        } else {
+                            events.push(WorldEvent::Close {
+                                connection_id,
+                                reason: WorldCloseReason::Administrative(RichTextComponent::plain(
+                                    format!("Failed to load player data: {error}"),
+                                )),
+                            });
+                            return;
+                        }
                     }
                 }
             }
@@ -662,6 +712,25 @@ impl ServerWorld {
         self.cold.restored_players.remove(&joined_uuid);
         self.cold.restored_player_stats.remove(&joined_uuid);
         self.cold.restored_player_advancements.remove(&joined_uuid);
+        if self.cold.async_runtime_reads {
+            let player = &self.levels[connection_id];
+            let map_ids = player
+                .inventory
+                .inventory_slots()
+                .iter()
+                .filter_map(|stack| stack.map_id())
+                .chain(
+                    player
+                        .inventory
+                        .ender_chest_slots()
+                        .into_iter()
+                        .filter_map(|stack| stack.map_id()),
+                )
+                .collect::<Vec<_>>();
+            for map_id in map_ids {
+                self.maps.request_load(map_id);
+            }
+        }
         self.append_level_player(&dimension, connection_id);
         self.update_sleeping_player_list(&dimension, events);
 
@@ -1041,12 +1110,123 @@ impl ServerWorld {
         self.remove_player_inner(connection_id, true, &mut discarded);
     }
 
+    /// Number of staged returning-player joins whose off-thread reads have
+    /// completed and are ready to resume on the next tick.
+    pub fn ready_pending_join_count(&self) -> usize {
+        self.cold
+            .pending_joins
+            .iter()
+            .filter(|pending| {
+                let uuid = pending.profile.uuid;
+                !self.cold.pending_player_data_reads.contains(&uuid)
+                    && !self.cold.pending_player_stats_reads.contains(&uuid)
+                    && !self.cold.pending_player_advancements_reads.contains(&uuid)
+            })
+            .count()
+    }
+
+    /// Resumes staged returning-player joins whose off-thread reads on
+    /// `bbb-save-read` have finished, preserving arrival order, skipping
+    /// connections that already have a queued `Disconnect` in this tick,
+    /// capping resumptions per tick to match the runtime join-burst budget,
+    /// and replaying any play packets buffered while waiting.
+    pub(in crate::world) fn resume_ready_pending_joins(
+        &mut self,
+        disconnecting: &std::collections::BTreeSet<ConnectionId>,
+        events: &mut Vec<WorldEvent>,
+    ) {
+        const MAX_RESUMED_JOINS_PER_TICK: usize = 3;
+        if self.cold.pending_joins.is_empty() {
+            return;
+        }
+        let mut still_pending = Vec::new();
+        let mut ready = Vec::new();
+        for pending in std::mem::take(&mut self.cold.pending_joins) {
+            let uuid = pending.profile.uuid;
+            if ready.len() >= MAX_RESUMED_JOINS_PER_TICK
+                || disconnecting.contains(&pending.connection_id)
+                || self.cold.pending_player_data_reads.contains(&uuid)
+                || self.cold.pending_player_stats_reads.contains(&uuid)
+                || self.cold.pending_player_advancements_reads.contains(&uuid)
+            {
+                still_pending.push(pending);
+            } else {
+                ready.push(pending);
+            }
+        }
+        self.cold.pending_joins = still_pending;
+        for pending in ready {
+            let uuid = pending.profile.uuid;
+            let connection_id = pending.connection_id;
+            if let Some(error) = self.cold.player_read_errors.get(&uuid).cloned() {
+                if !self
+                    .cold
+                    .pending_joins
+                    .iter()
+                    .any(|other| other.profile.uuid == uuid)
+                {
+                    self.cold.player_read_errors.remove(&uuid);
+                }
+                events.push(WorldEvent::Close {
+                    connection_id,
+                    reason: WorldCloseReason::Administrative(RichTextComponent::plain(format!(
+                        "Failed to load player data: {error}"
+                    ))),
+                });
+                continue;
+            }
+            self.join(
+                connection_id,
+                pending.profile,
+                pending.client_information,
+                pending.context,
+                events,
+            );
+            self.flush_pending_disconnects(events);
+            self.apply_all_level_entity_lifecycle(events);
+            if self.levels.contains_player(connection_id) {
+                for packet in pending.buffered_packets {
+                    if self.is_pending_disconnect(connection_id)
+                        || !self.levels.contains_player(connection_id)
+                    {
+                        break;
+                    }
+                    self.apply_player_packet(connection_id, packet, events);
+                    self.flush_pending_disconnects(events);
+                    self.apply_all_level_entity_lifecycle(events);
+                }
+            }
+        }
+    }
+
+    /// Cancels a staged returning-player join if its connection disconnects
+    /// before resuming, clearing any read error that only belonged to it.
+    pub fn cancel_pending_join(&mut self, connection_id: ConnectionId) {
+        if let Some(index) = self
+            .cold
+            .pending_joins
+            .iter()
+            .position(|pending| pending.connection_id == connection_id)
+        {
+            let removed = self.cold.pending_joins.remove(index);
+            if !self
+                .cold
+                .pending_joins
+                .iter()
+                .any(|other| other.profile.uuid == removed.profile.uuid)
+            {
+                self.cold.player_read_errors.remove(&removed.profile.uuid);
+            }
+        }
+    }
+
     fn remove_player_inner(
         &mut self,
         connection_id: ConnectionId,
         shutting_down: bool,
         events: &mut Vec<WorldEvent>,
     ) {
+        self.cancel_pending_join(connection_id);
         if !self.levels.contains_player(connection_id) {
             return;
         }

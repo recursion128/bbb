@@ -406,6 +406,26 @@ pub(crate) use self::player_state::*;
 use self::types::WorldSpawn;
 pub use self::types::*;
 pub use crate::connection::{ClientboundPlayPacket, ConnectionId};
+/// Maximum decoded play packets retained for a staged returning-player join
+/// before `bbb-save-read` finishes so a stalled join cannot bypass mailbox bounds.
+const MAX_PENDING_JOIN_BUFFERED_PACKETS: usize = 64;
+
+pub(super) struct PendingJoin {
+    pub(super) connection_id: ConnectionId,
+    pub(super) profile: bbb_protocol::packets::GameProfile,
+    pub(super) client_information: bbb_protocol::packets::ClientInformation,
+    pub(super) context: JoinContext,
+    pub(super) buffered_packets: Vec<PlayServerbound>,
+}
+
+pub(super) struct PendingEntityChunkPublication {
+    pub(super) dimension: Java26LevelKey,
+    pub(super) chunk: ChunkKey,
+    pub(super) record: bbb_server_persistence::Java26LoadedEntityChunk,
+    pub(super) waiting_owners: BTreeSet<Uuid>,
+    pub(super) held_pearl_uuids: BTreeSet<Uuid>,
+}
+
 pub(in crate::world) struct WorldCold {
     pub(super) config: ServerWorldConfig,
     pub(super) fixture: FlatFixture,
@@ -477,11 +497,28 @@ pub(in crate::world) struct WorldCold {
     /// world was restored from storage.
     pub(super) stored_data_reader:
         Option<bbb_server_persistence::world_storage::Java26ColumnReader>,
+    /// Enabled by `bbb-server` when `SaveIo`'s `bbb-save-read` thread services
+    /// disk reads off the authoritative tick thread.
+    pub(super) async_runtime_reads: bool,
     /// Offline playerdata/stats/advancements discovered on disk and not yet
     /// loaded into memory.
     pub(super) stored_players: BTreeSet<Uuid>,
     pub(super) stored_player_stats: BTreeSet<Uuid>,
     pub(super) stored_player_advancements: BTreeSet<Uuid>,
+    /// Offline player records queued for off-thread reads on `bbb-save-read`.
+    pub(super) pending_player_data_reads: BTreeSet<Uuid>,
+    pub(super) pending_player_stats_reads: BTreeSet<Uuid>,
+    pub(super) pending_player_advancements_reads: BTreeSet<Uuid>,
+    /// Fatal load errors returned by `bbb-save-read` for staged returning joins.
+    pub(super) player_read_errors: BTreeMap<Uuid, String>,
+    /// Returning-player joins waiting on `bbb-save-read` before entering play.
+    pub(super) pending_joins: Vec<PendingJoin>,
+    /// Loaded entity chunks held back from publication until offline ender-pearl
+    /// owner playerdata finishes reading on `bbb-save-read`.
+    pub(super) pending_entity_chunks_for_pearls: Vec<PendingEntityChunkPublication>,
+    /// Ender-pearl UUIDs already restored from playerdata during this run so a
+    /// stale region copy loaded later cannot resurrect a spent pearl.
+    pub(super) restored_ender_pearl_uuids: BTreeSet<Uuid>,
     pub(super) advancement_tree: AdvancementTree,
     pub(super) advancement_triggers: advancement_triggers::AdvancementTriggers,
     /// Full modeled save snapshots frozen before a disconnect tears down the
@@ -959,9 +996,17 @@ impl ServerWorld {
                 restored_player_stats: BTreeMap::new(),
                 restored_player_advancements: BTreeMap::new(),
                 stored_data_reader: None,
+                async_runtime_reads: false,
                 stored_players: BTreeSet::new(),
                 stored_player_stats: BTreeSet::new(),
                 stored_player_advancements: BTreeSet::new(),
+                pending_player_data_reads: BTreeSet::new(),
+                pending_player_stats_reads: BTreeSet::new(),
+                pending_player_advancements_reads: BTreeSet::new(),
+                player_read_errors: BTreeMap::new(),
+                pending_joins: Vec::new(),
+                pending_entity_chunks_for_pearls: Vec::new(),
+                restored_ender_pearl_uuids: BTreeSet::new(),
                 advancement_tree,
                 advancement_triggers,
                 departed_player_snapshots: BTreeMap::new(),
@@ -985,6 +1030,13 @@ impl ServerWorld {
             world.replace_function_library(&datapacks.functions);
         }
         Ok(world)
+    }
+
+    /// Routes lazy returning-player and map reads through `bbb-save-read`
+    /// instead of reading synchronously on the world tick thread.
+    pub fn enable_async_runtime_reads(&mut self) {
+        self.cold.async_runtime_reads = true;
+        self.maps.set_async_reads(true);
     }
 
     fn has_advancement_manager(&self) -> bool {
@@ -1104,6 +1156,19 @@ impl ServerWorld {
     }
 
     fn apply_commands(&mut self, commands: Vec<CommandEnvelope>, events: &mut Vec<WorldEvent>) {
+        let shutting_down = commands
+            .iter()
+            .any(|envelope| matches!(envelope.command, WorldCommand::Shutdown));
+        if !shutting_down {
+            let disconnecting: BTreeSet<ConnectionId> = commands
+                .iter()
+                .filter_map(|envelope| match envelope.command {
+                    WorldCommand::Disconnect { connection_id } => Some(connection_id),
+                    _ => None,
+                })
+                .collect();
+            self.resume_ready_pending_joins(&disconnecting, events);
+        }
         for envelope in commands {
             assert!(
                 envelope.sequence > self.last_command_sequence,
@@ -1614,6 +1679,23 @@ impl ServerWorld {
         if self.is_pending_disconnect(connection_id) {
             return;
         }
+        if let Some(pending) = self
+            .cold
+            .pending_joins
+            .iter_mut()
+            .find(|pending| pending.connection_id == connection_id)
+        {
+            if pending.buffered_packets.len() >= MAX_PENDING_JOIN_BUFFERED_PACKETS {
+                self.remove_player(connection_id, events);
+                events.push(WorldEvent::Close {
+                    connection_id,
+                    reason: WorldCloseReason::PacketOutsideActiveContract,
+                });
+                return;
+            }
+            pending.buffered_packets.push(packet);
+            return;
+        }
         let activity = idle_timeout::packet_activity(&packet);
         let before = self
             .levels
@@ -1625,6 +1707,13 @@ impl ServerWorld {
 
     fn shutdown(&mut self, events: &mut Vec<WorldEvent>) {
         self.stopping = true;
+        for pending in std::mem::take(&mut self.cold.pending_joins) {
+            events.push(WorldEvent::Close {
+                connection_id: pending.connection_id,
+                reason: WorldCloseReason::ServerShutdown,
+            });
+        }
+        self.cold.player_read_errors.clear();
         let connection_ids = self.levels.player_keys().copied().collect::<Vec<_>>();
         for &connection_id in &connection_ids {
             events.push(WorldEvent::Close {

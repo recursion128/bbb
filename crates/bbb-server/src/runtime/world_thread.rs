@@ -178,6 +178,16 @@ impl WorldThread {
 
     pub(super) fn run(mut self) -> Result<(), ServerRuntimeError> {
         self.install_runtime_hooks();
+        if self
+            .runtime_io
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .persistence
+            .as_ref()
+            .is_some_and(SaveIo::has_world_storage)
+        {
+            self.world.enable_async_runtime_reads();
+        }
         // `MinecraftServer.runServer` (MinecraftServer.java:722-752) does not
         // pace on a fixed period: each iteration takes the current
         // `nanosecondsPerTick` from the tick-rate manager, so `/tick rate`
@@ -605,7 +615,14 @@ impl WorldThread {
         let mut events = self.poll_datapack_reload();
         let mut commands = std::mem::take(&mut self.deferred);
         commands.extend(self.receiver.drain());
-        self.deferred = defer_join_burst(&mut commands);
+        for envelope in &commands {
+            if let WorldCommand::Disconnect { connection_id } = *envelope.command() {
+                self.world.cancel_pending_join(connection_id);
+            }
+        }
+        let new_join_budget =
+            JOINS_PER_TICK.saturating_sub(self.world.ready_pending_join_count());
+        self.deferred = defer_join_burst(&mut commands, new_join_budget);
         let result = self.world.tick(commands);
         #[cfg(test)]
         if let Some(hook) = self.test_panic_hook.as_ref() {
@@ -811,14 +828,17 @@ impl WorldThread {
 /// ticks instead of stalling one.
 const JOINS_PER_TICK: usize = 3;
 
-/// Splits off everything from the first join past [`JOINS_PER_TICK`], in
+/// Splits off everything from the first join past `join_budget`, in
 /// arrival order, unless the tail carries the shutdown.
-fn defer_join_burst(commands: &mut Vec<CommandEnvelope>) -> Vec<CommandEnvelope> {
+fn defer_join_burst(
+    commands: &mut Vec<CommandEnvelope>,
+    join_budget: usize,
+) -> Vec<CommandEnvelope> {
     let Some(cut) = commands
         .iter()
         .enumerate()
         .filter(|(_, envelope)| matches!(envelope.command(), WorldCommand::Join { .. }))
-        .nth(JOINS_PER_TICK)
+        .nth(join_budget)
         .map(|(index, _)| index)
     else {
         return Vec::new();

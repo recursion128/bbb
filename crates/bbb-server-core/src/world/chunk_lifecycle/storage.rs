@@ -113,6 +113,11 @@ impl ServerWorld {
                     .entity_loads
                     .iter()
                     .filter(|(_, status)| **status == EntityChunkLoadStatus::Pending)
+                    .filter(|(&chunk, _)| {
+                        !self.cold.pending_entity_chunks_for_pearls.iter().any(|staged| {
+                            staged.chunk == chunk && staged.dimension == *level.dimension
+                        })
+                    })
                     .map(|(&chunk, _)| (level.dimension.as_ref().clone(), chunk)),
             );
         }
@@ -130,6 +135,7 @@ impl ServerWorld {
         let dimension = &self.require_level_id(dimension);
         let resolver = self.item_stack_resolver();
         let mut failures = Vec::new();
+        let mut prefetched_maps = Vec::new();
         for (chunk, record) in records {
             let level = self
                 .levels
@@ -174,6 +180,20 @@ impl ServerWorld {
                     level.saved_tick_chunks.insert(chunk);
                 }
             }
+            if self.cold.async_runtime_reads && self.maps.has_stored_maps() {
+                for entity in level.chunks.block_entities().chunk(chunk) {
+                    if let Some(items) = entity.container_items() {
+                        for item in items {
+                            if let Some(map_id) = item.map_id() {
+                                prefetched_maps.push(map_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for map_id in prefetched_maps {
+            self.maps.request_load(map_id);
         }
         self.reconcile_saved_column_accesses(dimension);
         failures
@@ -185,7 +205,98 @@ impl ServerWorld {
         chunk: ChunkKey,
         record: Option<Java26LoadedEntityChunk>,
     ) -> SaveResult<()> {
-        let dimension = &self.require_level_id(dimension);
+        self.complete_runtime_entity_chunk_inner(dimension, chunk, record, true, &BTreeSet::new())
+    }
+
+    pub(in crate::world) fn release_entity_chunks_waiting_on_pearl_owner(
+        &mut self,
+        owner: uuid::Uuid,
+        owner_pearl_uuids: &[uuid::Uuid],
+    ) {
+        if self.cold.pending_entity_chunks_for_pearls.is_empty() {
+            return;
+        }
+        let mut remaining = Vec::new();
+        let mut ready = Vec::new();
+        for mut staged in std::mem::take(&mut self.cold.pending_entity_chunks_for_pearls) {
+            if staged.waiting_owners.remove(&owner) {
+                staged.held_pearl_uuids.extend(owner_pearl_uuids.iter().copied());
+            }
+            if staged.waiting_owners.is_empty() {
+                ready.push(staged);
+            } else {
+                remaining.push(staged);
+            }
+        }
+        self.cold.pending_entity_chunks_for_pearls = remaining;
+        for staged in ready {
+            if let Err(error) = self.complete_runtime_entity_chunk_inner(
+                &staged.dimension,
+                staged.chunk,
+                Some(staged.record),
+                false,
+                &staged.held_pearl_uuids,
+            ) {
+                tracing::error!(
+                    event = "world.runtime_entity_publication_failed",
+                    dimension = %staged.dimension.resource_id(),
+                    x = staged.chunk.0,
+                    z = staged.chunk.1,
+                    %error,
+                );
+            }
+        }
+    }
+
+    fn known_held_ender_pearl_uuids(&self, owners: &BTreeSet<uuid::Uuid>) -> BTreeSet<uuid::Uuid> {
+        let mut held = BTreeSet::new();
+        for &owner in owners {
+            if let Some(restored) = self.cold.restored_players.get(&owner) {
+                held.extend(
+                    restored
+                        .ender_pearls
+                        .iter()
+                        .map(|pearl| pearl.entity.as_ref().uuid()),
+                );
+            }
+            if let Some(departed) = self.cold.departed_player_snapshots.get(&owner) {
+                held.extend(
+                    departed
+                        .patch
+                        .ender_pearls
+                        .iter()
+                        .map(|pearl| pearl.entity.as_ref().uuid()),
+                );
+            }
+        }
+        for level in self.levels.values() {
+            for entity in level.entities.bodies() {
+                if entity.is_alive()
+                    && matches!(
+                        entity.data(),
+                        crate::entity::EntityData::EnderPearl(data)
+                            if data
+                                .projectile()
+                                .owner()
+                                .is_some_and(|owner| owners.contains(&owner))
+                    )
+                {
+                    held.insert(entity.uuid());
+                }
+            }
+        }
+        held
+    }
+
+    fn complete_runtime_entity_chunk_inner(
+        &mut self,
+        dimension_key: &Java26LevelKey,
+        chunk: ChunkKey,
+        record: Option<Java26LoadedEntityChunk>,
+        allow_defer_pearls: bool,
+        extra_held_pearls: &BTreeSet<uuid::Uuid>,
+    ) -> SaveResult<()> {
+        let dimension = &self.require_level_id(dimension_key);
         if self
             .level_by_id(dimension)
             .chunk_lifecycle
@@ -196,10 +307,55 @@ impl ServerWorld {
             return Ok(());
         }
         if let Some(record) = record {
+            let mut pearl_owners = BTreeSet::new();
+            crate::entity::save::collect_entity_chunk_ender_pearl_owners(
+                &record.data,
+                &mut pearl_owners,
+            );
+            if !pearl_owners.is_empty()
+                && allow_defer_pearls
+                && self.cold.async_runtime_reads
+                && !self.cold.stored_players.is_empty()
+            {
+                let waiting: BTreeSet<_> = pearl_owners
+                    .iter()
+                    .copied()
+                    .filter(|owner| {
+                        self.cold.stored_players.contains(owner)
+                            && !self.cold.departed_player_snapshots.contains_key(owner)
+                            && self.connection_of(*owner).is_none()
+                    })
+                    .collect();
+                if !waiting.is_empty() {
+                    // Capture pearl UUIDs already known across restored playerdata,
+                    // departed snapshots, and live entities before deferring so a
+                    // stale region copy cannot replace or duplicate them on release.
+                    let held_pearl_uuids = self.known_held_ender_pearl_uuids(&pearl_owners);
+                    for &owner in &waiting {
+                        self.cold.pending_player_data_reads.insert(owner);
+                    }
+                    self.cold.pending_entity_chunks_for_pearls.push(
+                        crate::world::PendingEntityChunkPublication {
+                            dimension: dimension_key.clone(),
+                            chunk,
+                            record,
+                            waiting_owners: waiting,
+                            held_pearl_uuids,
+                        },
+                    );
+                    return Ok(());
+                }
+            }
+            let pre_held_pearls = if pearl_owners.is_empty() {
+                BTreeSet::new()
+            } else {
+                self.known_held_ender_pearl_uuids(&pearl_owners)
+            };
             let stand_teams = crate::entity::save::armor_stand_teams(&record.data);
             let input = self.entity_nbt_read_snapshot();
             let registries = self.registries.clone();
             let game_time = self.game_time;
+            let prefetch_maps = self.cold.async_runtime_reads && self.maps.has_stored_maps();
             let scoreboard = &mut self.scoreboard;
             let level = self
                 .levels
@@ -212,9 +368,13 @@ impl ServerWorld {
                 input.context(),
             );
             let ids = ids.map_err(entity_input_error)?;
-            let mut roots = Vec::with_capacity(ids.len());
+            let mut chunk_entity_uuids = BTreeSet::new();
+            let mut prefetched_maps = Vec::new();
             for id in ids {
                 let entity = level.entities.get_mut(id).expect("published entity");
+                if prefetch_maps {
+                    collect_entity_map_ids(entity, &mut prefetched_maps);
+                }
                 if !crate::entity::resolve_spawner_registry_holders(entity, |registry, resource| {
                     registries.registry_element_index(registry, resource)
                 }) {
@@ -226,7 +386,7 @@ impl ServerWorld {
                     );
                 }
                 let uuid = entity.uuid();
-                roots.push(uuid);
+                chunk_entity_uuids.insert(uuid);
                 if let Some(team) = entity.take_loaded_team() {
                     scoreboard.add_player_to_team(&uuid.to_string(), &team);
                 }
@@ -249,6 +409,10 @@ impl ServerWorld {
                             .entities
                             .get_mut(child_id)
                             .expect("published passenger");
+                        if prefetch_maps {
+                            collect_entity_map_ids(child, &mut prefetched_maps);
+                        }
+                        chunk_entity_uuids.insert(child.uuid());
                         if let Some(team) = child.take_loaded_team() {
                             scoreboard.add_player_to_team(&child.uuid().to_string(), &team);
                         }
@@ -264,16 +428,24 @@ impl ServerWorld {
             level.saved_entity_chunks.insert(chunk);
             // A region copy of a pearl tree an offline player holds stays with
             // the player, as it does for the records read at restore.
-            self.ensure_offline_pearl_owners_loaded(dimension);
+            if !self.cold.async_runtime_reads {
+                self.ensure_offline_pearl_owners_loaded(dimension);
+            }
             let held = self
                 .cold
                 .restored_players
                 .values()
                 .flat_map(|player| &player.ender_pearls)
                 .map(|pearl| pearl.entity.as_ref().uuid())
-                .filter(|uuid| roots.contains(uuid))
-                .collect::<Vec<_>>();
-            self.unload_restored_ender_pearls(held);
+                .chain(self.cold.restored_ender_pearl_uuids.iter().copied())
+                .chain(pre_held_pearls)
+                .chain(extra_held_pearls.iter().copied())
+                .filter(|uuid| chunk_entity_uuids.contains(uuid))
+                .collect::<BTreeSet<_>>();
+            self.unload_restored_ender_pearls_in_level(dimension, held);
+            for map_id in prefetched_maps {
+                self.maps.request_load(map_id);
+            }
         }
         self.level_mut_by_id(dimension)
             .chunk_lifecycle
@@ -496,5 +668,26 @@ impl ServerWorld {
             let mut events = Vec::new();
             self.apply_level_entity_lifecycle_by_key(&dimension, &mut events);
         }
+    }
+}
+
+fn collect_entity_map_ids(entity: &crate::entity::Entity, out: &mut Vec<i32>) {
+    match entity.data() {
+        crate::entity::EntityData::ItemFrame(frame)
+        | crate::entity::EntityData::GlowItemFrame(frame) => {
+            if let Some(map_id) = frame.item().and_then(|item| item.map_id()) {
+                out.push(map_id);
+            }
+        }
+        crate::entity::EntityData::Item(item) => {
+            if let Some(map_id) = item.item().map_id() {
+                out.push(map_id);
+            }
+        }
+        _ => crate::entity::item_slots::for_each_container_item(entity, |item| {
+            if let Some(map_id) = item.map_id() {
+                out.push(map_id);
+            }
+        }),
     }
 }

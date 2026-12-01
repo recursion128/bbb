@@ -148,3 +148,15 @@ pub(super) fn set_count(entity: &mut Entity, slot: usize, count: i32) -> Result<
 pub(super) fn has_loot(entity: &Entity) -> bool {
     cargo(entity).is_some_and(|cargo| cargo.borrow().loot.is_set())
 }
+
+pub(super) fn for_each_item(entity: &Entity, mut f: impl FnMut(&RuntimeItemStack)) {
+    let Some(cargo) = cargo(entity) else {
+        return;
+    };
+    let cargo = cargo.borrow();
+    for item in cargo.items.iter().flatten() {
+        if !item.is_empty() {
+            f(item);
+        }
+    }
+}

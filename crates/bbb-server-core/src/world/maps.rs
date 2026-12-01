@@ -14,7 +14,9 @@ use bbb_protocol::packets::{
 use bbb_protocol::{JavaString, RichTextComponent};
 use bbb_registry_codec::PersistentItemStackHolderResolver;
 use bbb_server_persistence::world_storage::Java26ColumnReader;
+use bbb_server_persistence::Java26MapSavedData;
 use bbb_server_types::item_stack::RuntimeItemStack;
+use bbb_server_types::save::SaveResult;
 
 fn vanilla_map_decoration_track_count(type_id: i32) -> Option<bool> {
     bbb_facts::vanilla_map_decoration_type(type_id).map(|entry| entry.track_count)
@@ -603,6 +605,10 @@ pub(crate) struct ServerMapStore {
     pub(super) maps: BTreeMap<i32, ServerMapSavedData>,
     stored_maps: BTreeSet<i32>,
     reader: Option<Java26ColumnReader>,
+    async_reads: bool,
+    pending_reads: BTreeSet<i32>,
+    pending_frame_removals: BTreeMap<i32, Vec<(BlockPos, i32)>>,
+    pending_banner_toggles: BTreeMap<i32, Vec<(BlockPos, ServerMapBanner, i64)>>,
     last_id: i32,
     index_dirty: bool,
 }
@@ -613,6 +619,10 @@ impl Default for ServerMapStore {
             maps: BTreeMap::new(),
             stored_maps: BTreeSet::new(),
             reader: None,
+            async_reads: false,
+            pending_reads: BTreeSet::new(),
+            pending_frame_removals: BTreeMap::new(),
+            pending_banner_toggles: BTreeMap::new(),
             last_id: -1,
             index_dirty: false,
         }
@@ -654,12 +664,95 @@ impl ServerMapStore {
         Ok(store)
     }
 
+    pub(in crate::world) fn set_async_reads(&mut self, enabled: bool) {
+        self.async_reads = enabled;
+    }
+
+    pub(in crate::world) fn has_stored_maps(&self) -> bool {
+        !self.stored_maps.is_empty()
+    }
+
+    pub(in crate::world) fn pending_reads(&self) -> Vec<i32> {
+        self.pending_reads.iter().copied().collect()
+    }
+
+    pub(in crate::world) fn request_load(&mut self, map_id: i32) {
+        if self.async_reads
+            && !self.maps.contains_key(&map_id)
+            && self.stored_maps.contains(&map_id)
+        {
+            self.pending_reads.insert(map_id);
+        }
+    }
+
+    pub(in crate::world) fn complete_async_read(
+        &mut self,
+        map_id: i32,
+        result: SaveResult<Option<Java26MapSavedData>>,
+    ) {
+        self.pending_reads.remove(&map_id);
+        if self.maps.contains_key(&map_id) {
+            self.stored_maps.remove(&map_id);
+            self.pending_frame_removals.remove(&map_id);
+            self.pending_banner_toggles.remove(&map_id);
+            return;
+        }
+        match result {
+            Ok(Some(saved)) => {
+                self.stored_maps.remove(&map_id);
+                match ServerMapPersistentData::from_saved(&saved)
+                    .map_err(|error| error.to_string())
+                    .and_then(|data| {
+                        ServerMapSavedData::from_persistent(data)
+                            .map_err(|error| format!("{error:?}"))
+                    }) {
+                    Ok(mut map) => {
+                        if let Some(removals) = self.pending_frame_removals.remove(&map_id) {
+                            for (pos, entity_id) in removals {
+                                if let Some(saved_frame) = map.frames.remove(&block_pos_key(pos)) {
+                                    map.remove_decoration(&frame_entity_key(saved_frame.entity_id));
+                                }
+                                map.remove_decoration(&frame_entity_key(entity_id));
+                                map.mark_persistent_dirty();
+                            }
+                        }
+                        if let Some(toggles) = self.pending_banner_toggles.remove(&map_id) {
+                            for (pos, banner, game_time) in toggles {
+                                let _ = map.toggle_banner_marker(pos, banner, game_time);
+                            }
+                        }
+                        self.maps.insert(map_id, map);
+                    }
+                    Err(error) => {
+                        self.pending_frame_removals.remove(&map_id);
+                        self.pending_banner_toggles.remove(&map_id);
+                        tracing::warn!(event = "world.map_decode_failed", map_id, %error);
+                    }
+                }
+            }
+            Ok(None) => {
+                self.stored_maps.remove(&map_id);
+                self.pending_frame_removals.remove(&map_id);
+                self.pending_banner_toggles.remove(&map_id);
+            }
+            Err(error) => {
+                self.stored_maps.remove(&map_id);
+                self.pending_frame_removals.remove(&map_id);
+                self.pending_banner_toggles.remove(&map_id);
+                tracing::warn!(event = "world.map_read_failed", map_id, %error);
+            }
+        }
+    }
+
     pub(super) fn insert_loaded(
         &mut self,
         map_id: i32,
         data: ServerMapPersistentData,
     ) -> Result<Option<ServerMapSavedData>, ServerMapError> {
         self.stored_maps.remove(&map_id);
+        self.pending_reads.remove(&map_id);
+        self.pending_frame_removals.remove(&map_id);
+        self.pending_banner_toggles.remove(&map_id);
         Ok(self
             .maps
             .insert(map_id, ServerMapSavedData::from_persistent(data)?))
@@ -674,29 +767,39 @@ impl ServerMapStore {
         let mut map = ServerMapSavedData::from_persistent(data)?;
         map.mark_persistent_dirty();
         self.stored_maps.remove(&map_id);
+        self.pending_reads.remove(&map_id);
+        self.pending_frame_removals.remove(&map_id);
+        self.pending_banner_toggles.remove(&map_id);
         Ok(self.maps.insert(map_id, map))
     }
 
     pub(super) fn ensure_loaded(&mut self, map_id: i32) -> Option<&ServerMapSavedData> {
-        if !self.maps.contains_key(&map_id) && self.stored_maps.remove(&map_id) {
-            if let Some(reader) = self.reader.as_ref() {
-                match reader.read_map(map_id) {
-                    Ok(Some(saved)) => match ServerMapPersistentData::from_saved(&saved)
-                        .map_err(|error| error.to_string())
-                        .and_then(|data| {
-                            ServerMapSavedData::from_persistent(data)
-                                .map_err(|error| format!("{error:?}"))
-                        }) {
-                        Ok(map) => {
-                            self.maps.insert(map_id, map);
-                        }
+        if !self.maps.contains_key(&map_id) {
+            if self.async_reads {
+                if self.stored_maps.contains(&map_id) {
+                    self.pending_reads.insert(map_id);
+                }
+            } else if self.stored_maps.remove(&map_id) {
+                self.pending_reads.remove(&map_id);
+                if let Some(reader) = self.reader.as_ref() {
+                    match reader.read_map(map_id) {
+                        Ok(Some(saved)) => match ServerMapPersistentData::from_saved(&saved)
+                            .map_err(|error| error.to_string())
+                            .and_then(|data| {
+                                ServerMapSavedData::from_persistent(data)
+                                    .map_err(|error| format!("{error:?}"))
+                            }) {
+                            Ok(map) => {
+                                self.maps.insert(map_id, map);
+                            }
+                            Err(error) => {
+                                tracing::warn!(event = "world.map_decode_failed", map_id, %error);
+                            }
+                        },
+                        Ok(None) => {}
                         Err(error) => {
-                            tracing::warn!(event = "world.map_decode_failed", map_id, %error);
+                            tracing::warn!(event = "world.map_read_failed", map_id, %error);
                         }
-                    },
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(event = "world.map_read_failed", map_id, %error);
                     }
                 }
             }
@@ -711,10 +814,13 @@ impl ServerMapStore {
 
     #[cfg(test)]
     pub(crate) fn load_all_stored_maps_for_test(&mut self) {
+        let was_async = self.async_reads;
+        self.async_reads = false;
         let ids: Vec<i32> = self.stored_maps.iter().copied().collect();
         for id in ids {
             let _ = self.ensure_loaded(id);
         }
+        self.async_reads = was_async;
     }
 
     #[cfg(test)]
@@ -760,6 +866,9 @@ impl ServerMapStore {
         self.last_id = self.last_id.wrapping_add(1);
         self.index_dirty = true;
         self.stored_maps.remove(&self.last_id);
+        self.pending_reads.remove(&self.last_id);
+        self.pending_frame_removals.remove(&self.last_id);
+        self.pending_banner_toggles.remove(&self.last_id);
         self.maps.insert(self.last_id, map);
         Ok(self.last_id)
     }
@@ -919,11 +1028,15 @@ impl ServerMapStore {
     }
 
     pub(super) fn admission(&mut self, map_id: i32) -> FramedMapAdmission {
-        match self.ensure_loaded(map_id) {
-            Some(map) => FramedMapAdmission::Present {
+        if let Some(map) = self.ensure_loaded(map_id) {
+            return FramedMapAdmission::Present {
                 tracked_decoration_count: map.tracked_decoration_count,
-            },
-            None => FramedMapAdmission::SavedDataMissing,
+            };
+        }
+        if self.pending_reads.contains(&map_id) {
+            FramedMapAdmission::Unavailable
+        } else {
+            FramedMapAdmission::SavedDataMissing
         }
     }
 
@@ -965,11 +1078,20 @@ impl ServerMapStore {
         entity_id: i32,
     ) -> bool {
         let Some(map) = self.ensure_loaded_mut(map_id) else {
+            if self.pending_reads.contains(&map_id) {
+                self.pending_frame_removals
+                    .entry(map_id)
+                    .or_default()
+                    .push((pos, entity_id));
+                return true;
+            }
             return false;
         };
         // MapItemSavedData.java:442-445: removal never deletes the SavedData itself.
+        if let Some(saved_frame) = map.frames.remove(&block_pos_key(pos)) {
+            map.remove_decoration(&frame_entity_key(saved_frame.entity_id));
+        }
         map.remove_decoration(&frame_entity_key(entity_id));
-        map.frames.remove(&block_pos_key(pos));
         map.mark_persistent_dirty();
         true
     }
@@ -1218,6 +1340,20 @@ fn exploration_map_biomes(
 }
 
 impl super::ServerWorld {
+    /// Stored map IDs waiting for an off-thread read on `bbb-save-read`.
+    pub fn pending_runtime_maps(&self) -> Vec<i32> {
+        self.maps.pending_reads()
+    }
+
+    /// Publishes an off-thread `data/minecraft/maps/<id>.dat` read onto the world thread.
+    pub fn complete_runtime_map(
+        &mut self,
+        map_id: i32,
+        result: SaveResult<Option<Java26MapSavedData>>,
+    ) {
+        self.maps.complete_async_read(map_id, result);
+    }
+
     // MapItem.java:43-76: a fresh filled-map stack and one canonical SavedData allocation.
     pub(super) fn create_map(
         &mut self,

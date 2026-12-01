@@ -4,6 +4,7 @@ use crate::block_behavior::SET_BLOCK_UPDATE_CLIENTS;
 use crate::fluid::with_property;
 use crate::world::LevelId;
 use bbb_server_datapack::recipe::{CraftingInput, ItemTagIndex};
+use bbb_server_types::chunk_ticks::{BlockTickType, TickPriority};
 use bbb_server_types::item_stack::RuntimeItemStack;
 
 #[cfg(test)]
@@ -76,6 +77,12 @@ impl ServerWorld {
                 .with_enchantment_curses(&startup);
             &built_tags
         };
+        if self.maps.request_crafting_maps_pending(&input) {
+            if let Some(tick_type) = BlockTickType::of_block_state(state) {
+                self.schedule_block_tick(dimension, pos, tick_type, 1, TickPriority::Normal);
+            }
+            return Ok(());
+        }
         let Some(recipe) = startup.recipe_index.get_recipe_for_crafting(
             &startup.recipes,
             &resolver,

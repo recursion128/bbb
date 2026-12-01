@@ -43,45 +43,66 @@ impl ServerMapStore {
         level: &LevelCtx<'_, '_>,
         pos: BlockPos,
     ) -> Option<bool> {
-        let map = self.ensure_loaded_mut(map_id)?;
-        let scale = f64::from(1_i32 << map.scale);
-        let x = f64::from(pos.x) + 0.5;
-        let z = f64::from(pos.z) + 0.5;
-        // MapItemSavedData.java:392-419: exact marker toggles precede the tracked limit.
-        if !(-63.0..=63.0).contains(&((x - f64::from(map.center_x)) / scale))
-            || !(-63.0..=63.0).contains(&((z - f64::from(map.center_z)) / scale))
+        if !self.maps.contains_key(&map_id) && self.async_reads && self.stored_maps.contains(&map_id)
         {
-            return Some(false);
+            self.request_load(map_id);
+            let Some(banner) = from_world(level, pos) else {
+                return Some(false);
+            };
+            self.pending_banner_toggles
+                .entry(map_id)
+                .or_default()
+                .push((pos, banner, level.game_time()));
+            return Some(true);
         }
+        let map = self.ensure_loaded_mut(map_id)?;
         let Some(banner) = from_world(level, pos) else {
             return Some(false);
         };
+        Some(map.toggle_banner_marker(pos, banner, level.game_time()))
+    }
+}
+
+impl ServerMapSavedData {
+    pub(super) fn toggle_banner_marker(
+        &mut self,
+        pos: BlockPos,
+        banner: ServerMapBanner,
+        game_time: i64,
+    ) -> bool {
+        let scale = f64::from(1_i32 << self.scale);
+        let x = f64::from(pos.x) + 0.5;
+        let z = f64::from(pos.z) + 0.5;
+        // MapItemSavedData.java:392-419: exact marker toggles precede the tracked limit.
+        if !(-63.0..=63.0).contains(&((x - f64::from(self.center_x)) / scale))
+            || !(-63.0..=63.0).contains(&((z - f64::from(self.center_z)) / scale))
+        {
+            return false;
+        }
         let key = block_pos_key(pos);
         let decoration = banner_key(pos);
-        if map.banners.get(&key) == Some(&banner) {
-            map.banners.remove(&key);
-            map.remove_decoration(&decoration);
+        if self.banners.get(&key) == Some(&banner) {
+            self.banners.remove(&key);
+            self.remove_decoration(&decoration);
         } else {
-            if map.tracked_decoration_count > 256 {
-                return Some(false);
+            if self.tracked_decoration_count > 256 {
+                return false;
             }
             let type_id = banner_decoration_type(&banner.color).expect("builtin banner color");
-            map.add_decoration(
+            self.add_decoration(
                 type_id,
-                Some(level.game_time()),
+                Some(game_time),
                 &decoration,
                 [x, z, 180.0],
                 banner.name.clone(),
             )
             .expect("builtin banner decoration");
-            map.banners.insert(key, banner);
+            self.banners.insert(key, banner);
         }
-        map.mark_persistent_dirty();
-        Some(true)
+        self.mark_persistent_dirty();
+        true
     }
-}
 
-impl ServerMapSavedData {
     pub(super) fn check_banners_in_area(
         &mut self,
         level: &LevelCtx<'_, '_>,

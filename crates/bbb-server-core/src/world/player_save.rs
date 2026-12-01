@@ -34,6 +34,18 @@ pub(super) struct DepartedPlayerSnapshot {
     pub(super) persisted: bool,
 }
 
+/// `ServerStatsCounter.java:66-78` and `PlayerAdvancements.java:113-124` recover
+/// from corrupt or unreadable player JSON files on disk, whereas transport or
+/// storage-setup errors (`path` absent/empty) or unsupported versions remain fatal
+/// so valid player files are never overwritten with empty defaults.
+pub(super) fn is_recoverable_player_json_error(error: &SaveError) -> bool {
+    match error {
+        SaveError::InvalidNbt { path, .. } => path.is_some(),
+        SaveError::Io { path, .. } => !path.as_os_str().is_empty(),
+        _ => false,
+    }
+}
+
 /// `WardenSpawnTracker.java:18-25`.
 pub(super) fn live_warden_spawn_tracker(saved: &Java26WardenSpawnTracker) -> WardenSpawnTracker {
     WardenSpawnTracker::new(
@@ -681,6 +693,12 @@ impl ServerWorld {
                 }
             }
         }
+        if self.cold.async_runtime_reads {
+            for owner in owners {
+                self.cold.pending_player_data_reads.insert(owner);
+            }
+            return;
+        }
         for owner in owners {
             if let Err(error) = self.ensure_restored_player_loaded(owner) {
                 tracing::warn!(
@@ -688,6 +706,173 @@ impl ServerWorld {
                     uuid = %owner,
                     %error,
                 );
+            }
+        }
+    }
+
+    /// Offline player `.dat` UUIDs waiting for `bbb-save-read`.
+    pub fn pending_runtime_player_data(&self) -> Vec<Uuid> {
+        self.cold
+            .pending_player_data_reads
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// Offline player stats JSON UUIDs waiting for `bbb-save-read`.
+    pub fn pending_runtime_player_stats(&self) -> Vec<Uuid> {
+        self.cold
+            .pending_player_stats_reads
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// Offline player advancement JSON UUIDs waiting for `bbb-save-read`.
+    pub fn pending_runtime_player_advancements(&self) -> Vec<Uuid> {
+        self.cold
+            .pending_player_advancements_reads
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// Publishes an off-thread `players/data/<uuid>.dat` read onto the world thread.
+    pub fn complete_runtime_player_data(
+        &mut self,
+        uuid: Uuid,
+        result: SaveResult<Option<(bbb_server_persistence::PlayerDataSource, Java26PlayerData)>>,
+    ) {
+        self.cold.pending_player_data_reads.remove(&uuid);
+        let has_pending_join = self
+            .cold
+            .pending_joins
+            .iter()
+            .any(|pending| pending.profile.uuid == uuid);
+        match result {
+            Ok(Some((_source, player))) => {
+                if let Err(error) = self.restore_single_saved_player(uuid, &player) {
+                    tracing::error!(
+                        event = "world.player_data_load_failed",
+                        uuid = %uuid,
+                        %error,
+                    );
+                    if has_pending_join {
+                        self.cold
+                            .player_read_errors
+                            .entry(uuid)
+                            .or_insert_with(|| error.to_string());
+                    }
+                } else {
+                    self.cold.stored_players.remove(&uuid);
+                }
+            }
+            Ok(None) => {
+                self.cold.stored_players.remove(&uuid);
+            }
+            Err(error) => {
+                tracing::error!(
+                    event = "world.player_data_load_failed",
+                    uuid = %uuid,
+                    %error,
+                );
+                if has_pending_join {
+                    self.cold
+                        .player_read_errors
+                        .entry(uuid)
+                        .or_insert_with(|| error.to_string());
+                }
+            }
+        }
+        let owner_pearl_uuids = self
+            .cold
+            .restored_players
+            .get(&uuid)
+            .map(|restored| {
+                restored
+                    .ender_pearls
+                    .iter()
+                    .map(|pearl| pearl.entity.as_ref().uuid())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        self.release_entity_chunks_waiting_on_pearl_owner(uuid, &owner_pearl_uuids);
+    }
+
+    /// Publishes an off-thread `players/stats/<uuid>.json` read onto the world thread.
+    pub fn complete_runtime_player_stats(
+        &mut self,
+        uuid: Uuid,
+        result: SaveResult<Option<bbb_server_types::stats::ServerStatsCounter>>,
+    ) {
+        self.cold.pending_player_stats_reads.remove(&uuid);
+        let has_pending_join = self
+            .cold
+            .pending_joins
+            .iter()
+            .any(|pending| pending.profile.uuid == uuid);
+        match result {
+            Ok(Some(stats)) => {
+                self.cold.stored_player_stats.remove(&uuid);
+                self.cold.restored_player_stats.insert(uuid, stats);
+            }
+            Ok(None) => {
+                self.cold.stored_player_stats.remove(&uuid);
+            }
+            Err(error) => {
+                tracing::error!(
+                    event = "world.player_stats_load_failed",
+                    uuid = %uuid,
+                    %error,
+                );
+                if is_recoverable_player_json_error(&error) {
+                    self.cold.stored_player_stats.remove(&uuid);
+                } else if has_pending_join {
+                    self.cold
+                        .player_read_errors
+                        .entry(uuid)
+                        .or_insert_with(|| error.to_string());
+                }
+            }
+        }
+    }
+
+    /// Publishes an off-thread `players/advancements/<uuid>.json` read onto the world thread.
+    pub fn complete_runtime_player_advancements(
+        &mut self,
+        uuid: Uuid,
+        result: SaveResult<Option<Java26PlayerAdvancements>>,
+    ) {
+        self.cold.pending_player_advancements_reads.remove(&uuid);
+        let has_pending_join = self
+            .cold
+            .pending_joins
+            .iter()
+            .any(|pending| pending.profile.uuid == uuid);
+        match result {
+            Ok(Some(advancements)) => {
+                self.cold.stored_player_advancements.remove(&uuid);
+                self.cold
+                    .restored_player_advancements
+                    .insert(uuid, advancements);
+            }
+            Ok(None) => {
+                self.cold.stored_player_advancements.remove(&uuid);
+            }
+            Err(error) => {
+                tracing::error!(
+                    event = "world.player_advancements_load_failed",
+                    uuid = %uuid,
+                    %error,
+                );
+                if is_recoverable_player_json_error(&error) {
+                    self.cold.stored_player_advancements.remove(&uuid);
+                } else if has_pending_join {
+                    self.cold
+                        .player_read_errors
+                        .entry(uuid)
+                        .or_insert_with(|| error.to_string());
+                }
             }
         }
     }

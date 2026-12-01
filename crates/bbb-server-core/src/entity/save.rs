@@ -28,6 +28,30 @@ mod record;
 pub use read_context::EntityNbtReadContext;
 use record::{read_entity_record, read_entity_record_fields};
 
+/// Collects `Owner` UUIDs of any `minecraft:ender_pearl` entities (including
+/// passengers) in a loaded entity chunk before publishing it into a live level.
+pub(crate) fn collect_entity_chunk_ender_pearl_owners(
+    chunk: &bbb_server_persistence::Java26EntityChunkData,
+    out: &mut std::collections::BTreeSet<uuid::Uuid>,
+) {
+    fn visit(
+        record: bbb_server_persistence::Java26EntityRecordRef<'_>,
+        out: &mut std::collections::BTreeSet<uuid::Uuid>,
+    ) {
+        if record.id() == "minecraft:ender_pearl" {
+            if let Some(owner) = fields::optional_uuid(record.raw(), "Owner") {
+                out.insert(owner);
+            }
+        }
+        for passenger in record.passengers() {
+            visit(passenger, out);
+        }
+    }
+    for record in chunk.entities() {
+        visit(record, out);
+    }
+}
+
 pub use beehive::{create_beehive_occupant, create_beehive_occupant_with_context};
 use fields::*;
 pub(crate) use fields::{

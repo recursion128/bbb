@@ -107,19 +107,30 @@ impl ServerWorld {
     }
 
     pub(super) fn unload_restored_ender_pearls(&mut self, uuids: impl IntoIterator<Item = Uuid>) {
-        let mut events = Vec::new();
+        let uuids: Vec<Uuid> = uuids.into_iter().collect();
+        for dimension in self.level_ids() {
+            self.unload_restored_ender_pearls_in_level(&dimension, uuids.iter().copied());
+        }
+    }
+
+    /// Unloads duplicate restored ender-pearl trees strictly within `dimension`
+    /// so a live pearl owned by a player who already joined and crossed into
+    /// another dimension is never touched. Leaves lifecycle events queued for
+    /// the next real tick flush rather than draining them into a discarded sink.
+    pub(super) fn unload_restored_ender_pearls_in_level(
+        &mut self,
+        dimension: &LevelId,
+        uuids: impl IntoIterator<Item = Uuid>,
+    ) {
         for uuid in uuids {
-            for dimension in self.level_ids() {
-                let id = self
-                    .level_by_id(&dimension)
+            let id = self
+                .level_by_id(dimension)
+                .entities
+                .entity_id_for_uuid(uuid);
+            if let Some(id) = id {
+                self.level_mut_by_id(dimension)
                     .entities
-                    .entity_id_for_uuid(uuid);
-                if let Some(id) = id {
-                    self.level_mut_by_id(&dimension)
-                        .entities
-                        .unload_player_entity_tree(id);
-                    self.apply_level_entity_lifecycle_by_key(&dimension, &mut events);
-                }
+                    .unload_player_entity_tree(id);
             }
         }
     }
@@ -144,6 +155,9 @@ impl ServerWorld {
     ) {
         let input = self.entity_nbt_read_snapshot();
         for record in records {
+            self.cold
+                .restored_ender_pearl_uuids
+                .insert(record.entity.as_ref().uuid());
             let Some(dimension) = self.level_id(&record.dimension) else {
                 continue;
             };

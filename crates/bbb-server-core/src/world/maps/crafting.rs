@@ -7,6 +7,22 @@ use bbb_protocol::NbtSummaryValue;
 use bbb_server_datapack::recipe::{CraftingInput, CraftingMapData};
 
 impl ServerMapStore {
+    pub(crate) fn request_crafting_maps_pending(&mut self, input: &CraftingInput) -> bool {
+        if !self.async_reads {
+            return false;
+        }
+        let mut pending = false;
+        for item in input.items() {
+            if let Some(id) = item.component_patch.map_id {
+                self.request_load(id);
+                if self.pending_reads.contains(&id) {
+                    pending = true;
+                }
+            }
+        }
+        pending
+    }
+
     pub(crate) fn crafting_map_data(&mut self, input: &CraftingInput) -> Option<CraftingMapData> {
         let id = input
             .items()
@@ -76,6 +92,9 @@ impl ServerMapStore {
                 self.last_id = id;
                 self.index_dirty = true;
                 self.stored_maps.remove(&id);
+                self.pending_reads.remove(&id);
+                self.pending_frame_removals.remove(&id);
+                self.pending_banner_toggles.remove(&id);
                 self.maps.insert(id, map);
             }
         }
