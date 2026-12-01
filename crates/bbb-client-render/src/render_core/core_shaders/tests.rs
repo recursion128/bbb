@@ -13,6 +13,60 @@ fn terrain_adapter_rejects_a_missing_required_vertex_input() {
 }
 
 #[test]
+fn terrain_adapter_allows_trailing_line_and_block_comments_on_declarations() {
+    let vertex = r#"#version 330
+// in vec3 Position;
+in /* line1
+line2 */ vec3 Position; // vertex position
+in vec4 Color; /* vertex color */
+in vec2 UV0; /* multi-line
+comment after UV0 */
+in ivec2 UV2; // lightmap uv
+out vec4 vertexColor; // forwarded color
+void main() {
+    gl_Position = vec4(Position, 1.0);
+    vertexColor = Color;
+}
+"#;
+    let adapted_vertex = adapt_terrain_stage(vertex, true, false, Some(4))
+        .expect("terrain vertex with trailing and multiline comments should adapt");
+    assert!(
+        adapted_vertex.contains("layout(location = 0) in ivec4 BbbPosLight; // vertex position")
+    );
+    assert!(adapted_vertex.contains("layout(location = 1) in vec4 Color; /* vertex color */"));
+    assert!(adapted_vertex
+        .contains("layout(location = 2) in uvec2 BbbUv0; /* multi-line\ncomment after UV0 */"));
+    assert!(
+        adapted_vertex.contains("layout(location = 2) out vec4 vertexColor; // forwarded color")
+    );
+
+    let fragment = r#"#version 330
+uniform /* line1
+line2 */ sampler2D Sampler0; // atlas sampler
+in vec4 vertexColor; // from vertex
+out vec4 fragColor; /* final output */
+void main() {
+    fragColor = texture(Sampler0, vec2(0.0)) * vertexColor;
+}
+"#;
+    let adapted_fragment = adapt_terrain_stage(fragment, false, false, Some(4))
+        .expect("terrain fragment with trailing comments should adapt");
+    assert!(
+        adapted_fragment.contains("layout(location = 0) out vec4 fragColor; /* final output */")
+    );
+    assert!(adapted_fragment.contains("layout(set = 0, binding = 1) uniform texture2D"));
+    let module = wgpu::naga::front::glsl::Frontend::default()
+        .parse(&wgpu::naga::ShaderStage::Fragment.into(), &adapted_fragment)
+        .unwrap_or_else(|errors| panic!("{}", errors.emit_to_string(&adapted_fragment)));
+    wgpu::naga::valid::Validator::new(
+        wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("adapted fragment shader with comments must validate in Naga");
+}
+
+#[test]
 fn terrain_adapter_forwards_section_visibility_without_leaking_into_crumbling() {
     let source = r#"#version 330
 in vec3 Position;

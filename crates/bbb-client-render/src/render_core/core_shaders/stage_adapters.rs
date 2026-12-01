@@ -912,10 +912,15 @@ pub(super) fn adapt_end_portal_stage(source: &str, vertex_stage: bool) -> Result
             );
         static SECONDARY: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let secondary = SECONDARY.get_or_init(|| {
-            Regex::new(r"(?m)^[ \t]*uniform[ \t]+sampler2D[ \t]+Sampler1[ \t]*;[ \t\r]*$")
+            Regex::new(r"(?m)^[ \t]*(?P<decl>uniform\s+sampler2D\s+Sampler1\s*;)[ \t\r]*$")
                 .expect("end-portal secondary sampler regex is valid")
         });
-        let source = secondary.replace_all(&source, "").into_owned();
+        let stripped = strip_glsl_comments(&source);
+        let spans = secondary
+            .captures_iter(&stripped)
+            .map(|captures| captures.name("decl").expect("sampler decl capture").range())
+            .collect::<Vec<_>>();
+        let source = remove_spans(&source, spans);
         static SECONDARY_USE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let secondary_use = SECONDARY_USE.get_or_init(|| {
             Regex::new(r"\bSampler1\b").expect("end-portal secondary sampler use regex is valid")

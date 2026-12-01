@@ -632,10 +632,15 @@ pub(super) fn adapt_entity_lightmap(source: &str) -> Result<String> {
 pub(super) fn remove_entity_overlay_sampler(source: &str) -> Result<String> {
     static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
-        Regex::new(r"(?m)^[ \t]*uniform[ \t]+sampler2D[ \t]+Sampler1[ \t]*;[ \t\r]*$")
+        Regex::new(r"(?m)^[ \t]*(?P<decl>uniform\s+sampler2D\s+Sampler1\s*;)[ \t\r]*$")
             .expect("entity overlay sampler adapter regex is valid")
     });
-    Ok(pattern.replace_all(source, "").into_owned())
+    let stripped = strip_glsl_comments(source);
+    let spans = pattern
+        .captures_iter(&stripped)
+        .map(|captures| captures.name("decl").expect("sampler decl capture").range())
+        .collect::<Vec<_>>();
+    Ok(remove_spans(source, spans))
 }
 
 pub(super) const ENTITY_OVERLAY_HELPER: &str = r#"
@@ -655,7 +660,12 @@ pub(super) fn remove_vanilla_uniform_blocks(source: &str) -> Result<String> {
         )
         .expect("terrain uniform-block adapter regex is valid")
     });
-    Ok(pattern.replace_all(source, "").into_owned())
+    let stripped = strip_glsl_comments(source);
+    let spans = pattern
+        .find_iter(&stripped)
+        .map(|matched| matched.range())
+        .collect::<Vec<_>>();
+    Ok(remove_spans(source, spans))
 }
 
 pub(super) const CAMERA_PROJECTION: &str = r#"
@@ -736,21 +746,29 @@ pub(super) fn hoist_combined_sampler_declarations(source: &str) -> Result<String
     static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
         Regex::new(
-            r"(?m)^[ \t]*uniform[ \t]+sampler2D[ \t]+(?P<name>Sampler0|Sampler2)[ \t]*;[ \t\r]*$",
+            r"(?m)^[ \t]*(?P<decl>uniform\s+sampler2D\s+(?P<name>Sampler0|Sampler2)\s*;)[ \t\r]*$",
         )
         .expect("terrain sampler declaration adapter regex is valid")
     });
-    let names = pattern
-        .captures_iter(source)
-        .map(|captures| {
+    let stripped = strip_glsl_comments(source);
+    let mut names = Vec::new();
+    let mut spans = Vec::new();
+    for captures in pattern.captures_iter(&stripped) {
+        names.push(
             captures
                 .name("name")
                 .expect("terrain sampler name capture")
                 .as_str()
-                .to_string()
-        })
-        .collect::<Vec<_>>();
-    let source = pattern.replace_all(source, "").into_owned();
+                .to_string(),
+        );
+        spans.push(
+            captures
+                .name("decl")
+                .expect("terrain sampler decl capture")
+                .range(),
+        );
+    }
+    let source = remove_spans(source, spans);
     let newline = source
         .find('\n')
         .context("terrain shader version declaration has no newline")?;

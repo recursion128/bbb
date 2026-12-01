@@ -15,7 +15,7 @@ pub mod glsl;
 mod runtime;
 mod std140;
 
-use glsl::{adapt_pass_shaders, PassGlslBindings, SamplerBinding};
+use glsl::{adapt_pass_shaders, collect_pass_declared_bindings, PassGlslBindings, SamplerBinding};
 pub use runtime::{
     PostEffectGraphRuntime, PostEffectGraphRuntimeResize, PostEffectTransparencyTargets,
 };
@@ -248,8 +248,12 @@ impl PostEffectGraphGeneration {
                 }
             }
             for pass in &graph.passes {
-                buffers.push(pass.sampler_info.buffer.clone());
-                buffers.push(pass.globals.buffer.clone());
+                if let Some(sampler_info) = &pass.sampler_info {
+                    buffers.push(sampler_info.buffer.clone());
+                }
+                if let Some(globals) = &pass.globals {
+                    buffers.push(globals.buffer.clone());
+                }
                 for uniform in &pass.uniforms {
                     buffers.push(uniform.buffer.clone());
                 }
@@ -388,17 +392,6 @@ impl CompiledGraph {
             .iter()
             .enumerate()
             .map(|(index, pass)| {
-                if pass.inputs.iter().any(|input| {
-                    matches!(
-                        input,
-                        PostEffectInput::Target { target, .. } if target == &pass.output
-                    )
-                }) {
-                    bail!(
-                        "pass {index} samples and renders the same target {}",
-                        pass.output
-                    );
-                }
                 CompiledPass::new(device, format, resources, pass)
                     .with_context(|| format!("compile pass {index}"))
             })
@@ -615,64 +608,77 @@ impl CompiledGraph {
             let (output_view, output_size) =
                 resolve_output(&pass.output, targets, external_targets)
                     .with_context(|| format!("resolve pass {index} output"))?;
-            queue.write_buffer(
-                &pass.sampler_info.buffer,
-                0,
-                &pack_sampler_info(output_size, &input_sizes),
-            );
-            if pass.uses_globals {
-                queue.write_buffer(&pass.globals.buffer, 0, &pack_globals(globals, screen_size));
+            if let Some(sampler_info) = &pass.sampler_info {
+                queue.write_buffer(
+                    &sampler_info.buffer,
+                    0,
+                    &pack_sampler_info(output_size, &input_sizes),
+                );
+            }
+            if let Some(globals_buffer) = &pass.globals {
+                queue.write_buffer(
+                    &globals_buffer.buffer,
+                    0,
+                    &pack_globals(globals, screen_size),
+                );
             }
 
+            let bound_views = pass
+                .bound_inputs
+                .iter()
+                .map(|bound| input_views[bound.input_index])
+                .collect::<Vec<_>>();
             let mut cached = pass.cached_bind_group.borrow_mut();
             let cache_hit = cached.as_ref().is_some_and(|entry| {
-                entry.input_views.len() == input_views.len()
+                entry.input_views.len() == bound_views.len()
                     && entry
                         .input_views
                         .iter()
-                        .zip(&input_views)
+                        .zip(&bound_views)
                         .all(|(cached_view, view)| cached_view == *view)
             });
             if !cache_hit {
                 let mut entries =
-                    Vec::with_capacity(pass.inputs.len() * 2 + pass.uniforms.len() + 2);
-                for ((binding, input), view) in
-                    pass.samplers.iter().zip(&pass.inputs).zip(&input_views)
-                {
+                    Vec::with_capacity(pass.bound_inputs.len() * 2 + pass.uniforms.len() + 2);
+                for (bound, view) in pass.bound_inputs.iter().zip(&bound_views) {
                     entries.push(wgpu::BindGroupEntry {
-                        binding: binding.texture_binding,
+                        binding: bound.sampler.texture_binding,
                         resource: wgpu::BindingResource::TextureView(view),
                     });
                     entries.push(wgpu::BindGroupEntry {
-                        binding: binding.sampler_binding,
-                        resource: wgpu::BindingResource::Sampler(if input.bilinear() {
+                        binding: bound.sampler.sampler_binding,
+                        resource: wgpu::BindingResource::Sampler(if bound.use_linear {
                             linear_sampler
                         } else {
                             nearest_sampler
                         }),
                     });
                 }
-                entries.push(wgpu::BindGroupEntry {
-                    binding: pass.sampler_info.binding,
-                    resource: pass.sampler_info.buffer.as_entire_binding(),
-                });
+                if let Some(sampler_info) = &pass.sampler_info {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: sampler_info.binding,
+                        resource: sampler_info.buffer.as_entire_binding(),
+                    });
+                }
                 for uniform in &pass.uniforms {
                     entries.push(wgpu::BindGroupEntry {
                         binding: uniform.binding,
                         resource: uniform.buffer.as_entire_binding(),
                     });
                 }
-                entries.push(wgpu::BindGroupEntry {
-                    binding: pass.globals.binding,
-                    resource: pass.globals.buffer.as_entire_binding(),
-                });
+                if let Some(globals_buffer) = &pass.globals {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: globals_buffer.binding,
+                        resource: globals_buffer.buffer.as_entire_binding(),
+                    });
+                }
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("bbb-post-effect-pass-bind-group"),
                     layout: &pass.bind_group_layout,
                     entries: &entries,
                 });
                 *cached = Some(CachedPassBindGroup {
-                    input_views: input_views.iter().map(|view| (*view).clone()).collect(),
+                    input_views: bound_views.iter().map(|view| (*view).clone()).collect(),
                     bind_group,
                 });
             }
@@ -760,16 +766,21 @@ struct CachedPassBindGroup {
     bind_group: wgpu::BindGroup,
 }
 
+struct BoundPassInput {
+    input_index: usize,
+    sampler: SamplerBinding,
+    use_linear: bool,
+}
+
 struct CompiledPass {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     inputs: Vec<PostEffectInput>,
+    bound_inputs: Vec<BoundPassInput>,
     output: String,
-    samplers: Vec<SamplerBinding>,
-    sampler_info: UniformBuffer,
+    sampler_info: Option<UniformBuffer>,
     uniforms: Vec<UniformBuffer>,
-    globals: UniformBuffer,
-    uses_globals: bool,
+    globals: Option<UniformBuffer>,
     cached_bind_group: RefCell<Option<CachedPassBindGroup>>,
 }
 
@@ -780,65 +791,6 @@ impl CompiledPass {
         resources: &PostEffectResourceProjection,
         pass: &PostEffectPass,
     ) -> Result<Self> {
-        let mut next_binding = 0_u32;
-        let mut layout_entries = Vec::new();
-        let mut samplers = Vec::with_capacity(pass.inputs.len());
-        for input in &pass.inputs {
-            let texture_binding = take_binding(&mut next_binding)?;
-            let sampler_binding = take_binding(&mut next_binding)?;
-            let depth = matches!(
-                input,
-                PostEffectInput::Target {
-                    use_depth_buffer: true,
-                    ..
-                }
-            );
-            if depth
-                && input.bilinear()
-                && !device
-                    .features()
-                    .contains(wgpu::Features::FLOAT32_FILTERABLE)
-            {
-                bail!("bilinear depth sampling requires FLOAT32_FILTERABLE");
-            }
-            layout_entries.push(texture_layout_entry(
-                texture_binding,
-                depth && !input.bilinear(),
-            ));
-            layout_entries.push(sampler_layout_entry(
-                sampler_binding,
-                depth && !input.bilinear(),
-            ));
-            samplers.push(SamplerBinding {
-                source_name: format!("{}Sampler", input.sampler_name()),
-                texture_group: 0,
-                texture_binding,
-                sampler_group: 0,
-                sampler_binding,
-            });
-        }
-
-        let sampler_info_binding = take_binding(&mut next_binding)?;
-        layout_entries.push(uniform_layout_entry(sampler_info_binding));
-        let mut uniform_block_bindings =
-            BTreeMap::from([("SamplerInfo".to_string(), sampler_info_binding)]);
-        let mut uniform_data = Vec::new();
-        for (block, uniforms) in &pass.uniforms {
-            let binding = take_binding(&mut next_binding)?;
-            layout_entries.push(uniform_layout_entry(binding));
-            uniform_block_bindings.insert(block.clone(), binding);
-            uniform_data.push((binding, pack_uniforms(uniforms)));
-        }
-        let globals_binding = take_binding(&mut next_binding)?;
-        layout_entries.push(uniform_layout_entry(globals_binding));
-        uniform_block_bindings
-            .entry("Globals".to_string())
-            .or_insert(globals_binding);
-
-        let shader_bindings = PassGlslBindings {
-            samplers: samplers.clone(),
-            uniform_blocks: uniform_block_bindings,
-        };
         let vertex_key = ShaderSourceKey {
             id: pass.vertex_shader.clone(),
             stage: ShaderStage::Vertex,
@@ -853,6 +805,105 @@ impl CompiledPass {
         let fragment = resources
             .shader(&fragment_key)
             .with_context(|| format!("missing prepared shader {fragment_key}"))?;
+        // Build GPU bindings only for samplers and uniform blocks actually declared by the
+        // shader stages (matching Vanilla `GlProgram.setupUniforms`), while keeping configured
+        // input order intact for `SamplerInfo`.
+        let declared = collect_pass_declared_bindings(&vertex.source, &fragment.source)?;
+
+        let mut next_binding = 0_u32;
+        let mut layout_entries = Vec::new();
+        let mut samplers = Vec::new();
+        let mut bound_inputs = Vec::new();
+        let float32_filterable = device
+            .features()
+            .contains(wgpu::Features::FLOAT32_FILTERABLE);
+        for (input_index, input) in pass.inputs.iter().enumerate() {
+            let source_name = format!("{}Sampler", input.sampler_name());
+            let Some(&visibility) = declared.samplers.get(&source_name) else {
+                continue;
+            };
+            if matches!(
+                input,
+                PostEffectInput::Target { target, .. } if target == &pass.output
+            ) {
+                bail!("pass samples and renders the same target {}", pass.output);
+            }
+            let texture_binding = take_binding(&mut next_binding)?;
+            let sampler_binding = take_binding(&mut next_binding)?;
+            let depth = matches!(
+                input,
+                PostEffectInput::Target {
+                    use_depth_buffer: true,
+                    ..
+                }
+            );
+            // Matches Vanilla `PostPass` accepting `use_depth_buffer` + `bilinear`: use hardware
+            // linear filtering on `R32Float` when `FLOAT32_FILTERABLE` is enabled, and degrade to
+            // nearest sampling on adapters lacking the feature instead of rejecting reload.
+            let use_linear = input.bilinear() && (!depth || float32_filterable);
+            let unfilterable_depth = depth && !use_linear;
+            layout_entries.push(texture_layout_entry(
+                texture_binding,
+                unfilterable_depth,
+                visibility,
+            ));
+            layout_entries.push(sampler_layout_entry(
+                sampler_binding,
+                unfilterable_depth,
+                visibility,
+            ));
+            let sampler = SamplerBinding {
+                source_name,
+                texture_group: 0,
+                texture_binding,
+                sampler_group: 0,
+                sampler_binding,
+            };
+            samplers.push(sampler.clone());
+            bound_inputs.push(BoundPassInput {
+                input_index,
+                sampler,
+                use_linear,
+            });
+        }
+
+        let mut uniform_block_bindings = BTreeMap::new();
+        let sampler_info_binding =
+            if let Some(&visibility) = declared.uniform_blocks.get("SamplerInfo") {
+                let binding = take_binding(&mut next_binding)?;
+                layout_entries.push(uniform_layout_entry(binding, visibility));
+                uniform_block_bindings.insert("SamplerInfo".to_string(), binding);
+                Some(binding)
+            } else {
+                None
+            };
+        let mut uniform_data = Vec::new();
+        for (block, uniforms) in &pass.uniforms {
+            let Some(&visibility) = declared.uniform_blocks.get(block) else {
+                continue;
+            };
+            let binding = take_binding(&mut next_binding)?;
+            layout_entries.push(uniform_layout_entry(binding, visibility));
+            uniform_block_bindings.insert(block.clone(), binding);
+            uniform_data.push((binding, pack_uniforms(uniforms)));
+        }
+        let globals_binding = if !pass.uniforms.contains_key("Globals") {
+            if let Some(&visibility) = declared.uniform_blocks.get("Globals") {
+                let binding = take_binding(&mut next_binding)?;
+                layout_entries.push(uniform_layout_entry(binding, visibility));
+                uniform_block_bindings.insert("Globals".to_string(), binding);
+                Some(binding)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let shader_bindings = PassGlslBindings {
+            samplers,
+            uniform_blocks: uniform_block_bindings,
+        };
         let adapted = adapt_pass_shaders(pass, &vertex.source, &fragment.source, &shader_bindings)?;
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -906,13 +957,15 @@ impl CompiledPass {
             cache: None,
         });
 
-        let sampler_info = UniformBuffer::new(
-            device,
-            sampler_info_binding,
-            "bbb-post-effect-sampler-info",
-            &pack_sampler_info([1, 1], &vec![[1, 1]; pass.inputs.len()]),
-            true,
-        );
+        let sampler_info = sampler_info_binding.map(|binding| {
+            UniformBuffer::new(
+                device,
+                binding,
+                "bbb-post-effect-sampler-info",
+                &pack_sampler_info([1, 1], &vec![[1, 1]; pass.inputs.len()]),
+                true,
+            )
+        });
         let uniforms = uniform_data
             .into_iter()
             .map(|(binding, bytes)| {
@@ -925,23 +978,27 @@ impl CompiledPass {
                 )
             })
             .collect();
-        let globals = UniformBuffer::new(
-            device,
-            globals_binding,
-            "bbb-post-effect-globals",
-            &pack_globals(PostEffectGlobals::default(), [1, 1]),
-            true,
-        );
+        let globals = (adapted.uses_globals && !pass.uniforms.contains_key("Globals"))
+            .then_some(globals_binding)
+            .flatten()
+            .map(|binding| {
+                UniformBuffer::new(
+                    device,
+                    binding,
+                    "bbb-post-effect-globals",
+                    &pack_globals(PostEffectGlobals::default(), [1, 1]),
+                    true,
+                )
+            });
         Ok(Self {
             pipeline,
             bind_group_layout,
             inputs: pass.inputs.clone(),
+            bound_inputs,
             output: pass.output.clone(),
-            samplers,
             sampler_info,
             uniforms,
             globals,
-            uses_globals: adapted.uses_globals && !pass.uniforms.contains_key("Globals"),
             cached_bind_group: RefCell::new(None),
         })
     }
@@ -1225,10 +1282,14 @@ fn create_sampler(device: &wgpu::Device, label: &str, bilinear: bool) -> wgpu::S
     })
 }
 
-fn texture_layout_entry(binding: u32, unfilterable: bool) -> wgpu::BindGroupLayoutEntry {
+fn texture_layout_entry(
+    binding: u32,
+    unfilterable: bool,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float {
                 filterable: !unfilterable,
@@ -1240,10 +1301,14 @@ fn texture_layout_entry(binding: u32, unfilterable: bool) -> wgpu::BindGroupLayo
     }
 }
 
-fn sampler_layout_entry(binding: u32, non_filtering: bool) -> wgpu::BindGroupLayoutEntry {
+fn sampler_layout_entry(
+    binding: u32,
+    non_filtering: bool,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Sampler(if non_filtering {
             wgpu::SamplerBindingType::NonFiltering
         } else {
@@ -1253,10 +1318,13 @@ fn sampler_layout_entry(binding: u32, non_filtering: bool) -> wgpu::BindGroupLay
     }
 }
 
-fn uniform_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+fn uniform_layout_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,

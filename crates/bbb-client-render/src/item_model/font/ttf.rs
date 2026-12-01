@@ -87,7 +87,7 @@ impl TtfGlyphSource {
             return Vec::new();
         };
         let mut rgba = vec![0_u8; (bounds.width as usize) * (bounds.height as usize) * 4];
-        let Ok(font) = FontRef::try_from_slice(&self.font_bytes) else {
+        let Ok(font) = FontRef::try_from_slice_and_index(&self.font_bytes, 0) else {
             return rgba;
         };
         let scale = PxScale {
@@ -213,7 +213,7 @@ impl<'a> Face<'a> {
         oversample: f32,
     ) -> Result<Self> {
         validate_sfnt_truetype_tables(bytes)?;
-        let font = FontRef::try_from_slice(bytes)
+        let font = FontRef::try_from_slice_and_index(bytes, 0)
             .map_err(|err| invalid(format!("initialize TrueType face: {err}")))?;
         let units_per_em = font
             .units_per_em()
@@ -276,19 +276,55 @@ impl<'a> Face<'a> {
     }
 }
 
+// Resolves face 0's SFNT offset table: standalone TrueType starts at byte 0, while
+// TrueType Collections (`ttcf`) point to face 0's table directory via `tableDirectoryOffsets[0]`
+// (table record offsets inside a TTC remain file-relative, matching Vanilla FreeType face index 0).
+fn sfnt_directory_offset(bytes: &[u8]) -> Result<usize> {
+    if bytes.len() >= 4 && &bytes[..4] == b"ttcf" {
+        if bytes.len() < 16 {
+            return Err(invalid(
+                "initialize TrueType face: truncated ttc header".to_string(),
+            ));
+        }
+        let major = u16::from_be_bytes([bytes[4], bytes[5]]);
+        let minor = u16::from_be_bytes([bytes[6], bytes[7]]);
+        let num_fonts = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        if !matches!((major, minor), (1, 0) | (2, 0))
+            || num_fonts == 0
+            || 12_usize
+                .checked_add(num_fonts.saturating_mul(4))
+                .is_none_or(|end| end > bytes.len())
+        {
+            return Err(invalid(
+                "initialize TrueType face: invalid ttc header".to_string(),
+            ));
+        }
+        let face0_offset =
+            u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        return Ok(face0_offset);
+    }
+    Ok(0)
+}
+
 fn validate_sfnt_truetype_tables(bytes: &[u8]) -> Result<()> {
-    if bytes.len() < 12 || !matches!(&bytes[..4], [0, 1, 0, 0] | b"true") {
+    let header_offset = sfnt_directory_offset(bytes)?;
+    let header_end = header_offset
+        .checked_add(12)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| invalid("font asset is not in TTF format".to_string()))?;
+    let header = &bytes[header_offset..header_end];
+    if !matches!(&header[..4], [0, 1, 0, 0] | b"true") {
         return Err(invalid("font asset is not in TTF format".to_string()));
     }
-    let num_tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
-    let directory_end = 12_usize
+    let num_tables = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    let directory_end = header_end
         .checked_add(num_tables.saturating_mul(16))
         .filter(|&end| end <= bytes.len())
         .ok_or_else(|| invalid("initialize TrueType face: truncated sfnt directory".to_string()))?;
 
     let mut has_glyf = false;
     let mut cmap_slice: Option<&[u8]> = None;
-    for record in bytes[12..directory_end].as_chunks::<16>().0 {
+    for record in bytes[header_end..directory_end].as_chunks::<16>().0 {
         let tag = &record[0..4];
         let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize;
         let length = u32::from_be_bytes([record[12], record[13], record[14], record[15]]) as usize;

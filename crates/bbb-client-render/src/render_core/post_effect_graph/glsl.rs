@@ -29,16 +29,50 @@ pub struct AdaptedPassShaders {
     pub uses_globals: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct DeclaredPassBindings {
+    pub samplers: BTreeMap<String, wgpu::ShaderStages>,
+    pub uniform_blocks: BTreeMap<String, wgpu::ShaderStages>,
+}
+
+pub fn collect_pass_declared_bindings(
+    vertex_source: &str,
+    fragment_source: &str,
+) -> Result<DeclaredPassBindings> {
+    let mut samplers = BTreeMap::new();
+    for name in collect_sampler_declarations(vertex_source)? {
+        *samplers.entry(name).or_insert(wgpu::ShaderStages::NONE) |= wgpu::ShaderStages::VERTEX;
+    }
+    for name in collect_sampler_declarations(fragment_source)? {
+        *samplers.entry(name).or_insert(wgpu::ShaderStages::NONE) |= wgpu::ShaderStages::FRAGMENT;
+    }
+    let mut uniform_blocks = BTreeMap::new();
+    for name in collect_uniform_blocks(vertex_source)?.into_keys() {
+        *uniform_blocks
+            .entry(name)
+            .or_insert(wgpu::ShaderStages::NONE) |= wgpu::ShaderStages::VERTEX;
+    }
+    for name in collect_uniform_blocks(fragment_source)?.into_keys() {
+        *uniform_blocks
+            .entry(name)
+            .or_insert(wgpu::ShaderStages::NONE) |= wgpu::ShaderStages::FRAGMENT;
+    }
+    Ok(DeclaredPassBindings {
+        samplers,
+        uniform_blocks,
+    })
+}
+
 pub fn adapt_pass_shaders(
     pass: &PostEffectPass,
     vertex_source: &str,
     fragment_source: &str,
     bindings: &PassGlslBindings,
 ) -> Result<AdaptedPassShaders> {
-    let expected_samplers = bindings
-        .samplers
+    let expected_samplers = pass
+        .inputs
         .iter()
-        .map(|binding| binding.source_name.clone())
+        .map(|input| format!("{}Sampler", input.sampler_name()))
         .collect::<BTreeSet<_>>();
     for sampler in &expected_samplers {
         if !is_glsl_identifier(sampler) {
@@ -52,12 +86,25 @@ pub fn adapt_pass_shaders(
         .union(&fragment_samplers)
         .cloned()
         .collect::<BTreeSet<_>>();
-    if declared_samplers != expected_samplers {
+    // Matches Vanilla `GlProgram.setupUniforms`: shaders may omit configured samplers
+    // and uniform blocks, while still rejecting unconfigured sampler declarations.
+    if !declared_samplers.is_subset(&expected_samplers) {
+        let unexpected: Vec<&String> = declared_samplers.difference(&expected_samplers).collect();
         bail!(
-            "post-effect sampler declarations {:?} do not match configured samplers {:?}",
-            declared_samplers,
+            "post-effect shader declares unconfigured samplers {:?} (configured: {:?})",
+            unexpected,
             expected_samplers
         );
+    }
+    let bound_samplers = bindings
+        .samplers
+        .iter()
+        .map(|binding| binding.source_name.as_str())
+        .collect::<BTreeSet<_>>();
+    for sampler in &declared_samplers {
+        if !bound_samplers.contains(sampler.as_str()) {
+            bail!("missing GPU binding for declared post-effect sampler {sampler:?}");
+        }
     }
 
     let expected_blocks = expected_uniform_blocks(pass);
@@ -65,11 +112,6 @@ pub fn adapt_pass_shaders(
     let fragment_blocks = collect_uniform_blocks(fragment_source)?;
     validate_uniform_blocks("vertex", &vertex_blocks, &expected_blocks)?;
     validate_uniform_blocks("fragment", &fragment_blocks, &expected_blocks)?;
-    for block in pass.uniforms.keys() {
-        if !vertex_blocks.contains_key(block) && !fragment_blocks.contains_key(block) {
-            bail!("configured uniform block {block:?} is not declared by either shader stage");
-        }
-    }
     let uses_globals =
         vertex_blocks.contains_key("Globals") || fragment_blocks.contains_key("Globals");
 
@@ -691,7 +733,7 @@ fn is_glsl_identifier(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn strip_glsl_comments(source: &str) -> String {
+pub(crate) fn strip_glsl_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut stripped = bytes.to_vec();
     let mut index = 0;
@@ -975,6 +1017,50 @@ mod tests {
             &bindings,
         )
         .expect("UniformValue name should be treated as metadata when type and order match");
+
+        // Matches Vanilla `GlProgram`: a custom pass shader may omit unused samplers and uniform blocks.
+        let flat_pass = PostEffectPass {
+            vertex_shader: "demo:v".to_string(),
+            fragment_shader: "demo:f".to_string(),
+            inputs: vec![PostEffectInput::Target {
+                sampler_name: "In".to_string(),
+                target: "minecraft:main".to_string(),
+                use_depth_buffer: false,
+                bilinear: false,
+            }],
+            output: "minecraft:main".to_string(),
+            uniforms: BTreeMap::from([(
+                "BlurConfig".to_string(),
+                vec![PostEffectUniform {
+                    name: "Radius".to_string(),
+                    value: PostEffectUniformValue::Float(2.0),
+                }],
+            )]),
+        };
+        let flat_bindings = PassGlslBindings {
+            samplers: Vec::new(),
+            uniform_blocks: BTreeMap::new(),
+        };
+        adapt_pass_shaders(
+            &flat_pass,
+            "#version 330\nvoid main(){gl_Position=vec4(0.0);}\n",
+            "#version 330\nout vec4 fragColor;\nvoid main(){fragColor=vec4(1.0);}\n",
+            &flat_bindings,
+        )
+        .expect("shader omitting unused configured sampler and uniform block should pass");
+
+        let unconfigured = adapt_pass_shaders(
+            &flat_pass,
+            "#version 330\nvoid main(){gl_Position=vec4(0.0);}\n",
+            "#version 330\nuniform sampler2D UnknownSampler;\nout vec4 fragColor;\nvoid main(){fragColor=texture(UnknownSampler,vec2(0.0));}\n",
+            &flat_bindings,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            unconfigured.contains("unconfigured samplers"),
+            "{unconfigured}"
+        );
     }
 
     #[test]

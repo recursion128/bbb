@@ -5,7 +5,7 @@ use bbb_render_types::{CoreShaderSourceProjection, ShaderStage};
 use regex::Regex;
 
 use crate::render_core::post_effect_graph::glsl::{
-    adapt_combined_samplers, replace_identifier, require_webgpu_glsl_version,
+    adapt_combined_samplers, replace_identifier, require_webgpu_glsl_version, strip_glsl_comments,
     wrap_vertex_main_for_webgpu, SamplerBinding,
 };
 
@@ -1042,24 +1042,40 @@ fn bind_optional_declaration(
     (storage, field_type, name, location, required): (&str, &str, &str, u32, bool),
 ) -> Result<String> {
     let pattern = Regex::new(&format!(
-        r"(?m)^[ \t]*(?:layout\s*\([^\r\n)]*\)\s*)?{}[ \t]+{}[ \t]+{}[ \t]*;[ \t\r]*$",
+        r"(?m)^[ \t]*(?P<decl>(?:layout\s*\([^)]*\)\s*)?{}\s+{}\s+{}\s*;)[ \t\r]*$",
         regex::escape(storage),
         regex::escape(field_type),
         regex::escape(name)
     ))
     .context("compile terrain stage declaration adapter")?;
-    if !pattern.is_match(source) {
+    // Match against a comment-stripped view so trailing `//` and `/* ... */` comments on
+    // declarations are tolerated (and commented-out declarations are ignored).
+    let stripped = strip_glsl_comments(source);
+    let Some(captures) = pattern.captures(&stripped) else {
         if required {
             bail!("terrain shader is missing required {storage} {field_type} {name}");
         }
         return Ok(source.to_string());
+    };
+    let decl = captures.name("decl").expect("declaration span capture");
+    let mut output = String::with_capacity(source.len() + 24);
+    output.push_str(&source[..decl.start()]);
+    output.push_str(&format!(
+        "layout(location = {location}) {storage} {field_type} {name};"
+    ));
+    output.push_str(&source[decl.end()..]);
+    Ok(output)
+}
+
+fn remove_spans(source: &str, spans: impl IntoIterator<Item = std::ops::Range<usize>>) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for span in spans {
+        output.push_str(&source[cursor..span.start]);
+        cursor = span.end;
     }
-    Ok(pattern
-        .replace(
-            source,
-            format!("layout(location = {location}) {storage} {field_type} {name};"),
-        )
-        .into_owned())
+    output.push_str(&source[cursor..]);
+    output
 }
 
 #[cfg(test)]

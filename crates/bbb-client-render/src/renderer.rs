@@ -481,7 +481,8 @@ pub(crate) const RENDERER_MEMORY_HINTS: wgpu::MemoryHints = wgpu::MemoryHints::M
 
 pub(crate) fn renderer_device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let adapter_features = adapter.features();
-    let mut features = optional_gpu_timing_features(adapter_features);
+    let mut features = optional_gpu_timing_features(adapter_features)
+        | (adapter_features & wgpu::Features::FLOAT32_FILTERABLE);
     if adapter
         .get_downlevel_capabilities()
         .flags

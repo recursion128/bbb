@@ -1604,3 +1604,373 @@ fn post_effect_graph_caches_pass_bind_groups_across_frames_and_invalidates_on_re
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn bilinear_depth_post_effect_compiles_with_and_without_float32_filterable() {
+    let Some((device, queue)) = request_test_device() else {
+        return;
+    };
+    assert!(
+        !device
+            .features()
+            .contains(wgpu::Features::FLOAT32_FILTERABLE),
+        "baseline test device requests empty features"
+    );
+
+    let root = unique_temp_dir("post-effect-bilinear-depth");
+    write_text(
+        &asset(&root, "demo", "post_effect/depth_bilinear.json"),
+        r#"{
+          "targets": {"demo:swap": {}},
+          "passes": [{
+            "vertex_shader": "demo:core/fullscreen",
+            "fragment_shader": "demo:post/depth_read",
+            "inputs": [
+              {
+                "sampler_name": "MainDepth",
+                "target": "minecraft:main",
+                "use_depth_buffer": true,
+                "bilinear": true
+              }
+            ],
+            "output": "demo:swap"
+          }]
+        }"#,
+    );
+    write_screenquad(&root);
+    write_text(
+        &asset(&root, "demo", "shaders/post/depth_read.fsh"),
+        r#"#version 330
+uniform sampler2D MainDepthSampler;
+in vec2 texCoord;
+out vec4 fragColor;
+void main() {
+    float d = texture(MainDepthSampler, texCoord).r;
+    fragColor = vec4(d, d, d, 1.0);
+}
+"#,
+    );
+    let catalog = PostEffectCatalog::load(&fixture_roots(&root)).unwrap();
+    let projection = catalog.renderer_projection();
+
+    // Without FLOAT32_FILTERABLE, bilinear depth degrades cleanly to nearest sampling.
+    let generation =
+        PostEffectGraphGeneration::new(&device, &queue, TEST_FORMAT, 4, 4, &projection)
+            .expect("bilinear depth graph should compile without FLOAT32_FILTERABLE");
+    let main_color = create_test_target(&device, "bbb-bilinear-depth-main-color");
+    let main_depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("bbb-bilinear-depth-main-depth"),
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let main_color_view = main_color.create_view(&wgpu::TextureViewDescriptor::default());
+    let main_depth_view = main_depth.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("bbb-bilinear-depth-test"),
+    });
+    let external = [(
+        "minecraft:main",
+        PostEffectExternalTarget {
+            color: &main_color_view,
+            depth: Some(&main_depth_view),
+            size: [4, 4],
+        },
+    )];
+    assert_eq!(
+        generation
+            .execute_with_targets(
+                &device,
+                &queue,
+                &mut encoder,
+                "demo:depth_bilinear",
+                &external,
+                PostEffectGlobals::default(),
+            )
+            .unwrap(),
+        1
+    );
+    queue.submit(Some(encoder.finish()));
+
+    // With renderer_device_features (requesting FLOAT32_FILTERABLE when adapter supports it),
+    // the same graph also compiles and executes cleanly.
+    if let Some(renderer) = crate::Renderer::new_offscreen(4, 4) {
+        let gen_with_features = PostEffectGraphGeneration::new(
+            &renderer.device,
+            &renderer.queue,
+            TEST_FORMAT,
+            4,
+            4,
+            &projection,
+        )
+        .expect("bilinear depth graph should compile on renderer device");
+        assert!(gen_with_features.contains_graph("demo:depth_bilinear"));
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unused_configured_samplers_above_device_limit_compile_and_preserve_sampler_info() {
+    let Some((device, queue)) = request_test_device() else {
+        return;
+    };
+    let limit = device.limits().max_sampled_textures_per_shader_stage as usize;
+    let input_count = limit + 1;
+    let inputs = (0..input_count)
+        .map(|index| format!(r#"{{"sampler_name":"In{index}","target":"minecraft:main"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let size_fields = (0..input_count)
+        .map(|index| format!("    vec2 In{index}Size;"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let root = unique_temp_dir("post-effect-unused-samplers-over-limit");
+    write_text(
+        &asset(&root, "demo", "post_effect/sparse.json"),
+        &format!(
+            r#"{{
+              "targets": {{"demo:swap": {{}}}},
+              "passes": [{{
+                "vertex_shader": "demo:core/fullscreen",
+                "fragment_shader": "demo:post/sparse",
+                "inputs": [{inputs}],
+                "output": "demo:swap"
+              }}]
+            }}"#
+        ),
+    );
+    write_screenquad(&root);
+    write_text(
+        &asset(&root, "demo", "shaders/post/sparse.fsh"),
+        &format!(
+            r#"#version 330
+uniform sampler2D In0Sampler;
+layout(std140) uniform SamplerInfo {{
+    vec2 OutSize;
+{size_fields}
+}};
+in vec2 texCoord;
+out vec4 fragColor;
+void main() {{
+    vec4 src = texture(In0Sampler, texCoord);
+    fragColor = vec4(src.r, In{last}Size.x / 4.0, OutSize.y / 4.0, 1.0);
+}}
+"#,
+            last = input_count - 1
+        ),
+    );
+    let catalog = PostEffectCatalog::load(&fixture_roots(&root)).unwrap();
+    let generation = PostEffectGraphGeneration::new(
+        &device,
+        &queue,
+        TEST_FORMAT,
+        4,
+        4,
+        &catalog.renderer_projection(),
+    )
+    .expect("pass with unused configured samplers above device limit must compile");
+
+    let source = create_test_target(&device, "bbb-sparse-source");
+    let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+    let external = [(
+        "minecraft:main",
+        PostEffectExternalTarget {
+            color: &source_view,
+            depth: None,
+            size: [4, 4],
+        },
+    )];
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("bbb-sparse-pass-test"),
+    });
+    assert_eq!(
+        generation
+            .execute_with_targets(
+                &device,
+                &queue,
+                &mut encoder,
+                "demo:sparse",
+                &external,
+                PostEffectGlobals::default(),
+            )
+            .unwrap(),
+        1
+    );
+    queue.submit(Some(encoder.finish()));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn per_stage_sampler_visibility_and_unbound_self_target_compile_and_execute() {
+    let Some((device, queue)) = request_test_device() else {
+        return;
+    };
+    let limit = device.limits().max_sampled_textures_per_shader_stage as usize;
+    let per_stage = (limit / 2) + 1;
+    assert!(per_stage <= limit && per_stage * 2 > limit);
+
+    let mut inputs = (0..per_stage)
+        .map(|i| format!(r#"{{"sampler_name":"V{i}","target":"minecraft:main"}}"#))
+        .chain(
+            (0..per_stage)
+                .map(|i| format!(r#"{{"sampler_name":"F{i}","target":"minecraft:main"}}"#)),
+        )
+        .collect::<Vec<_>>();
+    // Also list the output target as an unbound input solely for SamplerInfo dimensions.
+    inputs.push(r#"{"sampler_name":"SwapMeta","target":"demo:swap"}"#.to_string());
+    let inputs_json = inputs.join(",");
+
+    let v_decls = (0..per_stage)
+        .map(|i| format!("uniform sampler2D V{i}Sampler;"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let v_sum = (0..per_stage)
+        .map(|i| format!("textureLod(V{i}Sampler, uv, 0.0)"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let f_decls = (0..per_stage)
+        .map(|i| format!("uniform sampler2D F{i}Sampler;"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let f_sum = (0..per_stage)
+        .map(|i| format!("texture(F{i}Sampler, texCoord)"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let size_fields = (0..per_stage)
+        .map(|i| format!("    vec2 V{i}Size;"))
+        .chain((0..per_stage).map(|i| format!("    vec2 F{i}Size;")))
+        .chain(std::iter::once("    vec2 SwapMetaSize;".to_string()))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let root = unique_temp_dir("post-effect-per-stage-and-self-meta");
+    write_text(
+        &asset(&root, "demo", "post_effect/split_stages.json"),
+        &format!(
+            r#"{{
+              "targets": {{"demo:swap": {{}}}},
+              "passes": [{{
+                "vertex_shader": "demo:post/split_stages",
+                "fragment_shader": "demo:post/split_stages",
+                "inputs": [{inputs_json}],
+                "output": "demo:swap"
+              }}]
+            }}"#
+        ),
+    );
+    write_text(
+        &asset(&root, "demo", "shaders/post/split_stages.vsh"),
+        &format!(
+            r#"#version 330
+{v_decls}
+out vec2 texCoord;
+out vec4 vTint;
+void main() {{
+    vec2 uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(uv * vec2(2, 2) + vec2(-1, -1), 0, 1);
+    texCoord = uv;
+    vTint = ({v_sum}) * (1.0 / {per_stage}.0);
+}}
+"#
+        ),
+    );
+    write_text(
+        &asset(&root, "demo", "shaders/post/split_stages.fsh"),
+        &format!(
+            r#"#version 330
+{f_decls}
+layout(std140) uniform SamplerInfo {{
+    vec2 OutSize;
+{size_fields}
+}};
+in vec2 texCoord;
+in vec4 vTint;
+out vec4 fragColor;
+void main() {{
+    vec4 fTint = ({f_sum}) * (1.0 / {per_stage}.0);
+    fragColor = vec4(vTint.r, fTint.g, SwapMetaSize.x / 4.0, 1.0);
+}}
+"#
+        ),
+    );
+    let catalog = PostEffectCatalog::load(&fixture_roots(&root)).unwrap();
+    let generation = PostEffectGraphGeneration::new(
+        &device,
+        &queue,
+        TEST_FORMAT,
+        4,
+        4,
+        &catalog.renderer_projection(),
+    )
+    .expect("per-stage split samplers and unbound self target must compile cleanly");
+
+    let source = create_test_target(&device, "bbb-split-stages-source");
+    let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+    let external = [(
+        "minecraft:main",
+        PostEffectExternalTarget {
+            color: &source_view,
+            depth: None,
+            size: [4, 4],
+        },
+    )];
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("bbb-split-stages-test"),
+    });
+    assert_eq!(
+        generation
+            .execute_with_targets(
+                &device,
+                &queue,
+                &mut encoder,
+                "demo:split_stages",
+                &external,
+                PostEffectGlobals::default(),
+            )
+            .unwrap(),
+        1
+    );
+    queue.submit(Some(encoder.finish()));
+
+    // Binding the output target as an active shader sampler must still be rejected.
+    write_text(
+        &asset(&root, "demo", "shaders/post/split_stages.fsh"),
+        r#"#version 330
+uniform sampler2D SwapMetaSampler;
+in vec2 texCoord;
+in vec4 vTint;
+out vec4 fragColor;
+void main() {
+    fragColor = texture(SwapMetaSampler, texCoord) + vTint * 0.0;
+}
+"#,
+    );
+    let bad_catalog = PostEffectCatalog::load(&fixture_roots(&root)).unwrap();
+    let error = match PostEffectGraphGeneration::new(
+        &device,
+        &queue,
+        TEST_FORMAT,
+        4,
+        4,
+        &bad_catalog.renderer_projection(),
+    ) {
+        Ok(_) => panic!("actively sampling the pass output target must still be rejected"),
+        Err(error) => error,
+    };
+    assert!(
+        format!("{error:#}").contains("samples and renders the same target demo:swap"),
+        "expected self-feedback error, got {error:#}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

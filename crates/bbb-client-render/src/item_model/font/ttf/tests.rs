@@ -274,3 +274,44 @@ fn java_rounding_matches_provider_transform() {
     assert_eq!(java_round_float(2.5), 3);
     assert_eq!(java_round_float(-2.5), -2);
 }
+
+fn wrap_as_ttc(ttf: &[u8]) -> Vec<u8> {
+    const TTC_HEADER_LEN: u32 = 16;
+    let mut ttc = Vec::with_capacity(TTC_HEADER_LEN as usize + ttf.len());
+    ttc.extend_from_slice(b"ttcf");
+    ttc.extend_from_slice(&1_u16.to_be_bytes());
+    ttc.extend_from_slice(&0_u16.to_be_bytes());
+    ttc.extend_from_slice(&1_u32.to_be_bytes());
+    ttc.extend_from_slice(&TTC_HEADER_LEN.to_be_bytes());
+    let mut face = ttf.to_vec();
+    let num_tables = u16::from_be_bytes([face[4], face[5]]) as usize;
+    for index in 0..num_tables {
+        let offset_pos = 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(face[offset_pos..offset_pos + 4].try_into().unwrap());
+        face[offset_pos..offset_pos + 4].copy_from_slice(&(offset + TTC_HEADER_LEN).to_be_bytes());
+    }
+    ttc.extend_from_slice(&face);
+    ttc
+}
+
+#[test]
+fn truetype_collection_loads_and_rasterizes_face_zero() {
+    let def = definition(10.0, 1.0, [0.0, 0.0], "");
+    let standalone = build(&fixture_ttf(), &def).unwrap();
+    let ttc_bytes = wrap_as_ttc(&fixture_ttf());
+    let collection = build(&ttc_bytes, &def).unwrap();
+
+    assert_eq!(collection.glyphs, standalone.glyphs);
+    let (index, _) = glyph_with_index(&collection, 'A');
+    assert_eq!(
+        collection.rasterize_glyph_rgba(index),
+        standalone.rasterize_glyph_rgba(index)
+    );
+
+    let bad_ttc = wrap_as_ttc(&fixture_ttf_with(FixtureSpec {
+        glyf: false,
+        cmap: CmapKind::WindowsUnicodeBmp,
+    }));
+    let err = build(&bad_ttc, &def).unwrap_err();
+    assert!(err.is::<TtfProviderInvalid>(), "{err:#}");
+}
