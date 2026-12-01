@@ -103,6 +103,7 @@ pub(super) fn apply_block_entity_crumbling(
 }
 
 pub(super) fn block_entity_model_accepts_crumbling(kind: EntityModelKind) -> bool {
+    // Includes `CopperGolemStatueBlockRenderer.java:62-78` (`state.breakProgress`).
     matches!(
         kind,
         EntityModelKind::Chest { .. }
@@ -114,6 +115,7 @@ pub(super) fn block_entity_model_accepts_crumbling(kind: EntityModelKind) -> boo
             | EntityModelKind::EnchantingBook
             | EntityModelKind::LecternBook
             | EntityModelKind::SkullBlock { .. }
+            | EntityModelKind::CopperGolemStatueBlock { .. }
             | EntityModelKind::Conduit {
                 part: ConduitModelPart::Shell | ConduitModelPart::Cage
             }

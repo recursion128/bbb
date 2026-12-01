@@ -539,13 +539,16 @@ impl WorldStore {
         if !self.client_chat.presentation.hide_matched_names {
             return false;
         }
-        let Some(open) = content.find('<') else {
+        // `ChatListener.java:231-235`, `StringDecomposer.java:143-150`: strip
+        // legacy `§` formatting codes before extracting `<sender>`.
+        let plain = strip_legacy_formatting_codes(content);
+        let Some(open) = plain.find('<') else {
             return false;
         };
-        let Some(close_offset) = content[open + 1..].find('>') else {
+        let Some(close_offset) = plain[open + 1..].find('>') else {
             return false;
         };
-        let name = &content[open + 1..open + 1 + close_offset];
+        let name = &plain[open + 1..open + 1 + close_offset];
         // Vanilla `ChatListener.guessChatUUID` resolves the mention through
         // `PlayerSocialManager.getDiscoveredUUID`, which keeps every name ever
         // seen in a player-info add — so a hidden player stays matched after
@@ -1477,6 +1480,26 @@ fn prune_deleted_chat_messages(deleted: &mut Vec<DeletedChatState>) {
         let overflow = deleted.len() - MAX_DELETED_CHAT_MESSAGES;
         deleted.drain(..overflow);
     }
+}
+
+/// Strips legacy `§` formatting code pairs (`StringDecomposer.java:84-104`,
+/// `:143-150`) before matching `<name>` mentions in system chat.
+fn strip_legacy_formatting_codes(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('§') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '§' {
+            if chars.next().is_none() {
+                break;
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 #[cfg(test)]

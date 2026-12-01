@@ -73,7 +73,8 @@ pub(super) fn fill_entity_shadow_render_sources(
         if !origin.x.is_finite() || !origin.y.is_finite() || !origin.z.is_finite() {
             continue;
         }
-        let radius = radius.clamp(0.0, 16.0);
+        // `EntityRenderer.java:273-283`: `vanilla_shadow_radius` already caps
+        // the radius at `32.0` (used directly for bounds and shadow mesh).
         let x0 = (origin.x - f64::from(radius)).floor() as i32;
         let x1 = (origin.x + f64::from(radius)).floor() as i32;
         let z0 = (origin.z - f64::from(radius)).floor() as i32;

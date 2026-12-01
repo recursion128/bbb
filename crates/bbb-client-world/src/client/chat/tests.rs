@@ -906,6 +906,25 @@ fn reset_chat_preserves_startup_presentation_options() {
 }
 
 #[test]
+fn hide_matched_names_strips_legacy_formatting_around_sender() {
+    let mut store = WorldStore::new();
+    let alice = Uuid::from_u128(77);
+    add_player_without_session(&mut store, alice);
+    store.set_chat_presentation_config(ChatPresentationConfig {
+        visibility: ChatVisibilityState::Full,
+        only_show_secure: false,
+        hide_matched_names: true,
+        message_delay_millis: 0,
+        hidden_players: vec![alice],
+        blocked_players: Vec::new(),
+    });
+    store.push_server_system_chat_message("<§aAlice§r> hello");
+    assert!(store.client_chat().messages.is_empty());
+    store.push_server_system_chat_message("<§bBob§r> hello");
+    assert_eq!(store.client_chat().messages.len(), 1);
+}
+
+#[test]
 fn publication_snapshot_isolates_chat_delivery_queue_and_social_history() {
     let mut store = WorldStore::new();
     store.push_server_system_chat_message("generation a");

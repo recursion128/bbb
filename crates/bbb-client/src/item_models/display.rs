@@ -5,7 +5,7 @@ use bbb_client_render::item_model::NativeItemRuntime;
 use bbb_client_render::{
     bake_display_text_surface, CameraPose, DisplayTextSurface, ItemModelAssetIdentity,
     ItemModelAssetSource, ItemModelAtlasKind, ItemModelDrawTarget, ItemModelFoil,
-    ItemModelGeometryClass, ItemModelQuad, ItemModelResidencyFrame, WorldTextRun,
+    ItemModelGeometryClass, ItemModelQuad, ItemModelResidencyFrame,
     ITEM_MODEL_NO_OVERLAY,
 };
 use bbb_client_world::{
@@ -91,7 +91,9 @@ pub(crate) fn display_entity_item_models(
                 else {
                     continue;
                 };
-                let runs = display_text_runs(text.styled());
+                // `DisplayRenderer.java:216`: resolve translatable text-display
+                // components against the active language before baking glyphs.
+                let runs = crate::component_text::localized_world_component_runs(text, item_runtime);
                 models.text_surfaces.extend(bake_display_text_surface(
                     source.entity_id,
                     submit_sequence as u64,
@@ -112,7 +114,8 @@ pub(crate) fn display_entity_item_models(
     models
 }
 
-fn display_text_runs(runs: &[bbb_protocol::StyledTextRun]) -> Vec<WorldTextRun> {
+#[cfg(test)]
+fn display_text_runs(runs: &[bbb_protocol::StyledTextRun]) -> Vec<bbb_client_render::WorldTextRun> {
     // `DisplayRenderer.TextDisplayRenderer.splitLines` measures and wraps with
     // `font.split(Component, width)` and draws the resulting sequences
     // so both sides read this resolved list.

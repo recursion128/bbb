@@ -159,7 +159,13 @@ impl MusicRuntime {
         };
 
         let env_attributes = camera_environment_attributes(world);
-        let target_gain = music_volume_from_attributes(env_attributes.as_ref());
+        // `Minecraft.java:2596-2603`, `WinScreen.java:323`: screens that supply
+        // background music use environmental music gain `1.0`.
+        let target_gain = if self.win_screen.is_some() {
+            1.0
+        } else {
+            music_volume_from_attributes(env_attributes.as_ref())
+        };
         if self.current_music.is_some()
             && self.current_gain != target_gain
             && !self.fade_playing(world, target_gain, observation, audio)
@@ -1112,5 +1118,18 @@ mod tests {
                 },
             },
         }));
+    }
+
+    #[test]
+    fn end_credits_music_ignores_zero_world_music_volume_attenuation() {
+        let mut world = world_in_dimension(END_DIMENSION, 2);
+        let mut runtime = MusicRuntime::default();
+        let mut audio = RecordingAudio::default();
+        runtime.current_gain = 0.0;
+        runtime.set_win_screen(Some(1));
+        // Tick 1 starts credits music; tick 2 fades up toward 1.0 rather than stopping.
+        runtime.advance_for_ticks(&mut world, 1, 2, &mut audio);
+        assert_eq!(runtime.current_music.as_deref(), Some(CREDITS_MUSIC_EVENT));
+        assert!(runtime.current_gain > STOP_GAIN_THRESHOLD);
     }
 }

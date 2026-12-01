@@ -1,13 +1,14 @@
 use crate::{
-    section_block_index, terrain::block_name_is_leaves, ChunkColumn, ChunkPos, HeightmapData,
-    RegistrySet, TerrainMaterialClass, WorldDimension, WorldStore,
+    block_name_is_air, section_block_index, terrain::block_name_is_leaves, ChunkColumn, ChunkPos,
+    HeightmapData, RegistrySet, WorldDimension, WorldStore,
 };
 
 use crate::palette::packed_long_len;
 
 pub(super) use bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID;
 use bbb_protocol::heightmap_types::{
-    vanilla_heightmap_type, HeightmapUsage, VANILLA_HEIGHTMAP_TYPES,
+    vanilla_heightmap_type, HeightmapUsage, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_TYPES, VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
 };
 
 const VANILLA_HEIGHTMAP_KIND_COUNT: usize = VANILLA_HEIGHTMAP_TYPES.len();
@@ -101,6 +102,19 @@ pub(super) fn chunk_heightmap_first_available(
     heightmap_first_available(heightmap, dimension, index)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeightmapPredicate {
+    /// `Heightmap.NOT_AIR` (`Heightmap.java:30`, `:146`).
+    WorldSurface,
+    /// `Heightmap.MATERIAL_MOTION_BLOCKING` (`Heightmap.java:31`, `:148`).
+    OceanFloor,
+    /// `Heightmap.Types.MOTION_BLOCKING` (`Heightmap.java:149`).
+    MotionBlocking,
+    /// `Heightmap.Types.MOTION_BLOCKING_NO_LEAVES` (`Heightmap.java:150-155`).
+    MotionBlockingNoLeaves,
+}
+
+/// Updates all four live heightmaps on a block change (`LevelChunk.java:285-288`).
 pub(super) fn update_motion_blocking_heightmaps_for_block(
     chunk: &mut ChunkColumn,
     dimension: WorldDimension,
@@ -110,34 +124,45 @@ pub(super) fn update_motion_blocking_heightmaps_for_block(
     local_z: u8,
     block_state_id: i32,
 ) {
-    update_motion_blocking_heightmap_for_kind(
-        chunk,
-        dimension,
-        registries,
-        (local_x, y, local_z),
-        block_state_id,
-        VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
-        false,
-    );
-    update_motion_blocking_heightmap_for_kind(
-        chunk,
-        dimension,
-        registries,
-        (local_x, y, local_z),
-        block_state_id,
-        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
-        true,
-    );
+    let column = (local_x, y, local_z);
+    for (kind_id, predicate) in [
+        (
+            VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+            HeightmapPredicate::MotionBlocking,
+        ),
+        (
+            VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+            HeightmapPredicate::MotionBlockingNoLeaves,
+        ),
+        (
+            VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID,
+            HeightmapPredicate::OceanFloor,
+        ),
+        (
+            VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
+            HeightmapPredicate::WorldSurface,
+        ),
+    ] {
+        update_heightmap_for_kind(
+            chunk,
+            dimension,
+            registries,
+            column,
+            block_state_id,
+            kind_id,
+            predicate,
+        );
+    }
 }
 
-fn update_motion_blocking_heightmap_for_kind(
+fn update_heightmap_for_kind(
     chunk: &mut ChunkColumn,
     dimension: WorldDimension,
     registries: &RegistrySet,
     column: (u8, i32, u8),
     block_state_id: i32,
     kind_id: i32,
-    exclude_leaves: bool,
+    predicate: HeightmapPredicate,
 ) {
     let (local_x, y, local_z) = column;
     let index = heightmap_index(local_x, local_z);
@@ -171,7 +196,7 @@ fn update_motion_blocking_heightmap_for_kind(
         return;
     }
 
-    if block_state_id_blocks_motion_or_fluid(registries, block_state_id, exclude_leaves) {
+    if block_state_matches_heightmap(registries, block_state_id, predicate) {
         if y >= first_available {
             set_heightmap_first_available(
                 &mut chunk.heightmaps[heightmap_index],
@@ -185,14 +210,14 @@ fn update_motion_blocking_heightmap_for_kind(
         let next_height = ((dimension.min_y)..y)
             .rev()
             .find(|candidate_y| {
-                chunk_block_at_blocks_motion_or_fluid(
+                chunk_block_at_matches_heightmap(
                     chunk,
                     dimension,
                     registries,
                     local_x,
                     *candidate_y,
                     local_z,
-                    exclude_leaves,
+                    predicate,
                 )
             })
             .map(|candidate_y| candidate_y + 1)
@@ -221,14 +246,14 @@ fn heightmap_first_available(
     dimension.min_y.checked_add(raw)
 }
 
-fn chunk_block_at_blocks_motion_or_fluid(
+fn chunk_block_at_matches_heightmap(
     chunk: &ChunkColumn,
     dimension: WorldDimension,
     registries: &RegistrySet,
     local_x: u8,
     y: i32,
     local_z: u8,
-    exclude_leaves: bool,
+    predicate: HeightmapPredicate,
 ) -> bool {
     if !dimension.contains_y(y) {
         return false;
@@ -245,32 +270,57 @@ fn chunk_block_at_blocks_motion_or_fluid(
     let Some(block_value) = section.block_states.value_at(block_index) else {
         return false;
     };
-    block_state_id_blocks_motion_or_fluid(registries, block_value.global_id, exclude_leaves)
+    block_state_matches_heightmap(registries, block_value.global_id, predicate)
 }
 
-fn block_state_id_blocks_motion_or_fluid(
+fn block_state_matches_heightmap(
     registries: &RegistrySet,
     block_state_id: i32,
-    exclude_leaves: bool,
+    predicate: HeightmapPredicate,
 ) -> bool {
     if let Some((spec, _)) = registries
         .content_registry
         .0
         .block_by_state_id(block_state_id)
     {
-        return spec.full_cube_collision;
+        return match predicate {
+            HeightmapPredicate::WorldSurface => true,
+            HeightmapPredicate::OceanFloor
+            | HeightmapPredicate::MotionBlocking
+            | HeightmapPredicate::MotionBlockingNoLeaves => spec.full_cube_collision,
+        };
     }
-    if bbb_protocol::block_state_types::vanilla_block_state_name(block_state_id).is_none() {
+    let Some(block_name) = bbb_protocol::block_state_types::vanilla_block_state_name(block_state_id)
+    else {
         return true;
+    };
+    match predicate {
+        HeightmapPredicate::WorldSurface => !block_name_is_air(block_name),
+        HeightmapPredicate::OceanFloor => vanilla_block_state_blocks_motion(block_state_id, block_name),
+        HeightmapPredicate::MotionBlocking => {
+            vanilla_block_state_blocks_motion(block_state_id, block_name)
+                || vanilla_block_state_has_fluid(block_state_id)
+        }
+        HeightmapPredicate::MotionBlockingNoLeaves => {
+            !block_name_is_leaves(block_name)
+                && (vanilla_block_state_blocks_motion(block_state_id, block_name)
+                    || vanilla_block_state_has_fluid(block_state_id))
+        }
     }
-    let block = crate::BlockView::of_state(crate::BlockPos { x: 0, y: 0, z: 0 }, block_state_id);
-    if exclude_leaves && block.block_name.is_some_and(block_name_is_leaves) {
-        return false;
-    }
-    !matches!(
-        block.material,
-        TerrainMaterialClass::Empty | TerrainMaterialClass::Invisible
-    ) || block.fluid.is_some()
+}
+
+/// Vanilla `BlockBehaviour.BlockStateBase.blocksMotion` (`BlockBehaviour.java:540-543`).
+fn vanilla_block_state_blocks_motion(block_state_id: i32, block_name: &str) -> bool {
+    block_name != "minecraft:cobweb"
+        && block_name != "minecraft:bamboo_sapling"
+        && bbb_protocol::block_state_types::vanilla_block_state_support_facts(block_state_id)
+            .is_some_and(|facts| facts.legacy_solid())
+}
+
+fn vanilla_block_state_has_fluid(block_state_id: i32) -> bool {
+    crate::BlockView::of_state(crate::BlockPos { x: 0, y: 0, z: 0 }, block_state_id)
+        .fluid
+        .is_some()
 }
 
 fn set_heightmap_first_available(
@@ -365,4 +415,109 @@ fn set_heightmap_value(
 
 fn is_vanilla_final_heightmap(kind_id: i32) -> bool {
     vanilla_heightmap_type(kind_id).is_some_and(|entry| entry.usage != HeightmapUsage::Worldgen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChunkSection, ChunkState, PaletteDomain, PaletteKind, PalettedContainerData};
+    use std::collections::BTreeMap;
+
+    fn single_section_chunk() -> ChunkColumn {
+        let air = crate::vanilla_air_block_state_id();
+        ChunkColumn {
+            pos: ChunkPos { x: 0, z: 0 },
+            state: ChunkState::Decoded,
+            sections: vec![std::sync::Arc::new(ChunkSection {
+                non_empty_block_count: 0,
+                fluid_count: 0,
+                block_states: PalettedContainerData {
+                    domain: PaletteDomain::BlockStates,
+                    bits_per_entry: 0,
+                    palette_kind: PaletteKind::SingleValue,
+                    palette_global_ids: vec![air],
+                    packed_data: Vec::new(),
+                    entry_count: 4096,
+                },
+                biomes: PalettedContainerData {
+                    domain: PaletteDomain::Biomes,
+                    bits_per_entry: 0,
+                    palette_kind: PaletteKind::SingleValue,
+                    palette_global_ids: vec![0],
+                    packed_data: Vec::new(),
+                    entry_count: 64,
+                },
+            })],
+            heightmaps: Vec::new(),
+            block_entities: std::sync::Arc::default(),
+            light: crate::LightData::default(),
+        }
+    }
+
+    #[test]
+    fn world_surface_updates_on_place_and_break_and_cobweb_excludes_motion_blocking() {
+        let mut world = WorldStore::new();
+        world.dimension = WorldDimension {
+            min_y: 0,
+            height: 16,
+        };
+        world.insert_decoded_chunk(single_section_chunk());
+
+        let empty = BTreeMap::new();
+        let air = crate::vanilla_air_block_state_id();
+        let stone = crate::vanilla_block_state_id("minecraft:stone", &empty).unwrap();
+        let glass = crate::vanilla_block_state_id("minecraft:red_stained_glass", &empty).unwrap();
+        let cobweb = crate::vanilla_block_state_id("minecraft:cobweb", &empty).unwrap();
+        let update = |y: i32, block_state_id: i32| bbb_protocol::packets::BlockUpdate {
+            pos: bbb_protocol::packets::BlockPos { x: 1, y, z: 3 },
+            block_state_id,
+        };
+
+        assert!(world.apply_block_update(update(2, stone)));
+        let sampler = world
+            .chunk_heightmap_sampler(ChunkPos { x: 0, z: 0 })
+            .unwrap();
+        assert_eq!(
+            sampler.first_available(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, 1, 3),
+            Some(3)
+        );
+        assert_eq!(
+            sampler.first_available(VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 1, 3),
+            Some(3)
+        );
+
+        // Placing stained glass above original surface raises WORLD_SURFACE (F-317).
+        assert!(world.apply_block_update(update(10, glass)));
+        let sampler = world
+            .chunk_heightmap_sampler(ChunkPos { x: 0, z: 0 })
+            .unwrap();
+        assert_eq!(
+            sampler.first_available(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, 1, 3),
+            Some(11)
+        );
+
+        // Breaking stained glass rescans WORLD_SURFACE downward to stone.
+        assert!(world.apply_block_update(update(10, air)));
+        let sampler = world
+            .chunk_heightmap_sampler(ChunkPos { x: 0, z: 0 })
+            .unwrap();
+        assert_eq!(
+            sampler.first_available(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, 1, 3),
+            Some(3)
+        );
+
+        // Placing cobweb above stone raises WORLD_SURFACE but NOT MOTION_BLOCKING (F-355).
+        assert!(world.apply_block_update(update(12, cobweb)));
+        let sampler = world
+            .chunk_heightmap_sampler(ChunkPos { x: 0, z: 0 })
+            .unwrap();
+        assert_eq!(
+            sampler.first_available(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, 1, 3),
+            Some(13)
+        );
+        assert_eq!(
+            sampler.first_available(VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 1, 3),
+            Some(3)
+        );
+    }
 }

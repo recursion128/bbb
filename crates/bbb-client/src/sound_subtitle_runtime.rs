@@ -16,6 +16,7 @@ const MAX_DISPLAY_TIME: Duration = Duration::from_secs(30);
 pub(crate) struct SoundSubtitleRuntime {
     groups: Vec<SoundSubtitleGroup>,
     last_max_age: Option<Duration>,
+    last_listener_position: Option<[f64; 3]>,
 }
 
 #[derive(Debug)]
@@ -46,19 +47,21 @@ impl SoundSubtitleRuntime {
             position: event.position,
             played_at: now,
         };
+        let max_age = self.last_max_age.unwrap_or(MAX_DISPLAY_TIME);
         if let Some(group) = self
             .groups
             .iter_mut()
             .find(|group| group.subtitle_key == subtitle_key)
         {
-            group
-                .locations
-                .retain(|existing| existing.position != location.position);
-            push_bounded_location(&mut group.locations, location);
+            // `SubtitleOverlay.java:151-182`: expire old instances before
+            // bounded admission and preserve nearby active sources.
+            group.locations.retain(|existing| {
+                existing.position != location.position && age_at(now, existing.played_at) <= max_age
+            });
+            push_bounded_location(&mut group.locations, location, self.last_listener_position);
             return;
         }
         if self.groups.len() == MAX_SUBTITLE_GROUPS {
-            let max_age = self.last_max_age.unwrap_or(MAX_DISPLAY_TIME);
             self.prune_expired(now, max_age);
         }
         if self.groups.len() == MAX_SUBTITLE_GROUPS {
@@ -94,6 +97,7 @@ impl SoundSubtitleRuntime {
             return HudSoundSubtitles::default();
         };
         self.last_max_age = Some(max_age);
+        self.last_listener_position = Some(listener.position);
         self.prune_expired(now, max_age);
         let (forward, right) = listener_axes(listener);
         let mut rows = Vec::with_capacity(self.groups.len());
@@ -127,10 +131,34 @@ fn sanitize_subtitle_key(key: &str) -> Option<String> {
 fn push_bounded_location(
     locations: &mut Vec<SoundSubtitleLocation>,
     location: SoundSubtitleLocation,
+    listener: Option<[f64; 3]>,
 ) {
-    if locations.len() == MAX_LOCATIONS_PER_GROUP {
-        locations.remove(0);
+    if locations.len() < MAX_LOCATIONS_PER_GROUP {
+        locations.push(location);
+        return;
     }
+    if let Some(listener) = listener {
+        let incoming_dist = distance_squared(listener, location.position);
+        if let Some((farthest_index, farthest)) =
+            locations
+                .iter()
+                .enumerate()
+                .max_by(|(_, left), (_, right)| {
+                    distance_squared(listener, left.position)
+                        .total_cmp(&distance_squared(listener, right.position))
+                        .then_with(|| right.played_at.cmp(&left.played_at))
+                })
+        {
+            let farthest_dist = distance_squared(listener, farthest.position);
+            if incoming_dist < farthest_dist
+                || (incoming_dist == farthest_dist && location.played_at >= farthest.played_at)
+            {
+                locations[farthest_index] = location;
+            }
+        }
+        return;
+    }
+    locations.remove(0);
     locations.push(location);
 }
 
@@ -415,6 +443,35 @@ mod tests {
         let group = runtime.groups.last().unwrap();
         assert_eq!(group.locations.len(), MAX_LOCATIONS_PER_GROUP);
         assert_eq!(group.locations[0].position, [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn busy_sound_group_preserves_nearest_active_source_after_overflow() {
+        let now = Instant::now();
+        let mut runtime = SoundSubtitleRuntime::default();
+        // Establish listener at origin facing south (+Z: +X is Left, -X is Right).
+        let _ = runtime.project(Some(listener()), 1.0, now, str::to_string);
+        // Active close source on the left (+X at 2 blocks).
+        runtime.record(event("block.piston.extend", [2.0, 0.0, 0.0], 64.0), now);
+        // Flood with 20 farther active pistons on the right (-X at 20..39 blocks).
+        for index in 0..20_u32 {
+            runtime.record(
+                event(
+                    "block.piston.extend",
+                    [-20.0 - f64::from(index), 0.0, 0.0],
+                    64.0,
+                ),
+                now + Duration::from_millis(u64::from(index) + 1),
+            );
+        }
+        let projected = runtime.project(
+            Some(listener()),
+            1.0,
+            now + Duration::from_millis(50),
+            str::to_string,
+        );
+        assert_eq!(projected.rows.len(), 1);
+        assert_eq!(projected.rows[0].direction, HudSoundSubtitleDirection::Left);
     }
 
     #[test]
