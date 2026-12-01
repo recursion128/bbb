@@ -129,6 +129,10 @@ impl<'a> ComponentMapReader<'a> {
         }
     }
 
+    pub(super) fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        self.projection.resolver().content_registry()
+    }
+
     pub(super) fn read(&mut self, id: &str) -> bbb_server_types::Result<Option<NbtSummaryValue>> {
         let type_id = vanilla_data_component_type_for_resource_id(id)
             .expect("registered implicit component")

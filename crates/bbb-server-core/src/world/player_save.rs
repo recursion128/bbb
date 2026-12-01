@@ -163,11 +163,23 @@ fn install_ender_chest(
         .map_err(|error| invalid(format!("EnderItems: {error}")))
 }
 
+#[cfg(test)]
 pub(super) fn restored_player_from_save_patch(
     patch: &Java26PlayerSavePatch,
 ) -> SaveResult<RestoredPlayer> {
+    restored_player_from_save_patch_with_registry(
+        patch,
+        bbb_protocol::content_registry::ContentRegistry::vanilla().clone(),
+    )
+}
+
+pub(super) fn restored_player_from_save_patch_with_registry(
+    patch: &Java26PlayerSavePatch,
+    content_registry: std::sync::Arc<bbb_protocol::content_registry::ContentRegistry>,
+) -> SaveResult<RestoredPlayer> {
     let created = &patch.created;
     let mut inventory = PlayerInventoryMenu::empty();
+    inventory.set_content_registry(content_registry);
     let slots = created.inventory.runtime_slots();
     let expected = inventory.inventory_slots().len();
     if slots.len() != expected {
@@ -501,6 +513,7 @@ impl ServerWorld {
         let [x, y, z] = player.position();
         let [y_rot, x_rot] = player.rotation();
         let mut inventory = PlayerInventoryMenu::empty();
+        inventory.set_content_registry(self.registries.content_registry_arc().clone());
         let storage = read_native_player_slots(
             crate::inventory::INVENTORY_SIZE,
             player.inventory_input(),
@@ -913,6 +926,9 @@ impl ServerWorld {
                 slots[slot] = stack;
             }
         }
+        restored
+            .inventory
+            .set_content_registry(self.registries.content_registry_arc().clone());
         install_ender_chest(&mut restored.inventory, &slots)
     }
 

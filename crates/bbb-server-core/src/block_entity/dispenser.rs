@@ -139,7 +139,7 @@ impl DispenserBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> Result<()> {
-        self.base = ContainerNameAndLock::load(record);
+        self.base = ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
         self.loot_table = ContainerLootTable::try_load(record);
         self.items = vec![RuntimeItemStack::empty(); DISPENSER_CONTAINER_SIZE];
         if self.loot_table.is_set() {

@@ -250,7 +250,7 @@ impl ChestBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> bbb_server_types::Result<()> {
-        self.base = ContainerNameAndLock::load(record);
+        self.base = ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
         // `RandomizableContainer.tryLoadLootTable` (`:50-55`) reads both
         // fields and answers whether a table was there; only when it was not
         // does `ContainerHelper.loadAllItems` run (`ChestBlockEntity.java:86-88`).

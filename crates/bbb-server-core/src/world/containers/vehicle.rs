@@ -44,7 +44,11 @@ impl ServerWorld {
         let Some(entity) = entities.get(id) else {
             return Ok(None);
         };
-        item_slots::unpack_vehicle_cargo(entity, |position, request, available| {
+        let content_registry = chunks.content_registry().clone();
+        item_slots::unpack_vehicle_cargo_with_registry(
+            entity,
+            &content_registry,
+            |position, request, available| {
             crate::world::simulation_level::block_entity_loot::fill_unpacked_container(
                 chunks,
                 &mut tables,
@@ -186,11 +190,12 @@ impl ServerWorld {
             return Ok(());
         }
         let items = player.inventory.container_items();
+        let content_registry = self.registries.content_registry().clone();
         let Some(entity) = self.level_mut_by_id(&dimension).entities.get_mut(id) else {
             return Ok(());
         };
         for (slot, item) in items.into_iter().enumerate() {
-            item_slots::set_container_item(entity, slot, item)
+            item_slots::set_container_item_with_registry(entity, slot, item, &content_registry)
                 .map_err(bbb_server_types::ServerWorldError::InvalidConfiguration)?;
         }
         Ok(())

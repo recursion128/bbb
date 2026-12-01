@@ -54,6 +54,7 @@ fn cargo_mut(entity: &mut Entity) -> Option<&mut VehicleCargo> {
 
 pub(super) fn unpack_vehicle_cargo(
     entity: &Entity,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
     fill: impl FnOnce(
         bbb_protocol::packets::Vec3d,
         &crate::block_entity::ContainerLoot,
@@ -85,7 +86,7 @@ pub(super) fn unpack_vehicle_cargo(
     })?;
     let mut cargo = cargo.borrow_mut();
     for (slot, stack) in written {
-        cargo.items[slot] = limited_stack(stack)?;
+        cargo.items[slot] = limited_stack(stack, registry)?;
     }
     Ok(Some(request.table_id))
 }
@@ -112,21 +113,25 @@ pub(super) fn write(
     entity: &mut Entity,
     slot: usize,
     stack: RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
 ) -> Result<bool, String> {
     let Some(target) = cargo_mut(entity).and_then(|cargo| cargo.items.get_mut(slot)) else {
         return Ok(false);
     };
     // ContainerEntity.java:147-151; Container.java:34-39 limits the Native count.
-    *target = limited_stack(stack)?;
+    *target = limited_stack(stack, registry)?;
     Ok(true)
 }
 
-fn limited_stack(mut stack: RuntimeItemStack) -> Result<Option<RuntimeItemStack>, String> {
+fn limited_stack(
+    mut stack: RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<Option<RuntimeItemStack>, String> {
     Ok(if stack.is_empty() {
         None
     } else {
         let limit = stack
-            .max_stack_size()
+            .max_stack_size_with_registry(registry)
             .map_err(|error| error.to_string())?
             .min(99);
         stack.set_count(stack.count().min(limit));

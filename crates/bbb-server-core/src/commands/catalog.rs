@@ -468,10 +468,25 @@ pub(super) fn usable_children(
     index: u16,
     permission: CommandPermission,
 ) -> impl Iterator<Item = u16> {
+    usable_children_with_features(index, permission, DEFAULT_ENABLED_FEATURES_26_1)
+}
+
+pub(super) fn usable_children_with_features<'a>(
+    index: u16,
+    permission: CommandPermission,
+    enabled_features: &'a [&'a str],
+) -> impl Iterator<Item = u16> + 'a {
     node(index)
         .children()
         .map(|child| child as u16)
-        .filter(move |child| is_usable(*child, permission))
+        .filter(move |child| is_usable_with_features(*child, permission, enabled_features))
+}
+
+pub(super) fn is_default_enabled_features(enabled_features: &[&str]) -> bool {
+    enabled_features.len() == DEFAULT_ENABLED_FEATURES_26_1.len()
+        && DEFAULT_ENABLED_FEATURES_26_1
+            .iter()
+            .all(|feature| enabled_features.contains(feature))
 }
 
 /// The children of `index` this server registered at all, in the table's order.

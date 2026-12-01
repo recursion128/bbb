@@ -7,6 +7,7 @@ use crate::entity::{Entity, EntityData, EntityStore};
 pub(super) mod container;
 mod nonliving;
 
+#[cfg(test)]
 pub(crate) fn unpack_vehicle_cargo(
     entity: &Entity,
     fill: impl FnOnce(
@@ -15,7 +16,23 @@ pub(crate) fn unpack_vehicle_cargo(
         Vec<usize>,
     ) -> Result<Vec<(usize, RuntimeItemStack)>, String>,
 ) -> Result<Option<String>, String> {
-    container::unpack_vehicle_cargo(entity, fill)
+    unpack_vehicle_cargo_with_registry(
+        entity,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        fill,
+    )
+}
+
+pub(crate) fn unpack_vehicle_cargo_with_registry(
+    entity: &Entity,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+    fill: impl FnOnce(
+        bbb_protocol::packets::Vec3d,
+        &crate::block_entity::ContainerLoot,
+        Vec<usize>,
+    ) -> Result<Vec<(usize, RuntimeItemStack)>, String>,
+) -> Result<Option<String>, String> {
+    container::unpack_vehicle_cargo(entity, registry, fill)
 }
 
 pub(crate) fn for_each_container_item(entity: &Entity, f: impl FnMut(&RuntimeItemStack)) {
@@ -350,7 +367,7 @@ pub(crate) fn write(
             let Some(slot) = usize::try_from(slot).ok() else {
                 return Ok(None);
             };
-            return container::write(&mut entity, slot, stack)
+            return container::write(&mut entity, slot, stack, level.content_registry())
                 .map(|written| written.then(SlotWriteEffects::default));
         }
         if entity.living().is_some() {
@@ -446,7 +463,21 @@ pub fn set_container_item(
     slot: usize,
     stack: RuntimeItemStack,
 ) -> Result<bool, String> {
-    container::write(entity, slot, stack)
+    set_container_item_with_registry(
+        entity,
+        slot,
+        stack,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+pub fn set_container_item_with_registry(
+    entity: &mut Entity,
+    slot: usize,
+    stack: RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<bool, String> {
+    container::write(entity, slot, stack, registry)
 }
 
 pub fn set_container_item_count(

@@ -214,6 +214,20 @@ pub fn redstone_signal_from_container<S: ContainerStack>(items: &[S]) -> Result<
 
 pub fn redstone_signal_from_container_access<S: ContainerStack, E>(
     size: usize,
+    read: impl FnMut(usize) -> std::result::Result<S, E>,
+    ceiling_error: impl FnMut(bbb_server_types::ServerWorldError) -> E,
+) -> std::result::Result<i32, E> {
+    redstone_signal_from_container_access_with_registry(
+        size,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        read,
+        ceiling_error,
+    )
+}
+
+pub fn redstone_signal_from_container_access_with_registry<S: ContainerStack, E>(
+    size: usize,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
     mut read: impl FnMut(usize) -> std::result::Result<S, E>,
     mut ceiling_error: impl FnMut(bbb_server_types::ServerWorldError) -> E,
 ) -> std::result::Result<i32, E> {
@@ -227,7 +241,8 @@ pub fn redstone_signal_from_container_access<S: ContainerStack, E>(
             continue;
         }
         total_percent += item.stack_count() as f32
-            / container_max_stack_size(&item).map_err(&mut ceiling_error)? as f32;
+            / container_max_stack_size_with_registry(&item, registry)
+                .map_err(&mut ceiling_error)? as f32;
     }
     total_percent /= size as f32;
     // `Mth.lerpDiscrete(totalPercent, 0, 15)` (`Mth.java:527-530`).

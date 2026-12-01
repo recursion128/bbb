@@ -6,7 +6,11 @@ impl LevelCtx<'_, '_> {
         entity: &mut crate::entity::Entity,
         context: crate::entity::level::EntityBlockContext<'_>,
     ) -> Option<()> {
-        crate::entity::item_slots::unpack_vehicle_cargo(entity, |position, request, available| {
+        let content_registry = self.chunks.content_registry().clone();
+        crate::entity::item_slots::unpack_vehicle_cargo_with_registry(
+            entity,
+            &content_registry,
+            |position, request, available| {
             let store = context
                 .store
                 .as_deref()

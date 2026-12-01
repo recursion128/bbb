@@ -795,7 +795,13 @@ fn move_along_track(
         });
         store.refile_detached(entity);
     }
-    let slowed = apply_natural_slowdown(entity, entity.delta_movement(), ridden, false);
+    let slowed = apply_natural_slowdown(
+        entity,
+        entity.delta_movement(),
+        ridden,
+        false,
+        level.content_registry(),
+    );
     entity.set_delta_movement(slowed);
     if let (Some(old), Some(new)) = (
         old_rail_pos,
@@ -913,6 +919,7 @@ fn apply_natural_slowdown(
     movement: Vec3d,
     ridden: bool,
     experimental: bool,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
 ) -> Vec3d {
     let base_slowdown = if ridden {
         0.997
@@ -951,7 +958,11 @@ fn apply_natural_slowdown(
         return slowed.multiply(factor, 0.0, factor);
     }
     if let Some(container) = crate::entity::minecart_container::minecart_container(entity.data()) {
-        container.apply_natural_slowdown(movement, entity.was_touching_water())
+        container.apply_natural_slowdown_with_registry(
+            movement,
+            entity.was_touching_water(),
+            content_registry,
+        )
     } else {
         movement.multiply(factor, 0.0, factor)
     }
@@ -1471,7 +1482,7 @@ fn calculate_track_speed_experimental(
 
     if iter.first_iteration {
         let ridden = !store.passengers(entity.id()).is_empty();
-        new_dm = apply_natural_slowdown(entity, new_dm, ridden, true);
+        new_dm = apply_natural_slowdown(entity, new_dm, ridden, true, level.content_registry());
         if new_dm.length_sqr() > 0.0 {
             let speed = vec_len(new_dm).min(max_speed(entity, level));
             new_dm = new_dm.normalize().scale(speed);

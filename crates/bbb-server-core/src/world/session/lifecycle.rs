@@ -27,7 +27,8 @@ use crate::entity::save::read_external_player_root_vehicle_input_with_context;
 use crate::inventory::PlayerInventoryMenu;
 use crate::registry_sync::SynchronizedRegistries;
 use crate::world::player_save::{
-    live_warden_spawn_tracker, restored_player_from_save_patch, DepartedPlayerSnapshot,
+    live_warden_spawn_tracker, restored_player_from_save_patch_with_registry,
+    DepartedPlayerSnapshot,
 };
 use crate::world::{
     block_position, initializing_player_info, initializing_player_info_entry, player_chunk, send,
@@ -256,11 +257,14 @@ impl ServerWorld {
         }
         let departed_restored = match departed_patch.as_ref() {
             Some(snapshot) => {
-                let restored =
-                    restored_player_from_save_patch(&snapshot.patch).and_then(|mut restored| {
-                        self.restore_player_items_for_rejoin(&snapshot.patch, &mut restored)?;
-                        Ok(restored)
-                    });
+                let restored = restored_player_from_save_patch_with_registry(
+                    &snapshot.patch,
+                    self.registries.content_registry_arc().clone(),
+                )
+                .and_then(|mut restored| {
+                    self.restore_player_items_for_rejoin(&snapshot.patch, &mut restored)?;
+                    Ok(restored)
+                });
                 match restored {
                     Ok(restored) => Some(restored),
                     Err(error) => {
@@ -393,6 +397,7 @@ impl ServerWorld {
             .as_ref()
             .map(|restored| restored.inventory.clone())
             .unwrap_or_else(PlayerInventoryMenu::empty);
+        inventory.set_content_registry(self.registries.content_registry_arc().clone());
         inventory.set_limited_crafting(self.login_rule_flags().do_limited_crafting);
         // `PlayerList.placeNewPlayer` (PlayerList.java:184-190) attaches the
         // server `RecipeManager` and sends the book after abilities. Install
@@ -942,9 +947,14 @@ impl ServerWorld {
                 event_id: permission.entity_event_id(),
             }),
         ));
+        let features = self.enabled_feature_ids();
+        let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
         events.push(send(
             connection_id,
-            ClientboundPlayPacket::Commands(commands::tree::usable_command_tree(permission)),
+            ClientboundPlayPacket::Commands(commands::tree::usable_command_tree_with_features(
+                permission,
+                &feature_refs,
+            )),
         ));
     }
 

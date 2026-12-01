@@ -199,13 +199,29 @@ impl MinecartContainerData {
 
     /// `AbstractMinecartContainer.applyNaturalSlowdown`
     /// (`AbstractMinecartContainer.java:101-113`).
+    #[cfg(test)]
     pub(crate) fn apply_natural_slowdown(&self, movement: Vec3d, in_water: bool) -> Vec3d {
+        self.apply_natural_slowdown_with_registry(
+            movement,
+            in_water,
+            bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        )
+    }
+
+    pub(crate) fn apply_natural_slowdown_with_registry(
+        &self,
+        movement: Vec3d,
+        in_water: bool,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Vec3d {
         let mut total_percent = 0.0_f32;
         let cargo = self.cargo.borrow();
         for original in cargo.items.iter().flatten().filter(|item| !item.is_empty()) {
             let stack = original;
             let count = crate::entity::item::stack_count(stack) as f32;
-            let max = crate::entity::item::stack_max_size(stack).unwrap_or(1) as f32;
+            let max =
+                crate::entity::item::stack_max_size_with_registry(stack, registry).unwrap_or(1)
+                    as f32;
             total_percent += count / max;
         }
         total_percent /= self.container_size() as f32;

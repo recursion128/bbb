@@ -511,13 +511,14 @@ impl WorldContainerAccess<'_> {
                 unreachable!()
             };
             self.unpack_entity_loot(id, slot)?;
+            let content_registry = self.world.registries.content_registry().clone();
             if let Some(entity) = self
                 .world
                 .level_mut_by_id(&self.dimension)
                 .entities
                 .get_mut(id)
             {
-                item_slots::set_container_item(entity, slot, item)
+                item_slots::set_container_item_with_registry(entity, slot, item, &content_registry)
                     .map_err(ServerWorldError::InvalidConfiguration)?;
             }
             return Ok(());

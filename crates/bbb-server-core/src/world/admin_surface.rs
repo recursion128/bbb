@@ -470,9 +470,13 @@ impl ServerWorld {
                     // republishes the tree after every `op`/`deop`
                     // (PlayerList.java:537-557), so the commands the client
                     // offers follow the level it was just given.
+                    let features = self.enabled_feature_ids();
+                    let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
                     events.push(send(
                         connection_id,
-                        ClientboundPlayPacket::Commands(commands::tree::usable_command_tree(level)),
+                        ClientboundPlayPacket::Commands(
+                            commands::tree::usable_command_tree_with_features(level, &feature_refs),
+                        ),
                     ));
                 }
             }

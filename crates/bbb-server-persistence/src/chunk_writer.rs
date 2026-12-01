@@ -259,7 +259,11 @@ fn build_chunk_document_core(
         let maps = match final_heightmaps {
             Some(maps) => maps,
             None => {
-                primed = FeatureHeightmaps::prime_with_mask(column, heightmap_mask);
+                primed = FeatureHeightmaps::prime_with_mask_and_registry(
+                    column,
+                    heightmap_mask,
+                    content_registry,
+                );
                 &primed
             }
         };

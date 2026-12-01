@@ -36,7 +36,7 @@ fn permission_slot(permission: CommandPermission) -> usize {
 }
 
 /// The tree `Commands.sendCommands` would build for a source holding
-/// `permission`.
+/// `permission` under default 26.1 feature flags.
 pub fn usable_command_tree(permission: CommandPermission) -> Commands {
     static CACHED: [OnceLock<Commands>; 5] = [
         OnceLock::new(),
@@ -46,11 +46,28 @@ pub fn usable_command_tree(permission: CommandPermission) -> Commands {
         OnceLock::new(),
     ];
     CACHED[permission_slot(permission)]
-        .get_or_init(|| build_usable_command_tree(permission))
+        .get_or_init(|| {
+            build_usable_command_tree_with_features(permission, &["minecraft:vanilla"])
+        })
         .clone()
 }
 
-fn build_usable_command_tree(permission: CommandPermission) -> Commands {
+/// The tree `Commands.sendCommands` builds for a source holding `permission`
+/// under `enabled_features` (`Commands.java:411-437`).
+pub fn usable_command_tree_with_features(
+    permission: CommandPermission,
+    enabled_features: &[&str],
+) -> Commands {
+    if catalog::is_default_enabled_features(enabled_features) {
+        return usable_command_tree(permission);
+    }
+    build_usable_command_tree_with_features(permission, enabled_features)
+}
+
+fn build_usable_command_tree_with_features(
+    permission: CommandPermission,
+    enabled_features: &[&str],
+) -> Commands {
     // `enumerateNodes` (ClientboundCommandsPacket.java:82-98) numbers the tree
     // breadth-first from the root, so the root is index 0 and a node is
     // numbered before any of its own children.
@@ -59,7 +76,11 @@ fn build_usable_command_tree(permission: CommandPermission) -> Commands {
     wire_index.insert(VANILLA_COMMAND_TREE_ROOT, 0i32);
     let mut cursor = 0;
     while cursor < order.len() {
-        for child in catalog::usable_children(order[cursor], permission) {
+        for child in catalog::usable_children_with_features(
+            order[cursor],
+            permission,
+            enabled_features,
+        ) {
             wire_index.insert(child, order.len() as i32);
             order.push(child);
         }
@@ -68,7 +89,7 @@ fn build_usable_command_tree(permission: CommandPermission) -> Commands {
 
     let nodes = order
         .iter()
-        .map(|index| wire_node(*index, permission, &wire_index))
+        .map(|index| wire_node(*index, permission, enabled_features, &wire_index))
         .collect();
     Commands {
         nodes,
@@ -79,10 +100,11 @@ fn build_usable_command_tree(permission: CommandPermission) -> Commands {
 fn wire_node(
     index: u16,
     permission: CommandPermission,
+    enabled_features: &[&str],
     wire_index: &FxHashMap<u16, i32>,
 ) -> CommandNode {
     let derived = catalog::node(index);
-    let children = catalog::usable_children(index, permission)
+    let children = catalog::usable_children_with_features(index, permission, enabled_features)
         .filter_map(|child| wire_index.get(&child).copied())
         .collect::<Vec<_>>();
     let mut node = match derived.kind {

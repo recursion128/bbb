@@ -418,7 +418,7 @@ impl AbstractFurnaceBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> bbb_server_types::Result<()> {
-        self.base = ContainerNameAndLock::load(record);
+        self.base = ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
         self.items = vec![RuntimeItemStack::empty(); FURNACE_CONTAINER_SIZE];
         load_items(unique_field(record, TAG_ITEMS), &mut self.items, load)?;
         self.cooking_timer = short_field(record, TAG_COOKING_TIME_SPENT);

@@ -34,10 +34,6 @@ struct ContainerLock {
 }
 
 impl ContainerLock {
-    fn read(raw: &NbtSummaryValue) -> Result<Self, String> {
-        Self::read_with_registry(raw, bbb_protocol::content_registry::ContentRegistry::vanilla())
-    }
-
     fn read_with_registry(
         raw: &NbtSummaryValue,
         registry: &bbb_protocol::content_registry::ContentRegistry,
@@ -98,17 +94,22 @@ impl ContainerNameAndLock {
         &mut self,
         components: &mut super::components::ComponentMapReader<'_>,
     ) -> bbb_server_types::Result<()> {
+        let registry = components.content_registry().clone();
         self.custom_name = components.read("minecraft:custom_name")?;
         self.lock = components
             .read("minecraft:lock")?
-            .and_then(|raw| ContainerLock::read(&raw).ok());
+            .and_then(|raw| ContainerLock::read_with_registry(&raw, &registry).ok());
         Ok(())
     }
 
     /// `BaseContainerBlockEntity.loadAdditional` (`BaseContainerBlockEntity.java:38-42`).
-    pub(super) fn load(record: &[NbtSummaryEntry]) -> Self {
+    pub(super) fn load_with_registry(
+        record: &[NbtSummaryEntry],
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Self {
         Self {
-            lock: unique_field(record, TAG_LOCK).and_then(|raw| ContainerLock::read(raw).ok()),
+            lock: unique_field(record, TAG_LOCK)
+                .and_then(|raw| ContainerLock::read_with_registry(raw, registry).ok()),
             custom_name: unique_field(record, TAG_CUSTOM_NAME).cloned(),
         }
     }

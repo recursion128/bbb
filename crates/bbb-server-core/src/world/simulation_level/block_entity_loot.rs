@@ -604,7 +604,14 @@ pub(in crate::world) fn vehicle_slots_with_environment(
     {
         return Ok(Vec::new());
     }
-    crate::entity::item_slots::unpack_vehicle_cargo(actual, |position, request, available| {
+    let content_registry = environment.map_or_else(
+        || bbb_protocol::content_registry::ContentRegistry::vanilla().as_ref(),
+        |env| env.item_resolver().content_registry(),
+    );
+    crate::entity::item_slots::unpack_vehicle_cargo_with_registry(
+        actual,
+        content_registry,
+        |position, request, available| {
         fill_unpacked_container_with_environment(
             registries,
             environment,

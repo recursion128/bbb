@@ -250,8 +250,10 @@ impl LevelCtx<'_, '_> {
             return 0;
         };
         // AbstractContainerMenu.java:756-765: each getItem can fill and notify before the next read.
-        crate::inventory::redstone_signal_from_container_access(
+        let content_registry = self.chunks.content_registry().clone();
+        crate::inventory::redstone_signal_from_container_access_with_registry(
             container.size(),
+            &content_registry,
             |slot| match self.get_container_item(container, slot) {
                 Ok(item) => Ok(item.unwrap_or_else(RuntimeItemStack::empty)),
                 Err(error) => {

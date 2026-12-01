@@ -228,7 +228,7 @@ impl CrafterBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> Result<()> {
-        self.base = ContainerNameAndLock::load(record);
+        self.base = ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
         self.crafting_ticks_remaining = int_or(record, TAG_CRAFTING_TICKS_REMAINING, 0);
         self.items = vec![RuntimeItemStack::empty(); CRAFTER_CONTAINER_SIZE];
         self.loot_table = ContainerLootTable::try_load(record);
