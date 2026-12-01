@@ -547,6 +547,7 @@ pub(crate) struct ClientInputState {
     chat_scroll: bbb_client_render::HudChatScroll,
     chat_scroll_page: bbb_client_render::HudChatScrollPage,
     recent_chat: VecDeque<Vec<u16>>,
+    command_history: chat_runtime::CommandHistoryStore,
     chat_input_inner_width: i32,
     latest_chat_draft: Option<ChatDraftState>,
     save_chat_drafts: bool,
@@ -1417,6 +1418,24 @@ impl ClientInputState {
 
     pub(crate) fn set_save_chat_drafts(&mut self, enabled: bool) {
         self.save_chat_drafts = enabled;
+    }
+
+    /// Vanilla `CommandHistory` (`CommandHistory.java:21-30`) + `ChatComponent`
+    /// constructor (`ChatComponent.java:74-77`): load persisted slash commands
+    /// from `<gameDir>/command_history.txt` (or `localStorage` on Web) and seed
+    /// the session's recent-chat history with them.
+    pub(crate) fn load_command_history_from_game_dir(&mut self, game_dir: &std::path::Path) {
+        let loaded = self.command_history.load_from_game_dir(game_dir);
+        for command in loaded {
+            let units: Vec<u16> = command.encode_utf16().collect();
+            if self.recent_chat.back() == Some(&units) {
+                continue;
+            }
+            if self.recent_chat.len() >= RECENT_CHAT_LIMIT {
+                self.recent_chat.pop_front();
+            }
+            self.recent_chat.push_back(units);
+        }
     }
 
     fn close_chat_screen(&mut self, reason: ChatScreenExitReason) -> bool {

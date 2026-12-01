@@ -34,22 +34,42 @@ pub(crate) enum StructureBlockEditorFocus {
     Integrity,
     Seed,
     Data,
+    ShowAir,
+    ShowBoundingBox,
+    DetectSize,
+    Strict,
+    IncludeEntities,
+    Mode,
+    Rotation0,
+    Rotation90,
+    Rotation180,
+    Rotation270,
+    Mirror,
+    Save,
+    Load,
+    Done,
+    Cancel,
 }
 
 impl StructureBlockEditorFocus {
-    pub(crate) fn index(self) -> usize {
+    pub(crate) fn field_index(self) -> Option<usize> {
         match self {
-            Self::Name => 0,
-            Self::OffsetX => 1,
-            Self::OffsetY => 2,
-            Self::OffsetZ => 3,
-            Self::SizeX => 4,
-            Self::SizeY => 5,
-            Self::SizeZ => 6,
-            Self::Integrity => 7,
-            Self::Seed => 8,
-            Self::Data => 9,
+            Self::Name => Some(0),
+            Self::OffsetX => Some(1),
+            Self::OffsetY => Some(2),
+            Self::OffsetZ => Some(3),
+            Self::SizeX => Some(4),
+            Self::SizeY => Some(5),
+            Self::SizeZ => Some(6),
+            Self::Integrity => Some(7),
+            Self::Seed => Some(8),
+            Self::Data => Some(9),
+            _ => None,
         }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.field_index().unwrap_or(usize::MAX)
     }
 }
 
@@ -87,14 +107,17 @@ impl StructureBlockEditorInputState {
         self.focus.index()
     }
 
-    fn field_mut(&mut self) -> &mut TextField {
-        &mut self.fields[self.focus.index()]
+    fn field_mut(&mut self) -> Option<&mut TextField> {
+        let index = self.focus.field_index()?;
+        Some(&mut self.fields[index])
     }
 
-    fn visible_focuses(&self) -> &'static [StructureBlockEditorFocus] {
+    /// Vanilla `StructureBlockEditScreen` focusable fields and enabled buttons
+    /// per mode (`StructureBlockEditScreen.java:95-173,257-339`).
+    pub(crate) fn visible_focuses(&self) -> Vec<StructureBlockEditorFocus> {
         use StructureBlockEditorFocus as Focus;
         match self.mode {
-            StructureBlockMode::Save => &[
+            StructureBlockMode::Save => vec![
                 Focus::Name,
                 Focus::OffsetX,
                 Focus::OffsetY,
@@ -102,23 +125,52 @@ impl StructureBlockEditorInputState {
                 Focus::SizeX,
                 Focus::SizeY,
                 Focus::SizeZ,
+                Focus::ShowAir,
+                Focus::DetectSize,
+                Focus::IncludeEntities,
+                Focus::Mode,
+                Focus::Save,
+                Focus::Done,
+                Focus::Cancel,
             ],
-            StructureBlockMode::Load => &[
-                Focus::Name,
-                Focus::OffsetX,
-                Focus::OffsetY,
-                Focus::OffsetZ,
-                Focus::Integrity,
-                Focus::Seed,
-            ],
-            StructureBlockMode::Corner => &[Focus::Name],
-            StructureBlockMode::Data => &[Focus::Data],
+            StructureBlockMode::Load => {
+                let mut focuses = vec![
+                    Focus::Name,
+                    Focus::OffsetX,
+                    Focus::OffsetY,
+                    Focus::OffsetZ,
+                    Focus::Integrity,
+                    Focus::Seed,
+                    Focus::ShowBoundingBox,
+                    Focus::Strict,
+                    Focus::IncludeEntities,
+                    Focus::Mode,
+                ];
+                for (rotation, focus) in [
+                    (StructureBlockRotation::None, Focus::Rotation0),
+                    (StructureBlockRotation::Clockwise90, Focus::Rotation90),
+                    (StructureBlockRotation::Clockwise180, Focus::Rotation180),
+                    (
+                        StructureBlockRotation::Counterclockwise90,
+                        Focus::Rotation270,
+                    ),
+                ] {
+                    if self.rotation != rotation {
+                        focuses.push(focus);
+                    }
+                }
+                focuses.extend([Focus::Mirror, Focus::Load, Focus::Done, Focus::Cancel]);
+                focuses
+            }
+            StructureBlockMode::Corner => vec![Focus::Name, Focus::Mode, Focus::Done, Focus::Cancel],
+            StructureBlockMode::Data => vec![Focus::Data, Focus::Mode, Focus::Done, Focus::Cancel],
         }
     }
 
     fn ensure_visible_focus(&mut self) {
-        if !self.visible_focuses().contains(&self.focus) {
-            self.focus = self.visible_focuses()[0];
+        let focuses = self.visible_focuses();
+        if !focuses.contains(&self.focus) {
+            self.focus = focuses[0];
         }
     }
 
@@ -157,6 +209,24 @@ impl StructureBlockEditorInputState {
 impl ClientInputState {
     pub(crate) fn structure_block_editor_is_active(&self) -> bool {
         self.screen.structure_block().is_some()
+    }
+
+    /// Vanilla `StructureBlockEditScreen` live local preview override
+    /// (`StructureBlockEditScreen.java:83-92,117-173`): reflects mode, mirror,
+    /// rotation, Show Air, and Show Bounding Box while the editor is open and
+    /// disappears on Cancel/Close.
+    pub(crate) fn structure_block_preview(
+        &self,
+    ) -> Option<bbb_client_world::StructureBlockPreviewOverride> {
+        let editor = self.screen.structure_block()?;
+        Some(bbb_client_world::StructureBlockPreviewOverride {
+            pos: editor.pos,
+            mode: editor.mode,
+            mirror: editor.mirror,
+            rotation: editor.rotation,
+            show_air: editor.show_air,
+            show_bounding_box: editor.show_bounding_box,
+        })
     }
 
     pub(crate) fn structure_block_editor_hud_state(
@@ -258,6 +328,22 @@ impl ClientInputState {
             self.screen.close();
             return true;
         }
+        let alt_down = self.alt_down();
+        let modifiers = self.text_field_modifiers();
+        let focused = self
+            .screen
+            .structure_block()
+            .expect("checked editor")
+            .focus;
+        // Vanilla `StructureBlockEditScreen.keyPressed` (`StructureBlockEditScreen.java:404-413`):
+        // focused buttons consume Enter/Space via `super.keyPressed`; text fields
+        // leave Enter to fall through to `onDone()`.
+        if focused.field_index().is_none()
+            && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+        {
+            self.activate_structure_block_control(counters, net_commands, focused, alt_down);
+            return true;
+        }
         if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
             self.submit_structure_block(
                 counters,
@@ -266,7 +352,6 @@ impl ClientInputState {
             );
             return true;
         }
-        let modifiers = self.text_field_modifiers();
         let editor = self.screen.structure_block_mut().expect("checked editor");
         if code == KeyCode::Tab {
             let focuses = editor.visible_focuses();
@@ -279,9 +364,11 @@ impl ClientInputState {
             } else {
                 (index + 1) % focuses.len()
             }];
-            editor.field_mut().focus();
-        } else {
-            editor.field_mut().key(code, modifiers, clipboard, None);
+            if let Some(field) = editor.field_mut() {
+                field.focus();
+            }
+        } else if let Some(field) = editor.field_mut() {
+            field.key(code, modifiers, clipboard, None);
         }
         true
     }
@@ -293,12 +380,13 @@ impl ClientInputState {
         let Some(editor) = self.screen.structure_block_mut() else {
             return false;
         };
-        if editor.focus == StructureBlockEditorFocus::Name {
-            editor
-                .field_mut()
-                .type_text_filtered(text, valid_name_character, None);
-        } else {
-            editor.field_mut().type_text(text, None);
+        let is_name = editor.focus == StructureBlockEditorFocus::Name;
+        if let Some(field) = editor.field_mut() {
+            if is_name {
+                field.type_text_filtered(text, valid_name_character, None);
+            } else {
+                field.type_text(text, None);
+            }
         }
         true
     }
@@ -328,13 +416,16 @@ impl ClientInputState {
         };
         let layout = hud_structure_block_editor_layout(surface_size);
         for focus in editor.visible_focuses() {
-            let rect = layout.fields[focus.index()];
+            let Some(field_index) = focus.field_index() else {
+                continue;
+            };
+            let rect = layout.fields[field_index];
             if rect.contains(mouse_x, mouse_y) {
-                if editor.focus != *focus {
-                    editor.focus = *focus;
-                    editor.field_mut().focus();
+                if editor.focus != focus {
+                    editor.focus = focus;
+                    editor.fields[field_index].focus();
                 }
-                editor.field_mut().click_bordered(
+                editor.fields[field_index].click_bordered(
                     rect,
                     mouse_x,
                     measurer.command_suggestion_glyphs(),
@@ -343,78 +434,138 @@ impl ClientInputState {
                 return true;
             }
         }
-        if layout.mode.contains(mouse_x, mouse_y) {
-            editor.mode = cycle_mode(editor.mode, alt_down);
-            editor.ensure_visible_focus();
-            return true;
-        }
-        if editor.mode == StructureBlockMode::Load && layout.mirror.contains(mouse_x, mouse_y) {
-            editor.mirror = match editor.mirror {
-                StructureBlockMirror::None => StructureBlockMirror::LeftRight,
-                StructureBlockMirror::LeftRight => StructureBlockMirror::FrontBack,
-                StructureBlockMirror::FrontBack => StructureBlockMirror::None,
-            };
-            return true;
-        }
-        if editor.mode == StructureBlockMode::Load {
-            for (rect, rotation) in [
-                (layout.rotations[0], StructureBlockRotation::None),
-                (layout.rotations[1], StructureBlockRotation::Clockwise90),
-                (layout.rotations[2], StructureBlockRotation::Clockwise180),
-                (
-                    layout.rotations[3],
-                    StructureBlockRotation::Counterclockwise90,
-                ),
-            ] {
-                if rect.contains(mouse_x, mouse_y) {
-                    editor.rotation = rotation;
-                    return true;
-                }
-            }
-        }
-        if matches!(
-            editor.mode,
-            StructureBlockMode::Save | StructureBlockMode::Load
-        ) && layout.include_entities.contains(mouse_x, mouse_y)
+        let mode = editor.mode;
+        let control = if layout.mode.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::Mode)
+        } else if mode == StructureBlockMode::Load && layout.mirror.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::Mirror)
+        } else if mode == StructureBlockMode::Load && layout.rotations[0].contains(mouse_x, mouse_y)
         {
-            editor.include_entities = !editor.include_entities;
-            return true;
-        }
-        if editor.mode == StructureBlockMode::Load && layout.strict.contains(mouse_x, mouse_y) {
-            editor.strict = !editor.strict;
-            return true;
-        }
-        if editor.mode == StructureBlockMode::Save && layout.option.contains(mouse_x, mouse_y) {
-            editor.show_air = !editor.show_air;
-            return true;
-        }
-        if editor.mode == StructureBlockMode::Load && layout.option.contains(mouse_x, mouse_y) {
-            editor.show_bounding_box = !editor.show_bounding_box;
-            return true;
-        }
-        if layout.cancel.contains(mouse_x, mouse_y) {
-            self.screen.close();
-            return true;
-        }
-        let update = if layout.done.contains(mouse_x, mouse_y) {
-            Some(StructureBlockUpdateKind::UpdateData)
+            Some(StructureBlockEditorFocus::Rotation0)
+        } else if mode == StructureBlockMode::Load && layout.rotations[1].contains(mouse_x, mouse_y)
+        {
+            Some(StructureBlockEditorFocus::Rotation90)
+        } else if mode == StructureBlockMode::Load && layout.rotations[2].contains(mouse_x, mouse_y)
+        {
+            Some(StructureBlockEditorFocus::Rotation180)
+        } else if mode == StructureBlockMode::Load && layout.rotations[3].contains(mouse_x, mouse_y)
+        {
+            Some(StructureBlockEditorFocus::Rotation270)
+        } else if matches!(mode, StructureBlockMode::Save | StructureBlockMode::Load)
+            && layout.include_entities.contains(mouse_x, mouse_y)
+        {
+            Some(StructureBlockEditorFocus::IncludeEntities)
+        } else if mode == StructureBlockMode::Load && layout.strict.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::Strict)
+        } else if mode == StructureBlockMode::Save && layout.option.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::ShowAir)
+        } else if mode == StructureBlockMode::Load && layout.option.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::ShowBoundingBox)
+        } else if layout.cancel.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::Cancel)
+        } else if layout.done.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::Done)
         } else if layout.action.contains(mouse_x, mouse_y) {
-            match editor.mode {
-                StructureBlockMode::Save => Some(StructureBlockUpdateKind::SaveArea),
-                StructureBlockMode::Load => Some(StructureBlockUpdateKind::LoadArea),
+            match mode {
+                StructureBlockMode::Save => Some(StructureBlockEditorFocus::Save),
+                StructureBlockMode::Load => Some(StructureBlockEditorFocus::Load),
                 _ => None,
             }
-        } else if editor.mode == StructureBlockMode::Save
-            && layout.detect.contains(mouse_x, mouse_y)
-        {
-            Some(StructureBlockUpdateKind::ScanArea)
+        } else if mode == StructureBlockMode::Save && layout.detect.contains(mouse_x, mouse_y) {
+            Some(StructureBlockEditorFocus::DetectSize)
         } else {
             None
         };
-        if let Some(update) = update {
-            self.submit_structure_block(counters, net_commands, update);
+        if let Some(control) = control {
+            self.activate_structure_block_control(counters, net_commands, control, alt_down);
         }
         true
+    }
+
+    fn activate_structure_block_control(
+        &mut self,
+        counters: &mut NetCounters,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+        control: StructureBlockEditorFocus,
+        alt_down: bool,
+    ) {
+        use StructureBlockEditorFocus as Focus;
+        let Some(editor) = self.screen.structure_block_mut() else {
+            return;
+        };
+        let mut submit_update = None;
+        let mut close_screen = false;
+        match control {
+            Focus::Mode => {
+                editor.mode = cycle_mode(editor.mode, alt_down);
+                editor.ensure_visible_focus();
+            }
+            Focus::Mirror if editor.mode == StructureBlockMode::Load => {
+                editor.mirror = match editor.mirror {
+                    StructureBlockMirror::None => StructureBlockMirror::LeftRight,
+                    StructureBlockMirror::LeftRight => StructureBlockMirror::FrontBack,
+                    StructureBlockMirror::FrontBack => StructureBlockMirror::None,
+                };
+            }
+            Focus::Rotation0 | Focus::Rotation90 | Focus::Rotation180 | Focus::Rotation270
+                if editor.mode == StructureBlockMode::Load =>
+            {
+                let next_rotation = match control {
+                    Focus::Rotation0 => StructureBlockRotation::None,
+                    Focus::Rotation90 => StructureBlockRotation::Clockwise90,
+                    Focus::Rotation180 => StructureBlockRotation::Clockwise180,
+                    Focus::Rotation270 => StructureBlockRotation::Counterclockwise90,
+                    _ => unreachable!(),
+                };
+                if editor.rotation != next_rotation {
+                    let was_focused = editor.focus == control;
+                    let old_focuses = editor.visible_focuses();
+                    let old_index = old_focuses
+                        .iter()
+                        .position(|item| *item == control)
+                        .unwrap_or(0);
+                    editor.rotation = next_rotation;
+                    if was_focused {
+                        let new_focuses = editor.visible_focuses();
+                        editor.focus = new_focuses[old_index.min(new_focuses.len() - 1)];
+                    }
+                }
+            }
+            Focus::IncludeEntities
+                if matches!(
+                    editor.mode,
+                    StructureBlockMode::Save | StructureBlockMode::Load
+                ) =>
+            {
+                editor.include_entities = !editor.include_entities;
+            }
+            Focus::Strict if editor.mode == StructureBlockMode::Load => {
+                editor.strict = !editor.strict;
+            }
+            Focus::ShowAir if editor.mode == StructureBlockMode::Save => {
+                editor.show_air = !editor.show_air;
+            }
+            Focus::ShowBoundingBox if editor.mode == StructureBlockMode::Load => {
+                editor.show_bounding_box = !editor.show_bounding_box;
+            }
+            Focus::Done => submit_update = Some(StructureBlockUpdateKind::UpdateData),
+            Focus::Save if editor.mode == StructureBlockMode::Save => {
+                submit_update = Some(StructureBlockUpdateKind::SaveArea);
+            }
+            Focus::Load if editor.mode == StructureBlockMode::Load => {
+                submit_update = Some(StructureBlockUpdateKind::LoadArea);
+            }
+            Focus::DetectSize if editor.mode == StructureBlockMode::Save => {
+                submit_update = Some(StructureBlockUpdateKind::ScanArea);
+            }
+            Focus::Cancel => close_screen = true,
+            _ => {}
+        }
+        if close_screen {
+            self.screen.close();
+        } else if let Some(update) = submit_update {
+            self.submit_structure_block(counters, net_commands, update);
+        }
     }
 
     fn submit_structure_block(

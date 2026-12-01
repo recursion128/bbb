@@ -1437,6 +1437,13 @@ fn structure_block_editor_mode_visibility_and_controls_are_exact() {
                 Focus::SizeX,
                 Focus::SizeY,
                 Focus::SizeZ,
+                Focus::ShowAir,
+                Focus::DetectSize,
+                Focus::IncludeEntities,
+                Focus::Mode,
+                Focus::Save,
+                Focus::Done,
+                Focus::Cancel,
             ],
         ),
         (
@@ -1448,10 +1455,27 @@ fn structure_block_editor_mode_visibility_and_controls_are_exact() {
                 Focus::OffsetZ,
                 Focus::Integrity,
                 Focus::Seed,
+                Focus::ShowBoundingBox,
+                Focus::Strict,
+                Focus::IncludeEntities,
+                Focus::Mode,
+                Focus::Rotation0,
+                Focus::Rotation180,
+                Focus::Rotation270,
+                Focus::Mirror,
+                Focus::Load,
+                Focus::Done,
+                Focus::Cancel,
             ],
         ),
-        (StructureBlockMode::Corner, vec![Focus::Name]),
-        (StructureBlockMode::Data, vec![Focus::Data]),
+        (
+            StructureBlockMode::Corner,
+            vec![Focus::Name, Focus::Mode, Focus::Done, Focus::Cancel],
+        ),
+        (
+            StructureBlockMode::Data,
+            vec![Focus::Data, Focus::Mode, Focus::Done, Focus::Cancel],
+        ),
     ] {
         input.screen.structure_block_mut().unwrap().mode = mode;
         input.screen.structure_block_mut().unwrap().focus = focuses[0];
@@ -1501,6 +1525,184 @@ fn structure_block_editor_mode_visibility_and_controls_are_exact() {
         layout.option,
     ));
     assert!(!input.structure_block_editor_hud_state().unwrap().show_air);
+    let preview = input.structure_block_preview().expect("live preview active");
+    assert_eq!(preview.pos, pos);
+    assert_eq!(preview.mode, StructureBlockMode::Save);
+    assert_eq!(preview.rotation, StructureBlockRotation::Clockwise180);
+    assert!(!preview.show_air);
+}
+
+#[test]
+fn structure_block_and_test_instance_actions_work_with_keyboard_only() {
+    use structure_block::StructureBlockEditorFocus as StructureFocus;
+    use test_instance_block::TestInstanceBlockEditorFocus as TestFocus;
+
+    let pos = BlockPos { x: 0, y: 0, z: 0 };
+    let (tx, mut rx) = mpsc::channel(8);
+    let commands = Some(tx);
+    let mut input = ClientInputState::new(true);
+    let mut counters = NetCounters::default();
+    let mut world = world_with_structure_block(pos);
+
+    // Structure Block: Tab onto Save in Save mode and press Enter -> SaveArea.
+    assert!(open_block_editor(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    input.screen.structure_block_mut().unwrap().mode = StructureBlockMode::Save;
+    while input.screen.structure_block().unwrap().focus != StructureFocus::Save {
+        input.handle_structure_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    // Typing while a button is focused must not mutate any text field.
+    assert!(input.handle_structure_block_editor_text("ignored"));
+    assert_eq!(
+        input.structure_block_editor_hud_state().unwrap().fields[0].text(),
+        "example:initial"
+    );
+    input.handle_structure_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Enter,
+        true,
+        &mut None,
+    );
+    assert!(!input.structure_block_editor_is_active());
+    assert!(input.structure_block_preview().is_none());
+    let NetCommand::SetStructureBlock(packet) = rx.try_recv().unwrap() else {
+        panic!("expected SetStructureBlock");
+    };
+    assert_eq!(packet.update, StructureBlockUpdateKind::SaveArea);
+
+    // Structure Block: Tab onto DetectSize in Save mode and press Space -> ScanArea.
+    assert!(open_block_editor(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    input.screen.structure_block_mut().unwrap().mode = StructureBlockMode::Save;
+    while input.screen.structure_block().unwrap().focus != StructureFocus::DetectSize {
+        input.handle_structure_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    input.handle_structure_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Space,
+        true,
+        &mut None,
+    );
+    let NetCommand::SetStructureBlock(packet) = rx.try_recv().unwrap() else {
+        panic!("expected SetStructureBlock");
+    };
+    assert_eq!(packet.update, StructureBlockUpdateKind::ScanArea);
+
+    // Test Instance Block: Tab reaches Reset, Save (only when enabled), Run, Done, Cancel.
+    let mut test_world = world_with_test_instance_block(pos);
+    assert!(open_block_editor(
+        &mut input,
+        &mut test_world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    let _init = rx.try_recv().unwrap();
+    while input.screen.test_instance_block().unwrap().focus != TestFocus::Save {
+        input.handle_test_instance_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    input.handle_test_instance_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Enter,
+        true,
+        &mut None,
+    );
+    assert!(!input.test_instance_block_editor_is_active());
+    let NetCommand::TestInstanceBlockAction(action) = rx.try_recv().unwrap() else {
+        panic!("expected TestInstanceBlockAction");
+    };
+    assert_eq!(action.action, TestInstanceBlockActionKind::Save);
+
+    // When rotation != None, Save is disabled and skipped by Tab; Run still activates via keyboard.
+    assert!(open_block_editor(
+        &mut input,
+        &mut test_world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    let _init = rx.try_recv().unwrap();
+    while input.screen.test_instance_block().unwrap().focus != TestFocus::Rotation {
+        input.handle_test_instance_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    input.handle_test_instance_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Space,
+        true,
+        &mut None,
+    );
+    assert!(
+        !input
+            .test_instance_block_editor_hud_state()
+            .unwrap()
+            .save_enabled
+    );
+    assert!(
+        !input
+            .screen
+            .test_instance_block()
+            .unwrap()
+            .visible_focuses()
+            .contains(&TestFocus::Save)
+    );
+    while input.screen.test_instance_block().unwrap().focus != TestFocus::Run {
+        input.handle_test_instance_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut None,
+        );
+    }
+    input.handle_test_instance_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Enter,
+        true,
+        &mut None,
+    );
+    let NetCommand::TestInstanceBlockAction(action) = rx.try_recv().unwrap() else {
+        panic!("expected TestInstanceBlockAction");
+    };
+    assert_eq!(action.action, TestInstanceBlockActionKind::Run);
 }
 
 #[test]

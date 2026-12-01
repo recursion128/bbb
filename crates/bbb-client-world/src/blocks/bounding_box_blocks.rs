@@ -74,6 +74,18 @@ pub enum InvisibleBlockType {
     Light,
 }
 
+/// Live local preview fields edited in `StructureBlockEditScreen`
+/// (`StructureBlockEditScreen.java:83-92,117-173`) while the screen is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StructureBlockPreviewOverride {
+    pub pos: BlockPos,
+    pub mode: StructureBlockMode,
+    pub mirror: StructureBlockMirror,
+    pub rotation: StructureBlockRotation,
+    pub show_air: bool,
+    pub show_bounding_box: bool,
+}
+
 /// One extracted `BlockEntityWithBoundingBoxRenderState`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundingBoxRenderableSourceState {
@@ -93,6 +105,21 @@ impl WorldStore {
     /// The whole surface is gated on `state.isVisible`, so a player who can
     /// neither use game-master blocks nor spectate sees nothing.
     pub fn bounding_box_renderable_source_states(&self) -> Vec<BoundingBoxRenderableSourceState> {
+        self.bounding_box_renderable_source_states_matching(None, |_, _| true)
+    }
+
+    /// Vanilla `BlockEntityRenderDispatcher.tryExtractRenderState`
+    /// (`BlockEntityRenderDispatcher.java:81-83`) +
+    /// `BlockEntityWithBoundingBoxRenderer.extractRenderState`
+    /// (`BlockEntityWithBoundingBoxRenderer.java:45-75`): applies live
+    /// structure-block editor overrides and filters by render mode, box
+    /// drawability, and `owner_is_visible(pos, owner_is_test_instance)` BEFORE
+    /// allocating or scanning `invisible_blocks` for `Show Air` volumes.
+    pub fn bounding_box_renderable_source_states_matching(
+        &self,
+        structure_preview: Option<&StructureBlockPreviewOverride>,
+        mut owner_is_visible: impl FnMut(BlockPos, bool) -> bool,
+    ) -> Vec<BoundingBoxRenderableSourceState> {
         if !self.local_player_can_use_gamemaster_blocks() && !self.local_player_is_spectator() {
             return Vec::new();
         }
@@ -102,10 +129,25 @@ impl WorldStore {
             .block_entities_of_type(VANILLA_BLOCK_ENTITY_TYPE_STRUCTURE_BLOCK_ID)
             .filter_map(|(pos, record)| {
                 let data = record.structure_block()?;
+                let previewed;
+                let effective = match structure_preview {
+                    Some(preview) if preview.pos == pos => {
+                        previewed = StructureBlockEntityDataState {
+                            mode: preview.mode,
+                            mirror: preview.mirror,
+                            rotation: preview.rotation,
+                            show_air: preview.show_air,
+                            show_bounding_box: preview.show_bounding_box,
+                            ..data.clone()
+                        };
+                        &previewed
+                    }
+                    _ => data,
+                };
                 Some((
                     pos,
-                    structure_block_render_mode(data),
-                    structure_block_renderable_box(data),
+                    structure_block_render_mode(effective),
+                    structure_block_renderable_box(effective),
                     false,
                 ))
             });
@@ -122,6 +164,12 @@ impl WorldStore {
                 ))
             });
         for (pos, mode, renderable_box, owner_is_test_instance) in structures.chain(test_blocks) {
+            if mode == BoundingBoxRenderMode::None || !renderable_box.is_drawable() {
+                continue;
+            }
+            if !owner_is_visible(pos, owner_is_test_instance) {
+                continue;
+            }
             let invisible_blocks = if mode == BoundingBoxRenderMode::BoxAndInvisibleBlocks {
                 self.invisible_blocks_in(pos, renderable_box)
             } else {
@@ -487,5 +535,56 @@ mod tests {
     fn empty_structures_are_not_drawable() {
         assert!(!structure_block_renderable_box(&save_block([0, 4, 5])).is_drawable());
         assert!(!structure_block_renderable_box(&save_block([3, 0, 5])).is_drawable());
+    }
+
+    #[test]
+    fn structure_preview_override_updates_mode_rotation_and_show_air_without_mutating_world() {
+        let mut world = structure_block_world(save_block([2, 1, 1]));
+        grant_gamemaster_block_access(&mut world);
+
+        let initial = world.bounding_box_renderable_source_states();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].mode, BoundingBoxRenderMode::Box);
+        assert!(initial[0].invisible_blocks.is_empty());
+        assert_eq!(initial[0].renderable_box.size, [2, 1, 1]);
+
+        let preview = StructureBlockPreviewOverride {
+            pos: BlockPos { x: 0, y: 0, z: 0 },
+            mode: StructureBlockMode::Save,
+            mirror: StructureBlockMirror::None,
+            rotation: StructureBlockRotation::Clockwise90,
+            show_air: true,
+            show_bounding_box: true,
+        };
+        let previewed =
+            world.bounding_box_renderable_source_states_matching(Some(&preview), |_, _| true);
+        assert_eq!(previewed.len(), 1);
+        assert_eq!(previewed[0].mode, BoundingBoxRenderMode::BoxAndInvisibleBlocks);
+        assert_eq!(previewed[0].renderable_box.size, [1, 1, 2]);
+        assert_eq!(previewed[0].invisible_blocks.len(), 2);
+
+        // Closing/canceling the editor removes the override and restores the authoritative box.
+        let after_cancel = world.bounding_box_renderable_source_states();
+        assert_eq!(after_cancel, initial);
+    }
+
+    #[test]
+    fn visibility_predicate_gates_out_of_range_show_air_structures_before_extraction() {
+        let mut world = structure_block_world(StructureBlockEntityDataState {
+            show_air: true,
+            ..save_block([2, 1, 1])
+        });
+        grant_gamemaster_block_access(&mut world);
+
+        let mut checked = Vec::new();
+        let skipped = world.bounding_box_renderable_source_states_matching(
+            None,
+            |pos, owner_is_test_instance| {
+                checked.push((pos, owner_is_test_instance));
+                false
+            },
+        );
+        assert!(skipped.is_empty());
+        assert_eq!(checked, vec![(BlockPos { x: 0, y: 0, z: 0 }, false)]);
     }
 }

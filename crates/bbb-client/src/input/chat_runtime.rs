@@ -1,6 +1,167 @@
 use super::text_field::{TextField, TextFieldLayout};
 use super::*;
 
+/// Distinct negative result id for plain-chat player/custom tab completions
+/// (`-1` is reserved for local command completion; non-negative ids are server
+/// `CommandSuggestions` responses).
+const PLAIN_CHAT_SUGGESTION_RESULT_ID: i32 = -2;
+/// Vanilla `CommandHistory.MAX_PERSISTED_COMMAND_HISTORY` (`CommandHistory.java:16`).
+const COMMAND_HISTORY_LIMIT: usize = 50;
+/// Vanilla `CommandHistory.PERSISTED_COMMANDS_FILE_NAME` (`CommandHistory.java:17`).
+const COMMAND_HISTORY_FILE_NAME: &str = "command_history.txt";
+#[cfg(target_arch = "wasm32")]
+const WEB_COMMAND_HISTORY_STORAGE_KEY: &str = "bbb.command_history.txt";
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_COMMAND_HISTORY_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Vanilla `CommandHistory` (`CommandHistory.java:14-56`): persists up to 50
+/// slash commands in `<gameDir>/command_history.txt` on desktop and in
+/// `localStorage` on Web, separate from ordinary chat messages.
+#[derive(Debug, Default, Clone)]
+pub(super) struct CommandHistoryStore {
+    #[cfg(not(target_arch = "wasm32"))]
+    path: Option<std::path::PathBuf>,
+    #[cfg(target_arch = "wasm32")]
+    persist_enabled: bool,
+    last_commands: VecDeque<String>,
+}
+
+impl CommandHistoryStore {
+    pub(super) fn load_from_game_dir(&mut self, game_dir: &std::path::Path) -> Vec<String> {
+        self.last_commands.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = game_dir.join(COMMAND_HISTORY_FILE_NAME);
+            self.path = Some(path.clone());
+            if let Some(contents) = read_command_history_file(&path) {
+                self.push_loaded_lines(&contents);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = game_dir;
+            self.persist_enabled = true;
+            if let Some(contents) = web_sys::window()
+                .and_then(|window| window.local_storage().ok().flatten())
+                .and_then(|storage| {
+                    storage
+                        .get_item(WEB_COMMAND_HISTORY_STORAGE_KEY)
+                        .ok()
+                        .flatten()
+                })
+            {
+                self.push_loaded_lines(&contents);
+            }
+        }
+        self.last_commands.iter().cloned().collect()
+    }
+
+    fn push_loaded_lines(&mut self, contents: &str) {
+        for line in contents.lines() {
+            if self.last_commands.len() >= COMMAND_HISTORY_LIMIT {
+                self.last_commands.pop_front();
+            }
+            self.last_commands.push_back(line.to_string());
+        }
+    }
+
+    /// Vanilla `CommandHistory.addCommand` (`CommandHistory.java:32-41`).
+    pub(super) fn add_command(&mut self, command: String) {
+        if self.last_commands.back().is_some_and(|last| last == &command) {
+            return;
+        }
+        while self.last_commands.len() >= COMMAND_HISTORY_LIMIT {
+            self.last_commands.pop_front();
+        }
+        self.last_commands.push_back(command);
+        self.save();
+    }
+
+    fn render_lines(&self) -> String {
+        let mut rendered = String::new();
+        for command in &self.last_commands {
+            rendered.push_str(command);
+            rendered.push('\n');
+        }
+        rendered
+    }
+
+    /// Vanilla `CommandHistory.save` (`CommandHistory.java:43-52`).
+    fn save(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = &self.path else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(error) = std::fs::create_dir_all(parent) {
+                        tracing::warn!(
+                            path = %path.display(),
+                            %error,
+                            "failed to create directory for command_history.txt"
+                        );
+                        return;
+                    }
+                }
+            }
+            if let Err(error) = std::fs::write(path, self.render_lines()) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "failed to write command_history.txt"
+                );
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if !self.persist_enabled {
+                return;
+            }
+            if let Some(storage) =
+                web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item(WEB_COMMAND_HISTORY_STORAGE_KEY, &self.render_lines());
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_command_history_file(path: &std::path::Path) -> Option<String> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "failed to stat command_history.txt"
+            );
+            return None;
+        }
+    };
+    if metadata.len() > MAX_COMMAND_HISTORY_FILE_BYTES {
+        tracing::warn!(
+            path = %path.display(),
+            bytes = metadata.len(),
+            "ignoring oversized command_history.txt"
+        );
+        return None;
+    }
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Some(contents),
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "failed to read command_history.txt"
+            );
+            None
+        }
+    }
+}
+
 impl Default for ChatEntryState {
     fn default() -> Self {
         Self {
@@ -431,12 +592,10 @@ pub(super) fn apply_latest_chat_suggestion(
         use_selected_chat_suggestion(entry, layout);
         return;
     }
-    let Some((updated, cursor)) =
-        latest_custom_chat_completion_utf16(world, entry.edit.value(), entry.suggestion_cursor)
-    else {
-        return;
-    };
-    set_suggested_value(entry, &updated, cursor, layout);
+    if populate_plain_chat_suggestion_list(entry, world) {
+        use_selected_chat_suggestion(entry, layout);
+        update_chat_suggestion_narration(entry);
+    }
 }
 
 fn build_chat_command_completion_cache(
@@ -496,6 +655,12 @@ pub(super) fn sync_chat_suggestion_list(entry: &mut ChatEntryState, world: &Worl
         return;
     }
     if !entry.commands_only() && !entry.starts_with_slash() {
+        // Vanilla `CommandSuggestions.updateCommandInfo` (`CommandSuggestions.java:251-265`)
+        // prepares plain-chat candidates without auto-opening the popup while
+        // typing; Tab opens and cycles the shared suggestion list explicitly.
+        if let Some(cached) = entry.command_completion.as_mut() {
+            cached.suggestions_synced = true;
+        }
         return;
     }
     if entry
@@ -554,6 +719,55 @@ pub(super) fn sync_chat_suggestion_list(entry: &mut ChatEntryState, world: &Worl
         }
     };
 
+    install_chat_suggestion_list(entry, &prefix, result);
+}
+
+/// Vanilla `CommandSuggestions.updateCommandInfo` (`CommandSuggestions.java:251-256`) +
+/// `showSuggestions` (`CommandSuggestions.java:154-171`) for plain chat messages.
+fn populate_plain_chat_suggestion_list(entry: &mut ChatEntryState, world: &WorldStore) -> bool {
+    let cached = refresh_chat_command_completion(entry, world);
+    cached.suggestions_synced = true;
+    let value = entry.edit.value();
+    let cursor = entry.suggestion_cursor.min(value.len());
+    let Some(result) = plain_chat_suggestions_result(world, value, cursor) else {
+        entry.suggestion_list = None;
+        return false;
+    };
+    let prefix = String::from_utf16_lossy(&value[..cursor]);
+    install_chat_suggestion_list(entry, &prefix, result);
+    entry.suggestion_list.is_some()
+}
+
+fn sort_chat_suggestion_indices(
+    partial: &str,
+    result: &CommandSuggestionsResultState,
+) -> Vec<usize> {
+    let last_word_start = partial
+        .char_indices()
+        .filter_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8()))
+        .next_back()
+        .unwrap_or(0);
+    let last_word = partial[last_word_start..].to_lowercase();
+    // `CommandSuggestions.sortSuggestions` (`CommandSuggestions.java:193-210`)
+    // lowercases the last word and compares it with `suggestion.getText()` in
+    // Java `char` units, so the candidate side stays raw.
+    let last_word_units: Vec<u16> = last_word.encode_utf16().collect();
+    let minecraft_prefix: Vec<u16> = "minecraft:".encode_utf16().collect();
+    let (direct, partial): (Vec<_>, Vec<_>) = (0..result.suggestions.len()).partition(|index| {
+        let text = result.suggestions[*index].text.units();
+        text.starts_with(&last_word_units)
+            || text
+                .strip_prefix(minecraft_prefix.as_slice())
+                .is_some_and(|path| path.starts_with(&last_word_units))
+    });
+    direct.into_iter().chain(partial).collect()
+}
+
+fn install_chat_suggestion_list(
+    entry: &mut ChatEntryState,
+    prefix: &str,
+    result: CommandSuggestionsResultState,
+) {
     if entry.hidden_suggestion_id == Some(result.id) || result.suggestions.is_empty() {
         entry.suggestion_list = None;
         return;
@@ -566,26 +780,7 @@ pub(super) fn sync_chat_suggestion_list(entry: &mut ChatEntryState, world: &Worl
         return;
     }
 
-    let partial = &prefix;
-    let last_word_start = partial
-        .char_indices()
-        .filter_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8()))
-        .next_back()
-        .unwrap_or(0);
-    let last_word = partial[last_word_start..].to_lowercase();
-    // `CommandSuggestions.sortSuggestions` (:193-210) lowercases the last word
-    // and compares it with `suggestion.getText()` in Java `char` units, so the
-    // candidate side stays raw.
-    let last_word_units: Vec<u16> = last_word.encode_utf16().collect();
-    let minecraft_prefix: Vec<u16> = "minecraft:".encode_utf16().collect();
-    let (direct, partial): (Vec<_>, Vec<_>) = (0..result.suggestions.len()).partition(|index| {
-        let text = result.suggestions[*index].text.units();
-        text.starts_with(&last_word_units)
-            || text
-                .strip_prefix(minecraft_prefix.as_slice())
-                .is_some_and(|path| path.starts_with(&last_word_units))
-    });
-    let sorted_indices = direct.into_iter().chain(partial).collect();
+    let sorted_indices = sort_chat_suggestion_indices(prefix, &result);
     let resolved = result
         .suggestions
         .iter()
@@ -618,7 +813,11 @@ pub(super) fn show_hidden_chat_suggestion_list(
     if let Some(cached) = entry.command_completion.as_mut() {
         cached.suggestions_synced = false;
     }
-    sync_chat_suggestion_list(entry, world);
+    if entry.commands_only() || entry.starts_with_slash() {
+        sync_chat_suggestion_list(entry, world);
+    } else {
+        populate_plain_chat_suggestion_list(entry, world);
+    }
     let shown = entry
         .suggestion_list
         .as_ref()
@@ -724,7 +923,9 @@ pub(super) fn use_selected_chat_suggestion(
     };
     let cursor = start.saturating_add(suggestion.text.units().len());
     set_suggested_value(entry, &updated, cursor, layout);
-    entry.last_suggestion_request_text = Some(entry.completion_prefix());
+    if entry.commands_only() || entry.starts_with_slash() {
+        entry.last_suggestion_request_text = Some(entry.completion_prefix());
+    }
     if let Some(list) = entry.suggestion_list.as_mut() {
         list.tab_cycles = true;
     }
@@ -1022,22 +1223,25 @@ pub(super) fn latest_custom_chat_completion_text(
     cursor: usize,
 ) -> Option<(String, usize)> {
     let cursor = text.chars().take(cursor).map(char::len_utf16).sum();
-    let (value, cursor) = latest_custom_chat_completion_utf16(
-        world,
-        &text.encode_utf16().collect::<Vec<_>>(),
-        cursor,
-    )?;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let result = plain_chat_suggestions_result(world, &units, cursor)?;
+    let partial = String::from_utf16_lossy(&units[..cursor.min(units.len())]);
+    let sorted = sort_chat_suggestion_indices(&partial, &result);
+    let top = result.suggestions.get(*sorted.first()?)?;
+    let value = apply_command_suggestion_utf16(&units, result.start, result.length, &top.text)?;
+    let start = usize::try_from(result.start).ok()?;
+    let next_cursor = start + top.text.units().len();
     Some((
         String::from_utf16_lossy(&value),
-        String::from_utf16_lossy(&value[..cursor]).chars().count(),
+        String::from_utf16_lossy(&value[..next_cursor]).chars().count(),
     ))
 }
 
-pub(super) fn latest_custom_chat_completion_utf16(
+fn plain_chat_suggestions_result(
     world: &WorldStore,
     value: &[u16],
     cursor: usize,
-) -> Option<(Vec<u16>, usize)> {
+) -> Option<CommandSuggestionsResultState> {
     let cursor = cursor.min(value.len());
     let partial = String::from_utf16_lossy(&value[..cursor]);
     if partial.trim().is_empty() {
@@ -1048,8 +1252,8 @@ pub(super) fn latest_custom_chat_completion_utf16(
         .filter_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8()))
         .next_back()
         .unwrap_or(0);
-    // `CommandSuggestions.updateCommandInfo` (:253-256) builds the
-    // `SuggestionsBuilder` over the raw value and `SharedSuggestionProvider.suggest`
+    // `CommandSuggestions.updateCommandInfo` (`CommandSuggestions.java:253-256`) builds
+    // the `SuggestionsBuilder` over the raw value and `SharedSuggestionProvider.suggest`
     // lowers `getRemaining()` from there, so the pattern is the raw tail. The
     // projection keeps one unit per buffer unit, which is what turns the byte
     // offset above back into a cursor index.
@@ -1064,7 +1268,7 @@ pub(super) fn latest_custom_chat_completion_utf16(
         .map(|entry| entry.profile.name.as_str())
         .collect();
     candidates.extend(world.custom_chat_completions().iter().map(String::as_str));
-    let suggestion = candidates
+    let mut matching: Vec<&str> = candidates
         .into_iter()
         .filter(|candidate| {
             matches_suggestion_sub_str(
@@ -1074,30 +1278,30 @@ pub(super) fn latest_custom_chat_completion_utf16(
                     .units(),
             )
         })
-        .min_by(|left, right| {
-            (!is_direct_chat_suggestion(left, lower_prefix.units()))
-                .cmp(&(!is_direct_chat_suggestion(right, lower_prefix.units())))
-                .then_with(|| left.to_lowercase().cmp(&right.to_lowercase()))
-                .then_with(|| left.cmp(right))
-        })?;
-
-    let updated = apply_command_suggestion_utf16(
-        value,
-        i32::try_from(last_word_start).ok()?,
-        i32::try_from(cursor - last_word_start).ok()?,
-        &bbb_protocol::JavaString::from(suggestion),
-    )?;
-    Some((updated, last_word_start + suggestion.encode_utf16().count()))
-}
-
-pub(super) fn is_direct_chat_suggestion(candidate: &str, lower_prefix: &[u16]) -> bool {
-    let candidate = bbb_protocol::JavaString::from(candidate);
-    let candidate = candidate.units();
-    let namespace = "minecraft:".encode_utf16().collect::<Vec<_>>();
-    candidate.starts_with(lower_prefix)
-        || candidate
-            .strip_prefix(namespace.as_slice())
-            .is_some_and(|path| path.starts_with(lower_prefix))
+        .collect();
+    if matching.is_empty() {
+        return None;
+    }
+    matching.sort_by(|left, right| {
+        left.to_lowercase()
+            .cmp(&right.to_lowercase())
+            .then_with(|| left.cmp(right))
+    });
+    Some(CommandSuggestionsResultState {
+        id: PLAIN_CHAT_SUGGESTION_RESULT_ID,
+        start: i32::try_from(last_word_start).ok()?,
+        length: i32::try_from(cursor - last_word_start).ok()?,
+        suggestions: matching
+            .into_iter()
+            .map(|candidate| CommandSuggestionState {
+                text: bbb_protocol::JavaString::from(candidate),
+                tooltip: None,
+                tooltip_translation_key: None,
+                tooltip_styled: None,
+                tooltip_component: None,
+            })
+            .collect(),
+    })
 }
 
 fn apply_command_suggestion_utf16(
@@ -1246,14 +1450,20 @@ pub(super) fn add_recent_chat(input: &mut ClientInputState, message: String) {
     add_recent_chat_units(input, message.encode_utf16().collect());
 }
 
+/// Vanilla `ChatComponent.addRecentChat` (`ChatComponent.java:365-377`).
 fn add_recent_chat_units(input: &mut ClientInputState, message: Vec<u16>) {
-    if input.recent_chat.back() == Some(&message) {
-        return;
+    let is_command = message.first() == Some(&u16::from(b'/'));
+    if input.recent_chat.back() != Some(&message) {
+        if input.recent_chat.len() >= RECENT_CHAT_LIMIT {
+            input.recent_chat.pop_front();
+        }
+        input.recent_chat.push_back(message.clone());
     }
-    if input.recent_chat.len() >= RECENT_CHAT_LIMIT {
-        input.recent_chat.pop_front();
+    if is_command {
+        input
+            .command_history
+            .add_command(String::from_utf16_lossy(&message));
     }
-    input.recent_chat.push_back(message);
 }
 
 pub(super) fn chat_messages_allowed(world: &WorldStore) -> bool {
@@ -1352,4 +1562,207 @@ pub(super) fn maybe_queue_command_suggestion_request(
     entry.last_suggestion_request_text = Some(text.clone());
     let request = world.next_command_suggestion_request(text);
     queue_command_suggestion_request(counters, net_commands, request.id, request.command);
+}
+
+#[cfg(test)]
+mod batch_4_tests {
+    use super::*;
+    use bbb_protocol::packets::{CustomChatCompletions, CustomChatCompletionsAction};
+    use winit::{event::ElementState, keyboard::PhysicalKey};
+
+    #[test]
+    fn plain_chat_tab_opens_shared_suggestion_list_and_cycles_with_tab_shift_tab_and_arrows() {
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let mut world = WorldStore::new();
+        world.apply_custom_chat_completions(CustomChatCompletions {
+            action: CustomChatCompletionsAction::Set,
+            entries: vec![
+                "helper".to_string(),
+                "hello".to_string(),
+                "helmet".to_string(),
+            ],
+        });
+
+        let commands = None;
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::KeyT),
+            ElementState::Pressed,
+        );
+        handle_text_input(&mut input, &mut counters, &mut world, &commands, "t");
+        handle_text_input(&mut input, &mut counters, &mut world, &commands, "say hel");
+        // Plain chat does not auto-open the suggestion popup while typing.
+        assert!(input.screen.chat_entry().unwrap().suggestion_list.is_none());
+
+        // First Tab opens the suggestion list with all 3 matches and applies the first.
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::Tab),
+            ElementState::Pressed,
+        );
+        let entry = input.screen.chat_entry().unwrap();
+        assert_eq!(entry.edit.text(), "say hello");
+        assert_eq!(
+            entry
+                .suggestion_list
+                .as_ref()
+                .map(|list| list.sorted_indices.len()),
+            Some(3)
+        );
+
+        // Second Tab cycles to "helmet", third to "helper".
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::Tab),
+            ElementState::Pressed,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "say helmet");
+
+        // Shift+Tab cycles backward to "hello".
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::ShiftLeft),
+            ElementState::Pressed,
+        );
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::Tab),
+            ElementState::Pressed,
+        );
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::ShiftLeft),
+            ElementState::Released,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "say hello");
+
+        // ArrowDown highlights the next entry without closing the list; Tab applies it.
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::ArrowDown),
+            ElementState::Pressed,
+        );
+        assert_eq!(
+            input
+                .screen
+                .chat_entry()
+                .unwrap()
+                .suggestion_list
+                .as_ref()
+                .unwrap()
+                .current,
+            1
+        );
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::Tab),
+            ElementState::Pressed,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "say helmet");
+
+        // Escape hides the suggestion list without closing chat; Tab reopens it.
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::Escape),
+            ElementState::Pressed,
+        );
+        assert!(input.chat_entry_is_active());
+        assert!(input.screen.chat_entry().unwrap().suggestion_list.is_none());
+        handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            PhysicalKey::Code(KeyCode::Tab),
+            ElementState::Pressed,
+        );
+        assert!(input.screen.chat_entry().unwrap().suggestion_list.is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn command_history_persists_slash_commands_with_vanilla_cap_and_excludes_plain_chat() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let game_dir = std::env::temp_dir().join(format!(
+            "bbb-command-history-test-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(
+            game_dir.join(COMMAND_HISTORY_FILE_NAME),
+            "/seed\n/time set day\n",
+        )
+        .unwrap();
+
+        let mut input = ClientInputState::new(true);
+        input.load_command_history_from_game_dir(&game_dir);
+        assert_eq!(input.recent_chat.len(), 2);
+        assert_eq!(String::from_utf16_lossy(&input.recent_chat[0]), "/seed");
+        assert_eq!(
+            String::from_utf16_lossy(&input.recent_chat[1]),
+            "/time set day"
+        );
+
+        // Plain chat enters recent_chat but is NOT written to command_history.txt.
+        add_recent_chat(&mut input, "hello world".to_string());
+        // Consecutive duplicate slash command is deduplicated.
+        add_recent_chat(&mut input, "/time set day".to_string());
+        for i in 0..55 {
+            add_recent_chat(&mut input, format!("/say {i}"));
+        }
+
+        let persisted =
+            std::fs::read_to_string(game_dir.join(COMMAND_HISTORY_FILE_NAME)).unwrap();
+        let lines: Vec<&str> = persisted.lines().collect();
+        assert_eq!(lines.len(), COMMAND_HISTORY_LIMIT);
+        assert_eq!(lines.first().copied(), Some("/say 5"));
+        assert_eq!(lines.last().copied(), Some("/say 54"));
+        assert!(!lines.contains(&"hello world"));
+
+        // Fresh client session restores the 50 persisted commands into recent_chat.
+        let mut restarted = ClientInputState::new(true);
+        restarted.load_command_history_from_game_dir(&game_dir);
+        assert_eq!(restarted.recent_chat.len(), COMMAND_HISTORY_LIMIT);
+        assert_eq!(
+            String::from_utf16_lossy(&restarted.recent_chat[0]),
+            "/say 5"
+        );
+        assert_eq!(
+            String::from_utf16_lossy(restarted.recent_chat.back().unwrap()),
+            "/say 54"
+        );
+
+        let _ = std::fs::remove_dir_all(&game_dir);
+    }
 }

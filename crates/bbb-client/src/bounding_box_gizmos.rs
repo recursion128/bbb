@@ -8,8 +8,8 @@
 
 use bbb_client_render::DebugLine;
 use bbb_client_world::{
-    BlockPos, BoundingBoxRenderMode, BoundingBoxRenderableSourceState, InvisibleBlockType,
-    RenderableBoxState, WorldStore,
+    BlockPos, BoundingBoxRenderableSourceState, InvisibleBlockType, RenderableBoxState,
+    StructureBlockPreviewOverride, WorldStore,
 };
 
 use crate::block_entity_visibility::{BlockEntityVisibility, OffScreenBlockEntityRenderer};
@@ -31,18 +31,18 @@ const AIR_MARKER_SCALE: f32 = 0.05;
 pub(crate) fn bounding_box_gizmo_lines(
     world: &WorldStore,
     visibility: BlockEntityVisibility,
+    structure_preview: Option<StructureBlockPreviewOverride>,
 ) -> Vec<DebugLine> {
     let mut lines = Vec::new();
-    for source in world.bounding_box_renderable_source_states() {
-        if source.mode == BoundingBoxRenderMode::None || !source.renderable_box.is_drawable() {
-            continue;
-        }
-        if !visibility.off_screen_owner_is_visible(
-            OffScreenBlockEntityRenderer::for_bounding_box_owner(source.owner_is_test_instance),
-            source.pos,
-        ) {
-            continue;
-        }
+    for source in world.bounding_box_renderable_source_states_matching(
+        structure_preview.as_ref(),
+        |pos, owner_is_test_instance| {
+            visibility.off_screen_owner_is_visible(
+                OffScreenBlockEntityRenderer::for_bounding_box_owner(owner_is_test_instance),
+                pos,
+            )
+        },
+    ) {
         append_bounding_box(&mut lines, source.pos, source.renderable_box);
         append_invisible_block_markers(&mut lines, &source);
     }
@@ -129,6 +129,7 @@ fn invisible_block_color(invisible: InvisibleBlockType) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bbb_client_world::BoundingBoxRenderMode;
 
     fn source(
         mode: BoundingBoxRenderMode,

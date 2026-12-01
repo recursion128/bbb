@@ -30,25 +30,28 @@ pub(crate) enum TestInstanceBlockEditorFocus {
     SizeX,
     SizeY,
     SizeZ,
+    Rotation,
+    IncludeEntities,
+    Reset,
+    Save,
+    Run,
+    Done,
+    Cancel,
 }
 
 impl TestInstanceBlockEditorFocus {
-    pub(crate) fn index(self) -> usize {
+    pub(crate) fn field_index(self) -> Option<usize> {
         match self {
-            Self::Id => 0,
-            Self::SizeX => 1,
-            Self::SizeY => 2,
-            Self::SizeZ => 3,
+            Self::Id => Some(0),
+            Self::SizeX => Some(1),
+            Self::SizeY => Some(2),
+            Self::SizeZ => Some(3),
+            _ => None,
         }
     }
 
-    fn from_index(index: usize) -> Self {
-        match index % 4 {
-            0 => Self::Id,
-            1 => Self::SizeX,
-            2 => Self::SizeY,
-            _ => Self::SizeZ,
-        }
+    pub(crate) fn index(self) -> usize {
+        self.field_index().unwrap_or(usize::MAX)
     }
 }
 
@@ -83,8 +86,36 @@ impl TestInstanceBlockEditorInputState {
         self.focus.index()
     }
 
-    fn field_mut(&mut self) -> &mut TextField {
-        &mut self.fields[self.focus.index()]
+    fn field_mut(&mut self) -> Option<&mut TextField> {
+        let index = self.focus.field_index()?;
+        Some(&mut self.fields[index])
+    }
+
+    /// Vanilla `TestInstanceBlockEditScreen` focusable fields and enabled
+    /// action buttons (`TestInstanceBlockEditScreen.java:78-122`).
+    pub(crate) fn visible_focuses(&self) -> Vec<TestInstanceBlockEditorFocus> {
+        use TestInstanceBlockEditorFocus as Focus;
+        let mut focuses = vec![
+            Focus::Id,
+            Focus::SizeX,
+            Focus::SizeY,
+            Focus::SizeZ,
+            Focus::Rotation,
+            Focus::IncludeEntities,
+            Focus::Reset,
+        ];
+        if self.save_enabled() {
+            focuses.push(Focus::Save);
+        }
+        focuses.extend([Focus::Run, Focus::Done, Focus::Cancel]);
+        focuses
+    }
+
+    fn ensure_visible_focus(&mut self) {
+        let focuses = self.visible_focuses();
+        if !focuses.contains(&self.focus) {
+            self.focus = focuses[0];
+        }
     }
 
     fn normalized_test(&self) -> Option<String> {
@@ -232,22 +263,41 @@ impl ClientInputState {
             return true;
         }
         let modifiers = self.text_field_modifiers();
+        let focused = self
+            .screen
+            .test_instance_block()
+            .expect("checked test-instance editor")
+            .focus;
+        if focused.field_index().is_none()
+            && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+        {
+            self.activate_test_instance_block_control(counters, net_commands, focused);
+            return true;
+        }
         let editor = self
             .screen
             .test_instance_block_mut()
             .expect("checked test-instance editor");
         if code == KeyCode::Tab {
-            let index = editor.focus.index();
-            editor.focus = TestInstanceBlockEditorFocus::from_index(if modifiers.shift {
-                index.wrapping_add(3)
+            let focuses = editor.visible_focuses();
+            let index = focuses
+                .iter()
+                .position(|focus| *focus == editor.focus)
+                .unwrap_or(0);
+            editor.focus = focuses[if modifiers.shift {
+                index.checked_sub(1).unwrap_or(focuses.len() - 1)
             } else {
-                index + 1
-            });
-            editor.field_mut().focus();
+                (index + 1) % focuses.len()
+            }];
+            if let Some(field) = editor.field_mut() {
+                field.focus();
+            }
             return true;
         }
         let before = editor.fields[0].value().to_vec();
-        editor.field_mut().key(code, modifiers, clipboard, None);
+        if let Some(field) = editor.field_mut() {
+            field.key(code, modifiers, clipboard, None);
+        }
         if editor.fields[0].value() != before {
             self.queue_test_instance_block_query(counters, net_commands);
         }
@@ -267,7 +317,9 @@ impl ClientInputState {
             return false;
         };
         let before = editor.fields[0].value().to_vec();
-        editor.field_mut().type_text(text, None);
+        if let Some(field) = editor.field_mut() {
+            field.type_text(text, None);
+        }
         if editor.fields[0].value() != before {
             self.queue_test_instance_block_query(counters, net_commands);
         }
@@ -304,11 +356,12 @@ impl ClientInputState {
             (TestInstanceBlockEditorFocus::SizeZ, layout.size[2]),
         ] {
             if rect.contains(mouse_x, mouse_y) {
+                let field_index = focus.field_index().expect("text field focus");
                 if editor.focus != focus {
                     editor.focus = focus;
-                    editor.field_mut().focus();
+                    editor.fields[field_index].focus();
                 }
-                editor.field_mut().click_bordered(
+                editor.fields[field_index].click_bordered(
                     rect,
                     mouse_x,
                     measurer.command_suggestion_glyphs(),
@@ -317,42 +370,74 @@ impl ClientInputState {
                 return true;
             }
         }
-        if layout.rotation.contains(mouse_x, mouse_y) {
-            editor.rotation = match editor.rotation {
-                TestInstanceBlockRotation::None => TestInstanceBlockRotation::Clockwise90,
-                TestInstanceBlockRotation::Clockwise90 => TestInstanceBlockRotation::Clockwise180,
-                TestInstanceBlockRotation::Clockwise180 => {
-                    TestInstanceBlockRotation::Counterclockwise90
-                }
-                TestInstanceBlockRotation::Counterclockwise90 => TestInstanceBlockRotation::None,
-            };
-            return true;
-        }
-        if layout.include_entities.contains(mouse_x, mouse_y) {
-            editor.include_entities = !editor.include_entities;
-            return true;
-        }
-        if layout.cancel.contains(mouse_x, mouse_y) {
-            self.screen.close();
-            return true;
-        }
-        let action = if layout.reset.contains(mouse_x, mouse_y) {
-            Some(TestInstanceBlockActionKind::Reset)
+        let control = if layout.rotation.contains(mouse_x, mouse_y) {
+            Some(TestInstanceBlockEditorFocus::Rotation)
+        } else if layout.include_entities.contains(mouse_x, mouse_y) {
+            Some(TestInstanceBlockEditorFocus::IncludeEntities)
+        } else if layout.cancel.contains(mouse_x, mouse_y) {
+            Some(TestInstanceBlockEditorFocus::Cancel)
+        } else if layout.reset.contains(mouse_x, mouse_y) {
+            Some(TestInstanceBlockEditorFocus::Reset)
         } else if layout.save.contains(mouse_x, mouse_y) {
-            editor
-                .save_enabled()
-                .then_some(TestInstanceBlockActionKind::Save)
+            Some(TestInstanceBlockEditorFocus::Save)
         } else if layout.run.contains(mouse_x, mouse_y) {
-            Some(TestInstanceBlockActionKind::Run)
+            Some(TestInstanceBlockEditorFocus::Run)
         } else if layout.done.contains(mouse_x, mouse_y) {
-            Some(TestInstanceBlockActionKind::Set)
+            Some(TestInstanceBlockEditorFocus::Done)
         } else {
             None
         };
-        if let Some(action) = action {
-            self.send_test_instance_block_action(counters, net_commands, action);
+        if let Some(control) = control {
+            self.activate_test_instance_block_control(counters, net_commands, control);
         }
         true
+    }
+
+    fn activate_test_instance_block_control(
+        &mut self,
+        counters: &mut NetCounters,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+        control: TestInstanceBlockEditorFocus,
+    ) {
+        use TestInstanceBlockEditorFocus as Focus;
+        let Some(editor) = self.screen.test_instance_block_mut() else {
+            return;
+        };
+        let mut action = None;
+        let mut close_screen = false;
+        match control {
+            Focus::Rotation => {
+                editor.rotation = match editor.rotation {
+                    TestInstanceBlockRotation::None => TestInstanceBlockRotation::Clockwise90,
+                    TestInstanceBlockRotation::Clockwise90 => {
+                        TestInstanceBlockRotation::Clockwise180
+                    }
+                    TestInstanceBlockRotation::Clockwise180 => {
+                        TestInstanceBlockRotation::Counterclockwise90
+                    }
+                    TestInstanceBlockRotation::Counterclockwise90 => {
+                        TestInstanceBlockRotation::None
+                    }
+                };
+                editor.ensure_visible_focus();
+            }
+            Focus::IncludeEntities => {
+                editor.include_entities = !editor.include_entities;
+            }
+            Focus::Reset => action = Some(TestInstanceBlockActionKind::Reset),
+            Focus::Save if editor.save_enabled() => {
+                action = Some(TestInstanceBlockActionKind::Save);
+            }
+            Focus::Run => action = Some(TestInstanceBlockActionKind::Run),
+            Focus::Done => action = Some(TestInstanceBlockActionKind::Set),
+            Focus::Cancel => close_screen = true,
+            _ => {}
+        }
+        if close_screen {
+            self.screen.close();
+        } else if let Some(action) = action {
+            self.send_test_instance_block_action(counters, net_commands, action);
+        }
     }
 
     fn queue_test_instance_block_query(

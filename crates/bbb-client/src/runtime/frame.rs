@@ -1245,6 +1245,7 @@ fn extract_world_effects_and_debug(
     debug_buffers.lines.extend(bounding_box_gizmo_lines(
         world,
         scene.block_entity_visibility,
+        input.structure_block_preview(),
     ));
     let test_instance_error_gizmos = test_instance_error_gizmos(world);
     debug_buffers

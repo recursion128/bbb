@@ -26,7 +26,8 @@ pub use crate::block_events::{
     LocalBlockPredictionState,
 };
 pub use crate::bounding_box_blocks::{
-    BoundingBoxRenderMode, BoundingBoxRenderableSourceState, InvisibleBlockType, RenderableBoxState,
+    BoundingBoxRenderMode, BoundingBoxRenderableSourceState, InvisibleBlockType,
+    RenderableBoxState, StructureBlockPreviewOverride,
 };
 pub use crate::chest_lids::{
     chest_model_kind_for_block_name, ChestLidState, ChestModelFacing, ChestModelHalf,

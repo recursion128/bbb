@@ -508,6 +508,7 @@ pub(crate) fn build_configured_input_state(
     let mut input = ClientInputState::new(focused);
     input.set_dialog_link_options(args.client_chat_links, args.client_chat_links_prompt);
     input.set_save_chat_drafts(args.client_save_chat_drafts);
+    input.load_command_history_from_game_dir(&args.game_dir);
     input.set_client_text_filtering_enabled(args.client_text_filtering);
     input.set_hotbar_preset_store_path(crate::hotbar_presets::default_hotbar_preset_store_path());
     #[cfg(not(target_arch = "wasm32"))]
