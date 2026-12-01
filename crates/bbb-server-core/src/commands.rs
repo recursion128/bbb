@@ -82,6 +82,7 @@ pub use types::{
 };
 pub(crate) use types::{
     CommandFunctionBody, CommandFunctionDefinition, CommandFunctionEntry, CommandFunctionTemplate,
+    CompiledFunctionLine,
 };
 
 /// Permission a command requires.
@@ -501,7 +502,7 @@ pub(crate) struct CommandCx<'w> {
 pub(crate) fn compile_function_line(
     line: &[u16],
     world: &crate::world::ServerWorld,
-) -> Result<(), String> {
+) -> Result<parse::ParseResult, String> {
     let parsed = parse::parse(line, world.function_compilation_permission(), world);
     if let Some(failure) = parsed.failure(line) {
         let plain = bbb_server_datapack::language::component_plain_text(&failure.message);
@@ -510,7 +511,7 @@ pub(crate) fn compile_function_line(
     if parsed.executable_node().is_none() {
         return Err("Unknown or incomplete command".to_string());
     }
-    Ok(())
+    Ok(parsed)
 }
 
 /// Whether a `.mcfunction` line compiles, which is

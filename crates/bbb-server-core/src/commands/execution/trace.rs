@@ -48,7 +48,7 @@ impl ExecutionContext {
                     ..(*source).clone()
                 });
                 for id in &functions {
-                    let function = match run::instantiate_function(id, None, world) {
+                    let function = match run::instantiate_non_macro_function(id, world) {
                         Ok(function) => function,
                         Err(run::InstantiationError::Refused(message)) => {
                             run.feedback.push(run::failure_feedback(message));

@@ -10,6 +10,7 @@ use crate::commands::execution::{ExecutionControl, ExecutionSource};
 use crate::commands::parse::{self, ArgumentValue, ParseResult};
 use crate::commands::types::{
     CommandFunctionBody, CommandFunctionDefinition, CommandFunctionEntry, CommandFunctionTemplate,
+    CompiledFunctionLine,
 };
 use crate::commands::{
     format_list, translatable, CommandPermission, CommandSource, QueuedFunction,
@@ -92,7 +93,7 @@ pub(super) fn call_function(
     }
     let mut queued = Vec::with_capacity(functions.len());
     for id in functions {
-        let function = match instantiate_function(&id, argument_tag.as_ref(), control.world()) {
+        let function = match instantiate_function(&id, argument_tag.as_ref(), control.world_mut()) {
             Ok(function) => function,
             Err(InstantiationError::Refused(reason)) => {
                 control.queue_functions(
@@ -135,12 +136,29 @@ pub(in crate::commands) enum InstantiationError {
     CommandTooLong,
 }
 
+pub(in crate::commands) fn instantiate_non_macro_function(
+    id: &str,
+    world: &ServerWorld,
+) -> Result<QueuedFunction, InstantiationError> {
+    if world
+        .command_functions()
+        .definition(id)
+        .is_some_and(CommandFunctionDefinition::is_macro)
+    {
+        return Err(InstantiationError::Refused(missing_arguments(id)));
+    }
+    Ok(QueuedFunction {
+        id: id.to_string(),
+        body: None,
+    })
+}
+
 pub(in crate::commands) fn instantiate_function(
     id: &str,
     arguments: Option<&NbtSummaryValue>,
-    world: &ServerWorld,
+    world: &mut ServerWorld,
 ) -> Result<QueuedFunction, InstantiationError> {
-    let Some(definition) = world.command_functions().definition(id) else {
+    let Some(definition) = world.command_functions().definition_arc(id) else {
         return Ok(QueuedFunction {
             id: id.to_string(),
             body: None,
@@ -176,14 +194,22 @@ pub(in crate::commands) fn instantiate_function(
         };
         values.push(macro_stringify(value));
     }
+    let permission = world.function_compilation_permission();
+    // `MacroFunction.instantiate` (`MacroFunction.java:70-81`) caches up to
+    // `MAX_CACHE_ENTRIES` compiled bodies per function keyed by stringified arguments.
+    if let Some(cached) = world.cached_macro_instance(id, permission, &values) {
+        return Ok(QueuedFunction {
+            id: id.to_string(),
+            body: Some(cached),
+        });
+    }
     let mut entries = Vec::with_capacity(templates.len());
     for entry in templates {
-        let line = match entry {
-            CommandFunctionEntry::Plain(line) => Arc::clone(line),
+        let compiled = match entry {
+            CommandFunctionEntry::Plain(line) => line.clone(),
             CommandFunctionEntry::Macro(template) => {
                 let line = substitute(template, &values)?;
-                let parsed =
-                    parse::parse(line.units(), world.function_compilation_permission(), world);
+                let parsed = parse::parse(line.units(), permission, world);
                 let failure = parsed
                     .failure(line.units())
                     .map(|failure| failure.message)
@@ -203,17 +229,22 @@ pub(in crate::commands) fn instantiate_function(
                         ],
                     )));
                 }
-                Arc::from(line.units())
+                CompiledFunctionLine {
+                    line: Arc::from(line.units()),
+                    parsed: Arc::new(parsed),
+                }
             }
         };
-        entries.push(line);
+        entries.push(compiled);
     }
+    let body = Arc::new(CommandFunctionDefinition {
+        id: id.to_string(),
+        body: CommandFunctionBody::Plain(entries),
+    });
+    world.insert_macro_instance(id, permission, values, Arc::clone(&body));
     Ok(QueuedFunction {
         id: id.to_string(),
-        body: Some(Arc::new(CommandFunctionDefinition {
-            id: id.to_string(),
-            body: CommandFunctionBody::Plain(entries),
-        })),
+        body: Some(body),
     })
 }
 

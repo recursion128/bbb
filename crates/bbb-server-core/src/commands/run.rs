@@ -70,7 +70,8 @@ mod world_border;
 
 pub(crate) use data::accessor_data;
 pub(super) use function::{
-    instantiate_function, modify_sender_for_execution, resolve_functions, InstantiationError,
+    instantiate_non_macro_function, modify_sender_for_execution, resolve_functions,
+    InstantiationError,
 };
 pub(super) use selector::{select_damage_entity_states, select_player_states};
 pub(super) use server::escape_if_required;
@@ -1545,9 +1546,9 @@ pub(super) fn execute_condition_count(
             Ok(held(blocks::block_predicate_matches(
                 predicate,
                 blocks.block_state_at(pos),
-                blocks::block_entity_data_at(blocks, pos, Some(resolver.as_dyn()))?.as_ref(),
                 world.tags(),
-            )))
+                || blocks::block_entity_data_at(blocks, pos, Some(resolver.as_dyn())),
+            )?))
         }
         ExecuteCondition::Dimension(id) => {
             let level = super::parse::apply_execute_in(id, world, at.clone())?.level;

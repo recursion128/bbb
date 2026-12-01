@@ -206,13 +206,14 @@ pub(super) fn fill_blocks(
             FillPredicate::None => true,
             FillPredicate::Empty => block_state_is_air(old_state),
             // `:169`: `BlockInWorld(level, pos, true)` carries the block
-            // entity standing at the cell.
+            // entity standing at the cell, serialized lazily only when the
+            // state matches and the predicate specifies NBT (`BlockPredicateArgument.java:79-96,120-147`).
             FillPredicate::Argument => block_predicate_matches(
                 filter.as_ref().expect("the filter argument was read"),
                 old_state,
-                block_entity_data_at(blocks, pos, Some(resolver.as_dyn()))?.as_ref(),
                 world.tags(),
-            ),
+                || block_entity_data_at(blocks, pos, Some(resolver.as_dyn())),
+            )?,
         };
         if admitted {
             placements.push(CommandBlockPlacement {
@@ -683,26 +684,26 @@ fn block_predicate_argument(parse: &ParseResult, name: &str) -> CommandBlockPred
 /// over the candidate state and the block entity standing at its position.
 ///
 /// `block_entity_data` is `BlockInWorld.getEntity()`'s `saveWithFullMetadata`
-/// (`:96`, `:147`), which both arms end with -- `NbtUtils.compareNbt` and
-/// nothing else, so a predicate that names no compound never reads it.
+/// (`BlockPredicateArgument.java:79-96,120-147`), serialized lazily only after
+/// block/tag and property checks pass and only when the predicate supplies NBT.
 pub(crate) fn block_predicate_matches(
     predicate: &CommandBlockPredicate,
     state: i32,
-    block_entity_data: Option<&NbtSummaryValue>,
     tags: &crate::registry_tags::RegistryTagSnapshot,
-) -> bool {
+    read_entity_data: impl FnOnce() -> Result<Option<NbtSummaryValue>, NbtSummaryValue>,
+) -> Result<bool, NbtSummaryValue> {
     let registry = tags.content_registry();
-    match predicate {
+    let expected_nbt = match predicate {
         CommandBlockPredicate::Block(input) => {
             // `:81-83`: the block, not the state.
             let Some(actual_block) = block_type_of_with_registry(state, registry) else {
-                return false;
+                return Ok(false);
             };
             let Some(expected_block) = block_type_of_with_registry(input.state, registry) else {
-                return false;
+                return Ok(false);
             };
             if actual_block != expected_block {
-                return false;
+                return Ok(false);
             }
             // `:85-89`: only the properties the argument wrote out.
             if !input.defined_properties.iter().all(|property| {
@@ -714,10 +715,9 @@ pub(crate) fn block_predicate_matches(
                 };
                 actual == expected
             }) {
-                return false;
+                return Ok(false);
             }
-            // `:91-96`.
-            block_entity_data_matches(input.block_entity_data.as_ref(), block_entity_data)
+            input.block_entity_data.as_ref()
         }
         CommandBlockPredicate::Tag {
             id,
@@ -726,7 +726,7 @@ pub(crate) fn block_predicate_matches(
         } => {
             // `:122-124`.
             if !tags.block_state_in(id, state) {
-                return false;
+                return Ok(false);
             }
             // `:126-140`: a property the candidate does not carry, and a value
             // its property does not accept, both refuse rather than pass. The
@@ -741,12 +741,19 @@ pub(crate) fn block_predicate_matches(
                     registry,
                 )
             }) {
-                return false;
+                return Ok(false);
             }
-            // `:142-147`.
-            block_entity_data_matches(expected.as_ref(), block_entity_data)
+            expected.as_ref()
         }
-    }
+    };
+    let Some(expected_nbt) = expected_nbt else {
+        return Ok(true);
+    };
+    let actual_nbt = read_entity_data()?;
+    Ok(block_entity_data_matches(
+        Some(expected_nbt),
+        actual_nbt.as_ref(),
+    ))
 }
 
 /// `BlockInWorld.getEntity()`'s `saveWithFullMetadata(level.registryAccess())`

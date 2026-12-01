@@ -121,6 +121,41 @@ struct KeyedDecoration {
     value: MapDecoration,
 }
 
+trait DecorationKey {
+    fn with_units<R>(&self, f: impl FnOnce(&[u16]) -> R) -> R;
+    fn to_java_string(&self) -> JavaString;
+}
+
+impl DecorationKey for str {
+    fn with_units<R>(&self, f: impl FnOnce(&[u16]) -> R) -> R {
+        JavaString::with_utf16(self, f)
+    }
+
+    fn to_java_string(&self) -> JavaString {
+        JavaString::from(self)
+    }
+}
+
+impl DecorationKey for String {
+    fn with_units<R>(&self, f: impl FnOnce(&[u16]) -> R) -> R {
+        JavaString::with_utf16(self.as_str(), f)
+    }
+
+    fn to_java_string(&self) -> JavaString {
+        JavaString::from(self.as_str())
+    }
+}
+
+impl DecorationKey for JavaString {
+    fn with_units<R>(&self, f: impl FnOnce(&[u16]) -> R) -> R {
+        f(self.units())
+    }
+
+    fn to_java_string(&self) -> JavaString {
+        self.clone()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct HoldingPlayer {
     carrier: ServerMapCarrier,
@@ -178,6 +213,7 @@ pub(super) struct ServerMapSavedData {
     banners: BTreeMap<(i32, i32, i32), ServerMapBanner>,
     frames: BTreeMap<(i32, i32, i32), ServerMapFrame>,
     decorations: Vec<KeyedDecoration>,
+    decoration_indices: rustc_hash::FxHashMap<Box<[u16]>, usize>,
     tracked_decoration_count: usize,
     holding_order: Vec<ConnectionId>,
     holding_players: BTreeMap<ConnectionId, HoldingPlayer>,
@@ -205,6 +241,7 @@ impl ServerMapSavedData {
             banners: BTreeMap::new(),
             frames: BTreeMap::new(),
             decorations: Vec::new(),
+            decoration_indices: rustc_hash::FxHashMap::default(),
             tracked_decoration_count: 0,
             holding_order: Vec::new(),
             holding_players: BTreeMap::new(),
@@ -261,7 +298,7 @@ impl ServerMapSavedData {
     fn tick_carried_by(
         &mut self,
         carrier: ServerMapCarrier,
-        live_carriers: &[ServerMapCarrier],
+        lookup_carrier: impl Fn(ConnectionId) -> Option<ServerMapCarrier>,
         placed_in_frame: Option<ServerMapPlacedFrame>,
         static_decorations: &[ItemMapDecorationSummary],
         game_time: i64,
@@ -291,12 +328,12 @@ impl ServerMapSavedData {
                 .insert(ticking_id, HoldingPlayer::new(carrier));
         }
         if let Some(previous_name) = previous_name {
-            self.remove_decoration(&previous_name);
+            self.remove_decoration(previous_name.as_str());
         }
 
         let ticking = self.holding_players[&ticking_id].carrier.clone();
         if !ticking.holds_matching_map {
-            self.remove_decoration(&ticking.plain_name);
+            self.remove_decoration(ticking.plain_name.as_str());
         }
 
         let mut index = 0;
@@ -306,19 +343,16 @@ impl ServerMapSavedData {
             let live = if connection_id == ticking_id {
                 Some(ticking.clone())
             } else {
-                live_carriers
-                    .iter()
-                    .find(|candidate| candidate.connection_id == connection_id)
-                    .cloned()
+                lookup_carrier(connection_id)
             };
             let Some(other) = live else {
                 self.holding_order.remove(index);
                 self.holding_players.remove(&connection_id);
-                self.remove_decoration(&stored.plain_name);
+                self.remove_decoration(stored.plain_name.as_str());
                 continue;
             };
             if stored.plain_name != other.plain_name {
-                self.remove_decoration(&stored.plain_name);
+                self.remove_decoration(stored.plain_name.as_str());
             }
             self.holding_players
                 .get_mut(&connection_id)
@@ -327,7 +361,7 @@ impl ServerMapSavedData {
             if other.removed || (placed_in_frame.is_none() && !other.holds_matching_map) {
                 self.holding_order.remove(index);
                 self.holding_players.remove(&connection_id);
-                self.remove_decoration(&other.plain_name);
+                self.remove_decoration(other.plain_name.as_str());
                 continue;
             }
 
@@ -338,13 +372,13 @@ impl ServerMapSavedData {
                 self.add_decoration(
                     PLAYER_DECORATION_TYPE,
                     Some(game_time),
-                    &other.plain_name,
+                    other.plain_name.as_str(),
                     [other.x, other.z, other.y_rot],
                     None,
                 )?;
             }
             if connection_id != ticking_id && other.wears_map_invisibility_equipment {
-                self.remove_decoration(&other.plain_name);
+                self.remove_decoration(other.plain_name.as_str());
             }
             index += 1;
         }
@@ -454,17 +488,14 @@ impl ServerMapSavedData {
         }
     }
 
-    fn add_decoration<'key, Q: ?Sized>(
+    fn add_decoration<Q: DecorationKey + ?Sized>(
         &mut self,
         type_id: i32,
         level_game_time: Option<i64>,
-        key: &'key Q,
+        key: &Q,
         [x, z, y_rot]: [f64; 3],
         name: Option<RichTextComponent>,
-    ) -> Result<(), ServerMapError>
-    where
-        JavaString: PartialEq<Q> + From<&'key Q>,
-    {
+    ) -> Result<(), ServerMapError> {
         // MapItemSavedData.java:275-297 preserves insertion order while replacing in place.
         vanilla_map_decoration_track_count(type_id)
             .ok_or(ServerMapError::UnknownDecorationType(type_id))?;
@@ -498,8 +529,12 @@ impl ServerMapSavedData {
             }
             self.decorations[index].value = new;
         } else {
+            let java_key = key.to_java_string();
+            let index = self.decorations.len();
+            self.decoration_indices
+                .insert(Box::from(java_key.units()), index);
             self.decorations.push(KeyedDecoration {
-                key: key.into(),
+                key: java_key,
                 value: new,
             });
         }
@@ -554,12 +589,15 @@ impl ServerMapSavedData {
         ((adjusted * 16.0 / 360.0) as i32 as i8) as u8
     }
 
-    fn remove_decoration<Q: ?Sized>(&mut self, key: &Q)
-    where
-        JavaString: PartialEq<Q>,
-    {
+    fn remove_decoration<Q: DecorationKey + ?Sized>(&mut self, key: &Q) {
         if let Some(index) = self.decoration_index(key) {
             let removed = self.decorations.remove(index);
+            self.decoration_indices.remove(removed.key.units());
+            for (shifted_index, decoration) in self.decorations.iter().enumerate().skip(index) {
+                if let Some(slot) = self.decoration_indices.get_mut(decoration.key.units()) {
+                    *slot = shifted_index;
+                }
+            }
             if vanilla_map_decoration_track_count(removed.value.type_id) == Some(true) {
                 self.tracked_decoration_count -= 1;
             }
@@ -568,19 +606,11 @@ impl ServerMapSavedData {
         self.mark_decorations_dirty();
     }
 
-    fn decoration_index<Q: ?Sized>(&self, key: &Q) -> Option<usize>
-    where
-        JavaString: PartialEq<Q>,
-    {
-        self.decorations
-            .iter()
-            .position(|decoration| decoration.key.eq(key))
+    fn decoration_index<Q: DecorationKey + ?Sized>(&self, key: &Q) -> Option<usize> {
+        key.with_units(|units| self.decoration_indices.get(units).copied())
     }
 
-    fn decoration<Q: ?Sized>(&self, key: &Q) -> Option<&MapDecoration>
-    where
-        JavaString: PartialEq<Q>,
-    {
+    fn decoration<Q: DecorationKey + ?Sized>(&self, key: &Q) -> Option<&MapDecoration> {
         self.decoration_index(key)
             .map(|index| &self.decorations[index].value)
     }
@@ -1040,6 +1070,7 @@ impl ServerMapStore {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn tick_carried_by(
         &mut self,
         map_id: i32,
@@ -1049,12 +1080,36 @@ impl ServerMapStore {
         static_decorations: &[ItemMapDecorationSummary],
         game_time: i64,
     ) -> Result<bool, ServerMapError> {
+        self.tick_carried_by_lookup(
+            map_id,
+            carrier,
+            |connection_id| {
+                live_carriers
+                    .iter()
+                    .find(|candidate| candidate.connection_id == connection_id)
+                    .cloned()
+            },
+            placed_in_frame,
+            static_decorations,
+            game_time,
+        )
+    }
+
+    pub(super) fn tick_carried_by_lookup(
+        &mut self,
+        map_id: i32,
+        carrier: ServerMapCarrier,
+        lookup_carrier: impl Fn(ConnectionId) -> Option<ServerMapCarrier>,
+        placed_in_frame: Option<ServerMapPlacedFrame>,
+        static_decorations: &[ItemMapDecorationSummary],
+        game_time: i64,
+    ) -> Result<bool, ServerMapError> {
         let Some(map) = self.ensure_loaded_mut(map_id) else {
             return Ok(false);
         };
         map.tick_carried_by(
             carrier,
-            live_carriers,
+            lookup_carrier,
             placed_in_frame,
             static_decorations,
             game_time,

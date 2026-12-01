@@ -101,26 +101,28 @@ impl ServerMapStore {
         Ok(item)
     }
 
-    /// The scale and lock of the referenced maps (plus any already-loaded maps)
-    /// that the cartography table may read.
+    /// The scale and lock of only the referenced maps that the cartography table
+    /// may read (`CartographyTableMenu.java:91-106`).
     pub(in crate::world) fn cartography_facts_for(
         &mut self,
         referenced_ids: impl IntoIterator<Item = i32>,
     ) -> BTreeMap<i32, crate::inventory::MapFacts> {
+        let mut facts = BTreeMap::new();
         for id in referenced_ids {
+            if facts.contains_key(&id) {
+                continue;
+            }
             let _ = self.ensure_loaded(id);
-        }
-        self.maps
-            .iter()
-            .map(|(&id, map)| {
-                (
+            if let Some(map) = self.maps.get(&id) {
+                facts.insert(
                     id,
                     crate::inventory::MapFacts {
                         scale: map.scale,
                         locked: map.locked,
                     },
-                )
-            })
-            .collect()
+                );
+            }
+        }
+        facts
     }
 }

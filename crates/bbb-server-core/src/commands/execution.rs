@@ -840,11 +840,9 @@ fn execute_entry_inner(
             // `BuildContexts.Unbound.execute` (BuildContexts.java:173-176) over
             // a line parsed now rather than at load, because the world a body
             // command reads is the one the line before it left.
-            let line: Arc<[u16]> = Arc::clone(&function.plain_entries()[index]);
-            let permission = cx.world.function_compilation_permission();
-            let parse = cx.world.cached_function_parse(&line, permission, |world| {
-                parse::parse(&line, permission, world)
-            });
+            let entry = &function.plain_entries()[index];
+            let line = Arc::clone(&entry.line);
+            let parse = Arc::clone(&entry.parsed);
             if let Some(tracer) = &context.tracer {
                 tracer.command(frame.depth, &line);
             }
@@ -1582,7 +1580,7 @@ fn build_contexts(
                     Some(_) => {
                         let mut instantiated = Vec::new();
                         for id in functions {
-                            match run::instantiate_function(&id, None, world) {
+                            match run::instantiate_non_macro_function(&id, world) {
                                 Ok(_) => instantiated.push(id),
                                 Err(reason) => {
                                     let message = match reason {

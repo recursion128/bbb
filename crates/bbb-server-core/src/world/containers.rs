@@ -668,6 +668,20 @@ impl ServerWorld {
     /// Re-reads the block entities behind the open menu into the copy the menu
     /// clicks against.
     pub(super) fn refresh_open_container(&mut self, connection_id: ConnectionId) {
+        self.refresh_open_container_inner(connection_id, true);
+    }
+
+    /// Per-tick menu sync that avoids rebuilding unchanged container snapshots
+    /// or idle cartography map facts.
+    pub(super) fn refresh_open_container_for_tick(&mut self, connection_id: ConnectionId) {
+        self.refresh_open_container_inner(connection_id, false);
+    }
+
+    fn refresh_open_container_inner(
+        &mut self,
+        connection_id: ConnectionId,
+        refresh_cartography_maps: bool,
+    ) {
         if self.levels[connection_id].inventory.is_ender_chest_menu() {
             let inventory = &mut self.levels[connection_id].inventory;
             inventory.refresh_container_items(inventory.ender_chest_slots());
@@ -694,61 +708,86 @@ impl ServerWorld {
             .utility_menu_kind()
             .is_some()
         {
-            self.refresh_utility_menu(connection_id);
+            if refresh_cartography_maps {
+                self.refresh_utility_menu(connection_id);
+            } else {
+                self.refresh_utility_menu_for_tick(connection_id);
+            }
             return;
         }
-        let Some(positions) = self.levels[connection_id]
-            .inventory
-            .open_container_anchor()
-            .map(|anchor| anchor.positions.clone())
-        else {
+        let player = self.levels.player_at(connection_id);
+        let Some(anchor) = player.inventory.open_container_anchor() else {
             return;
         };
-        let dimension = self.player_level_id(connection_id);
-        let instances = self.levels[connection_id]
-            .inventory
-            .container_instances()
-            .iter()
-            .map(|original| {
-                original.resolve_instance(self.level_by_id(&dimension).chunks.block_entities())
-            })
-            .collect::<Vec<_>>();
-        if positions.len() == 1 {
-            if self.levels[connection_id].inventory.is_crafter_menu() {
-                if let Some((items, disabled)) = instances
+        let position_count = anchor.positions.len();
+        let dimension = player.dimension;
+        let entities = self.level_by_id(&dimension).chunks.block_entities();
+        let originals = player.inventory.container_instances();
+        if position_count == 1 {
+            if player.inventory.is_crafter_menu() {
+                if let Some(crafter) = originals
                     .first()
+                    .map(|original| original.resolve_instance_ref(entities))
                     .and_then(BlockEntity::crafter)
-                    .map(|crafter| {
-                        (
-                            crafter
-                                .original_items()
-                                .iter()
-                                .map(RuntimeItemStack::clone)
-                                .collect(),
-                            std::array::from_fn(|slot| crafter.is_slot_disabled(slot)),
-                        )
-                    })
                 {
+                    let disabled = std::array::from_fn(|slot| crafter.is_slot_disabled(slot));
+                    let items_same =
+                        player.inventory.container_item_slice() == crafter.original_items();
+                    let disabled_same = player
+                        .inventory
+                        .crafter_disabled_slots()
+                        .is_some_and(|current| current == disabled);
+                    if items_same && disabled_same {
+                        return;
+                    }
+                    let items = crafter.original_items().to_vec();
                     self.levels[connection_id]
                         .inventory
                         .refresh_crafter_state(items, disabled);
                 }
                 return;
             }
-            if let Some(book) = instances
+            if let Some(lectern) = originals
                 .first()
+                .map(|original| original.resolve_instance_ref(entities))
                 .and_then(BlockEntity::lectern)
-                .map(lectern::LecternBlockEntity::original_book)
             {
+                let book = lectern.original_book_ref();
+                if player.inventory.container_item_slice() == std::slice::from_ref(book) {
+                    return;
+                }
+                let book = book.clone();
                 self.levels[connection_id]
                     .inventory
                     .refresh_container_items(vec![book]);
                 return;
             }
         }
-        let Some(items) = self.container_originals_from_instances(dimension, &instances) else {
+        let current = player.inventory.container_item_slice();
+        let mut total_slots = 0usize;
+        let mut matches_current = true;
+        for original in originals {
+            let Some(slots) = original.resolve_instance_ref(entities).container_slots() else {
+                return;
+            };
+            if matches_current {
+                let end = total_slots + slots.len();
+                if end > current.len() || current[total_slots..end] != *slots {
+                    matches_current = false;
+                }
+            }
+            total_slots += slots.len();
+        }
+        if matches_current && total_slots == current.len() {
             return;
-        };
+        }
+        let mut items = Vec::with_capacity(total_slots);
+        for original in originals {
+            let Some(slots) = original.resolve_instance_ref(entities).container_slots() else {
+                return;
+            };
+            items.extend(slots.iter().cloned());
+        }
         self.levels[connection_id]
             .inventory
             .refresh_container_items(items);
@@ -1679,11 +1718,12 @@ impl ServerWorld {
         instances: &[BlockEntity],
     ) -> Option<Vec<RuntimeItemStack>> {
         let dimension = dimension.into();
+        let entities = self.level_by_id(&dimension).chunks.block_entities();
         let mut items = Vec::new();
         for original in instances {
             items.extend(
                 original
-                    .resolve_instance(self.level_by_id(&dimension).chunks.block_entities())
+                    .resolve_instance_ref(entities)
                     .container_slots()?
                     .iter()
                     .cloned(),
@@ -1699,11 +1739,12 @@ impl ServerWorld {
         default_title_key: &str,
     ) -> Option<bbb_protocol::RichTextComponent> {
         let dimension = dimension.into();
+        let entities = self.level_by_id(&dimension).chunks.block_entities();
         instances
             .iter()
             .find_map(|original| {
                 original
-                    .resolve_instance(self.level_by_id(&dimension).chunks.block_entities())
+                    .resolve_instance_ref(entities)
                     .container_custom_name()
                     .and_then(|name| {
                         bbb_protocol::RichTextComponent::try_from_component_nbt(name.clone()).ok()

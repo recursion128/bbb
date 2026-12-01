@@ -214,19 +214,10 @@ fn collect_advancements(
 
 /// `AdvancementCommands.addChildren` (`AdvancementCommands.java:362-367`).
 fn add_children(tree: &AdvancementTree, root: usize, output: &mut Vec<usize>) {
-    let mut children = vec![Vec::new(); tree.len()];
-    for index in 0..tree.len() {
-        if let Some(parent) = tree.node(index).parent() {
-            children[parent].push(index);
-        }
+    for &child in tree.node(root).children() {
+        output.push(child);
+        add_children(tree, child, output);
     }
-    fn visit(node: usize, children: &[Vec<usize>], output: &mut Vec<usize>) {
-        for &child in &children[node] {
-            output.push(child);
-            visit(child, children, output);
-        }
-    }
-    visit(root, &children, output);
 }
 
 fn report_perform(

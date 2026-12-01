@@ -27,6 +27,10 @@ impl PlayerInventoryMenu {
         self.menu.layout == MenuLayout::Crafter
     }
 
+    pub fn crafter_disabled_slots(&self) -> Option<[bool; 9]> {
+        self.menu.crafter.as_ref().map(|crafter| crafter.disabled)
+    }
+
     pub fn refresh_crafter_state(&mut self, items: Vec<RuntimeItemStack>, disabled: [bool; 9]) {
         if !self.is_crafter_menu() || items.len() != 9 {
             return;

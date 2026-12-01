@@ -168,6 +168,9 @@ impl ServerWorld {
         entity_tracker.set_range_percentage(broadcast_range, entities);
         entity_tracker.set_minecart_improvements(minecart_improvements);
         let mut packets = Vec::new();
+        let mut carrier_index: Option<
+            rustc_hash::FxHashMap<ConnectionId, (crate::world::maps::ServerMapCarrier, Vec<i32>)>,
+        > = None;
         entity_tracker.tick_with_players_and_framed_maps(
             entities,
             &viewers,
@@ -176,18 +179,28 @@ impl ServerWorld {
             },
             |chunk_x, chunk_z| simulation_levels.is_entity_ticking((chunk_x, chunk_z)),
             |frame| {
-                let mut live_carriers = Vec::new();
-                for facts in &carriers {
-                    match facts {
-                        Ok((carrier, held)) => {
-                            live_carriers.push(carrier.holding(held, frame.map_id))
+                let index = match carrier_index.as_ref() {
+                    Some(index) => index,
+                    None => {
+                        let mut built =
+                            rustc_hash::FxHashMap::with_capacity_and_hasher(carriers.len(), Default::default());
+                        for facts in &carriers {
+                            match facts {
+                                Ok((carrier, held)) => {
+                                    built.insert(
+                                        carrier.connection_id,
+                                        (carrier.clone(), held.clone()),
+                                    );
+                                }
+                                Err(error) => {
+                                    tracing::warn!("framed map carrier: {error}");
+                                    return Vec::new();
+                                }
+                            }
                         }
-                        Err(error) => {
-                            tracing::warn!("framed map carrier: {error}");
-                            return Vec::new();
-                        }
+                        carrier_index.insert(built)
                     }
-                }
+                };
                 let placed = ServerMapPlacedFrame {
                     entity_id: frame.entity_id,
                     pos: frame.attached,
@@ -195,22 +208,21 @@ impl ServerWorld {
                 };
                 let mut direct = Vec::new();
                 for &connection_id in level_players {
-                    if live_carriers
-                        .iter()
-                        .find(|carrier| carrier.connection_id == connection_id)
-                        .is_none_or(|carrier| carrier.removed)
-                    {
+                    let Some((base, held)) = index.get(&connection_id) else {
+                        continue;
+                    };
+                    if base.removed {
                         continue;
                     }
-                    let carrier = live_carriers
-                        .iter()
-                        .find(|carrier| carrier.connection_id == connection_id)
-                        .expect("a level player is present in the live carrier snapshot")
-                        .clone();
-                    if let Err(error) = maps.tick_carried_by(
+                    let carrier = base.holding(held, frame.map_id);
+                    if let Err(error) = maps.tick_carried_by_lookup(
                         frame.map_id,
                         carrier,
-                        &live_carriers,
+                        |other_id| {
+                            index
+                                .get(&other_id)
+                                .map(|(other, other_held)| other.holding(other_held, frame.map_id))
+                        },
                         Some(placed),
                         &frame.static_decorations,
                         *game_time,

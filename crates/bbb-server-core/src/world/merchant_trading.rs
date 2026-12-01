@@ -175,6 +175,12 @@ impl ServerWorld {
                 .ok_or_else(|| invalid("the previous menu did not close"))?;
             let title = self.merchant_title(key, trader_id)?;
             let (trades, wire) = self.merchant_offer_views(key, trader_id)?;
+            let revision = self
+                .level_by_id(key)
+                .entities
+                .get(trader_id)
+                .and_then(crate::entity::Entity::merchant_offers)
+                .map(crate::entity::merchant::MerchantOffers::revision);
             let player = self
                 .levels
                 .player_mut(connection_id)
@@ -193,7 +199,9 @@ impl ServerWorld {
                 )?
                 .ok_or_else(|| invalid("the merchant menu was refused"))?;
             player.inventory.bind_merchant_trader(trader_id);
-            player.inventory.refresh_merchant_trades(trades);
+            player
+                .inventory
+                .refresh_merchant_trades_at(trades, revision.map(|rev| (trader_id, rev)));
             Ok::<_, ServerWorldError>((prepared, title, wire))
         })();
         let (prepared, title, wire) = match opened {
@@ -473,10 +481,22 @@ impl ServerWorld {
             return;
         };
         let key = player.dimension;
+        let revision = self
+            .level_by_id(&key)
+            .entities
+            .get(trader_id)
+            .and_then(crate::entity::Entity::merchant_offers)
+            .map(crate::entity::merchant::MerchantOffers::revision);
+        if let Some(revision) = revision {
+            if player.inventory.merchant_revision_matches(trader_id, revision) {
+                return;
+            }
+        }
         match self.merchant_menu_trades(&key, trader_id) {
             Ok(trades) => {
                 let inventory = &mut self.levels[connection_id].inventory;
-                inventory.refresh_merchant_trades(trades);
+                inventory
+                    .refresh_merchant_trades_at(trades, revision.map(|rev| (trader_id, rev)));
                 inventory.take_merchant_events();
             }
             Err(error) => tracing::warn!("merchant offers: {error}"),
@@ -658,44 +678,66 @@ pub(in crate::world) fn stop_trading(trader: &mut crate::entity::Entity) {
     crate::entity::villager::reset_special_prices(trader);
 }
 
-/// Menu-only half of [`merchant_cost`]: skips cloning components into a wire
-/// [`ItemCostSummary`].
+/// Resolves and caches an [`MerchantItemCost`]'s item id, exact component
+/// predicate, and stack limit so menu and wire projections share one decode.
+fn resolve_merchant_cost<'a>(
+    resolver: &impl PersistentItemStackHolderResolver,
+    cost: &'a MerchantItemCost,
+) -> CoreResult<&'a crate::entity::merchant::ResolvedMerchantCost> {
+    cost.resolved_or_try_init(|| {
+        let content_registry = resolver.content_registry();
+        let item_id = vanilla_item_type_for_resource_id(cost.item_resource_id())
+            .map(|item| item.id)
+            .or_else(|| {
+                content_registry
+                    .item_by_resource_id(cost.item_resource_id())
+                    .map(|item| item.id)
+            })
+            .ok_or_else(|| invalid(format!("unknown cost item {}", cost.item_resource_id())))?;
+        let exact_components = (!cost.components().is_empty())
+            .then(|| {
+                let patch = bbb_registry_codec::read_component_patch(
+                    &NbtSummaryValue::Compound(cost.components().to_vec()),
+                    resolver,
+                )
+                .map_err(|error| invalid(format!("merchant cost: {error}")))?;
+                if !patch.removed_type_ids.is_empty() {
+                    return Err(invalid(
+                        "merchant cost: exact component predicate cannot remove components",
+                    ));
+                }
+                Ok(patch)
+            })
+            .transpose()?;
+        let template = ItemStackSummary {
+            item_id: Some(item_id),
+            count: 1,
+            component_patch: exact_components.clone().unwrap_or_default().into(),
+        };
+        let max_stack_size = bbb_server_types::item_stack::rules::max_stack_size_with_registry(
+            &template,
+            content_registry,
+        )?;
+        Ok(crate::entity::merchant::ResolvedMerchantCost {
+            item_id,
+            max_stack_size,
+            exact_components,
+        })
+    })
+}
+
+/// Menu-only half of [`merchant_cost`]: reuses cached decoded cost predicates
+/// without building a wire [`ItemCostSummary`].
 fn merchant_trade_cost(
     resolver: &impl PersistentItemStackHolderResolver,
     cost: &MerchantItemCost,
     count: impl FnOnce(i32) -> i32,
 ) -> CoreResult<MerchantTradeCost> {
-    let content_registry = resolver.content_registry();
-    let item_id = vanilla_item_type_for_resource_id(cost.item_resource_id())
-        .map(|item| item.id)
-        .or_else(|| {
-            content_registry
-                .item_by_resource_id(cost.item_resource_id())
-                .map(|item| item.id)
-        })
-        .ok_or_else(|| invalid(format!("unknown cost item {}", cost.item_resource_id())))?;
-    let exact_components = (!cost.components().is_empty())
-        .then(|| {
-            bbb_registry_codec::read_component_patch(
-                &NbtSummaryValue::Compound(cost.components().to_vec()),
-                resolver,
-            )
-        })
-        .transpose()
-        .map_err(|error| invalid(format!("merchant cost: {error}")))?;
-    let template = ItemStackSummary {
-        item_id: Some(item_id),
-        count: 1,
-        component_patch: exact_components.clone().unwrap_or_default().into(),
-    };
-    let max_stack_size = bbb_server_types::item_stack::rules::max_stack_size_with_registry(
-        &template,
-        content_registry,
-    )?;
+    let resolved = resolve_merchant_cost(resolver, cost)?;
     Ok(MerchantTradeCost {
-        item_id,
-        count: count(max_stack_size),
-        exact_components,
+        item_id: resolved.item_id,
+        count: count(resolved.max_stack_size),
+        exact_components: resolved.exact_components.clone(),
     })
 }
 
@@ -706,51 +748,23 @@ fn merchant_cost(
     cost: &MerchantItemCost,
     count: impl FnOnce(i32) -> i32,
 ) -> CoreResult<(MerchantTradeCost, ItemCostSummary)> {
-    let content_registry = resolver.content_registry();
-    let item_id = vanilla_item_type_for_resource_id(cost.item_resource_id())
-        .map(|item| item.id)
-        .or_else(|| {
-            content_registry
-                .item_by_resource_id(cost.item_resource_id())
-                .map(|item| item.id)
-        })
-        .ok_or_else(|| invalid(format!("unknown cost item {}", cost.item_resource_id())))?;
-    let exact_components = (!cost.components().is_empty())
-        .then(|| {
-            let patch = bbb_registry_codec::read_component_patch(
-                &NbtSummaryValue::Compound(cost.components().to_vec()),
-                resolver,
-            )
-            .map_err(|error| invalid(format!("merchant cost: {error}")))?;
-            if !patch.removed_type_ids.is_empty() {
-                return Err(invalid(
-                    "merchant cost: exact component predicate cannot remove components",
-                ));
-            }
-            Ok(patch)
-        })
-        .transpose()?;
-    let template = RuntimeItemStack::from_summary(ItemStackSummary {
-        item_id: Some(item_id),
-        count: 1,
-        component_patch: exact_components.clone().unwrap_or_default().into(),
-    });
-    let max_stack_size = bbb_server_types::item_stack::rules::max_stack_size_with_registry(
-        template.summary(),
-        content_registry,
-    )?;
+    let resolved = resolve_merchant_cost(resolver, cost)?;
     let summary = ItemCostSummary {
-        item_id,
+        item_id: resolved.item_id,
         count: cost.count(),
         component_predicate: ItemCostComponentPredicateSummary {
-            components: template.into_summary().component_patch,
+            components: resolved
+                .exact_components
+                .clone()
+                .unwrap_or_default()
+                .into(),
         },
     };
     Ok((
         MerchantTradeCost {
-            item_id,
-            count: count(max_stack_size),
-            exact_components,
+            item_id: resolved.item_id,
+            count: count(resolved.max_stack_size),
+            exact_components: resolved.exact_components.clone(),
         },
         summary,
     ))

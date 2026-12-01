@@ -27,7 +27,7 @@ use crate::item_durability::{
 };
 use crate::registry_tags::RegistryTagSnapshot;
 
-use super::{load_damage_type_registry, send, ReloadedDatapacks, ServerWorld, WorldEvent};
+use super::{load_damage_type_registry, ReloadedDatapacks, ServerWorld, WorldEvent};
 use crate::connection::ClientboundPlayPacket;
 
 pub(in crate::world) type FurnaceAdmissionSets = (Arc<BTreeSet<i32>>, Arc<BTreeSet<i32>>);
@@ -592,14 +592,17 @@ impl ServerWorld {
                             .inventory
                             .attach_utility_facts(Arc::clone(&utility_facts));
                     }
-                    // PlayerList.reloadResources (`PlayerList.java:841-855`).
+                    // PlayerList.reloadResources (`PlayerList.java:841-855`):
+                    // broadcast the identical recipe catalog once so recipients
+                    // share a single encoded packet, then send per-player recipe books.
+                    crate::world::player_packets::broadcast_to(
+                        connections.iter().copied(),
+                        ClientboundPlayPacket::UpdateRecipes(
+                            datapacks.recipe_displays.update_recipes().clone(),
+                        ),
+                        events,
+                    );
                     for connection_id in connections {
-                        events.push(send(
-                            connection_id,
-                            ClientboundPlayPacket::UpdateRecipes(
-                                datapacks.recipe_displays.update_recipes().clone(),
-                            ),
-                        ));
                         self.send_initial_recipe_book(connection_id, events);
                     }
                 }

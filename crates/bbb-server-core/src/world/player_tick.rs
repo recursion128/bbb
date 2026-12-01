@@ -635,8 +635,9 @@ impl ServerWorld {
         let game_time = self.game_time;
         let mut terrain_tasks =
             FxHashMap::<LevelId, Vec<super::maps::terrain::HeldMapTerrainTask>>::default();
-        let mut base_carriers: Option<Vec<(crate::world::maps::ServerMapCarrier, Vec<i32>)>> = None;
-        let mut live_carriers: Vec<crate::world::maps::ServerMapCarrier> = Vec::new();
+        let mut base_carriers: Option<
+            FxHashMap<ConnectionId, (crate::world::maps::ServerMapCarrier, Vec<i32>)>,
+        > = None;
         for &connection_id in &connection_ids {
             self.tick_player_lodestone_compasses(connection_id);
             let tasks = self
@@ -687,8 +688,9 @@ impl ServerWorld {
                             self.level_key(player.dimension).as_str(),
                             &resolver,
                         )
+                        .map(|entry| (id, entry))
                     })
-                    .collect::<bbb_server_types::Result<Vec<_>>>()
+                    .collect::<bbb_server_types::Result<FxHashMap<_, _>>>()
                 {
                     Ok(carriers) => base_carriers = Some(carriers),
                     Err(error) => {
@@ -696,22 +698,19 @@ impl ServerWorld {
                     }
                 }
             }
-            if let Some(base) = base_carriers.as_deref() {
+            if let Some(base) = base_carriers.as_ref() {
                 for (map_id, static_decorations) in tasks {
-                    live_carriers.clear();
-                    live_carriers.extend(
-                        base.iter()
-                            .map(|(carrier, held)| carrier.holding(held, map_id)),
-                    );
-                    let carrier = live_carriers
-                        .iter()
-                        .find(|carrier| carrier.connection_id == connection_id)
-                        .expect("the ticking player remains in the live carrier snapshot")
-                        .clone();
-                    if let Err(error) = self.maps.tick_carried_by(
+                    let Some((base_carrier, held)) = base.get(&connection_id) else {
+                        continue;
+                    };
+                    let carrier = base_carrier.holding(held, map_id);
+                    if let Err(error) = self.maps.tick_carried_by_lookup(
                         map_id,
                         carrier,
-                        &live_carriers,
+                        |other_id| {
+                            base.get(&other_id)
+                                .map(|(other, other_held)| other.holding(other_held, map_id))
+                        },
                         None,
                         &static_decorations,
                         game_time,
@@ -1012,7 +1011,7 @@ impl ServerWorld {
             // `ServerPlayer.tick` (`ServerPlayer.java:580-584`) broadcasts and
             // then drops a menu that is no longer valid, which is what closes
             // a chest the player walked away from.
-            self.refresh_open_container(connection_id);
+            self.refresh_open_container_for_tick(connection_id);
             self.broadcast_player_menu(
                 connection_id,
                 crate::inventory::MenuBroadcastMode::Changes,

@@ -13,15 +13,17 @@
 //! The drive lives here because every entry runs against `&mut ServerWorld`:
 //! each body command reads the level as the command before it left it.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use bbb_protocol::packets::SystemChat;
+use bbb_protocol::JavaString;
 
 use crate::commands::{
     self, CommandCx, CommandFeedback, CommandFunctionBody, CommandFunctionDefinition,
     CommandFunctionEntry, CommandFunctionTemplate, CommandOrigin, CommandPermission, CommandRun,
-    CommandSource, CommandSourceIdentity, EntryOutput, ExecutionContext, ExecutionSource,
-    ResultCallback,
+    CommandSource, CommandSourceIdentity, CompiledFunctionLine, EntryOutput, ExecutionContext,
+    ExecutionSource, ResultCallback,
 };
 use bbb_server_datapack::function::{FunctionLibrary, FunctionLoadWarning};
 use bbb_server_datapack::tag_loader::build_registry_tags;
@@ -36,7 +38,7 @@ const LOAD_FUNCTION_TAG: &str = "minecraft:load";
 
 /// `ServerFunctionLibrary` as the manager reads it, with every function already
 /// compiled.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CompiledFunctionLibrary {
     /// Shared so a draining queue keeps the generation it opened on.
     functions: Arc<rustc_hash::FxHashMap<String, Arc<CommandFunctionDefinition>>>,
@@ -68,6 +70,10 @@ impl CompiledFunctionLibrary {
         self.functions.get(id).map(Arc::as_ref)
     }
 
+    pub(crate) fn definition_arc(&self, id: &str) -> Option<Arc<CommandFunctionDefinition>> {
+        self.functions.get(id).map(Arc::clone)
+    }
+
     /// `ServerFunctionLibrary.getTag`. The library answers `List.of()` for a
     /// tag it does not hold (ServerFunctionLibrary.java:55-57), so `None` is
     /// `FunctionArgument.getFunctionTag`'s null check (FunctionArgument.java:82).
@@ -89,8 +95,17 @@ struct EffectFunctionCall {
     sender: ExecutionSource,
 }
 
-type FunctionLineParseCache =
-    rustc_hash::FxHashMap<(Arc<[u16]>, u8), Arc<dyn std::any::Any + Send + Sync>>;
+/// `MacroFunction.MAX_CACHE_ENTRIES` (`MacroFunction.java:34`).
+const MAX_MACRO_CACHE_ENTRIES_PER_FUNCTION: usize = 8;
+/// Cap on distinct macro functions tracked across one datapack generation so
+/// macro instantiation caches remain memory-bounded.
+const MAX_CACHED_MACRO_FUNCTIONS: usize = 128;
+
+type MacroInstanceEntry = (
+    (CommandPermission, Vec<JavaString>),
+    Arc<CommandFunctionDefinition>,
+);
+type MacroInstanceCache = rustc_hash::FxHashMap<String, Vec<MacroInstanceEntry>>;
 
 /// `ServerFunctionManager` (ServerFunctionManager.java:22-107).
 #[derive(Clone, Debug, Default)]
@@ -102,8 +117,10 @@ pub(super) struct ServerFunctionManager {
     ticking: Arc<[String]>,
     /// `ServerFunctionManager.postReload` (`:28`).
     post_reload: bool,
-    /// Per-generation cache of parsed `.mcfunction` lines keyed by `(line, permission)`.
-    parse_cache: FunctionLineParseCache,
+    /// Per-generation bounded LRU cache of instantiated macro functions
+    /// (`MacroFunction.java:34-36,70-81`).
+    macro_cache: MacroInstanceCache,
+    macro_cache_order: VecDeque<String>,
 }
 
 /// What a caller that answers for the whole command collects from the queue
@@ -120,7 +137,8 @@ impl ServerFunctionManager {
     fn post_reload(&mut self, library: CompiledFunctionLibrary) {
         self.ticking = library.tag_members_arc(TICK_FUNCTION_TAG);
         self.library = library;
-        self.parse_cache.clear();
+        self.macro_cache.clear();
+        self.macro_cache_order.clear();
         self.post_reload = true;
     }
 }
@@ -197,31 +215,38 @@ pub(super) fn compile_library(
                 entries.push(CommandFunctionEntry::Macro(template));
                 continue;
             }
-            if let Err(error) = commands::compile_function_line(&line.line, world) {
-                let message = format!("line {}: {error}", line.line_number);
-                tracing::error!(
-                    event = "function.compile_failed",
-                    function = %element.id,
-                    pack = %element.source_pack,
-                    line = line.line_number,
-                    error = %error,
-                    "Failed to load function {} (line {}): {}",
-                    element.id,
-                    line.line_number,
-                    error,
-                );
-                compile_warnings.push(FunctionLoadWarning {
-                    element_id: element.id.clone(),
-                    pack: element.source_pack.clone(),
-                    message,
-                });
-                compiled = false;
-                break;
-            }
+            let parsed = match commands::compile_function_line(&line.line, world) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    let message = format!("line {}: {error}", line.line_number);
+                    tracing::error!(
+                        event = "function.compile_failed",
+                        function = %element.id,
+                        pack = %element.source_pack,
+                        line = line.line_number,
+                        error = %error,
+                        "Failed to load function {} (line {}): {}",
+                        element.id,
+                        line.line_number,
+                        error,
+                    );
+                    compile_warnings.push(FunctionLoadWarning {
+                        element_id: element.id.clone(),
+                        pack: element.source_pack.clone(),
+                        message,
+                    });
+                    compiled = false;
+                    break;
+                }
+            };
+            let compiled_line = CompiledFunctionLine {
+                line: Arc::clone(&line.line),
+                parsed: Arc::new(parsed),
+            };
             match &mut body {
-                CommandFunctionBody::Plain(entries) => entries.push(Arc::clone(&line.line)),
+                CommandFunctionBody::Plain(entries) => entries.push(compiled_line),
                 CommandFunctionBody::Macro { entries, .. } => {
-                    entries.push(CommandFunctionEntry::Plain(Arc::clone(&line.line)))
+                    entries.push(CommandFunctionEntry::Plain(compiled_line))
                 }
             }
         }
@@ -331,37 +356,59 @@ impl ServerWorld {
         &self.cold.functions.library
     }
 
-    /// Look up or populate the per-datapack-generation parsed-line cache for
-    /// `.mcfunction` execution.
-    pub(crate) fn cached_function_parse<T: Send + Sync + 'static>(
+    /// Looks up a cached macro instantiation and marks it most-recently used
+    /// (`MacroFunction.java:70-73`).
+    pub(crate) fn cached_macro_instance(
         &mut self,
-        line: &Arc<[u16]>,
+        id: &str,
         permission: CommandPermission,
-        build: impl FnOnce(&ServerWorld) -> T,
-    ) -> Arc<T> {
-        const MAX_CACHED_FUNCTION_LINES: usize = 4096;
-        let perm = match permission {
-            CommandPermission::All => 0,
-            CommandPermission::Moderator => 1,
-            CommandPermission::GameMaster => 2,
-            CommandPermission::Admin => 3,
-            CommandPermission::Owner => 4,
-        };
-        let key = (Arc::clone(line), perm);
-        if let Some(existing) = self.cold.functions.parse_cache.get(&key) {
-            if let Ok(typed) = Arc::clone(existing).downcast::<T>() {
-                return typed;
+        values: &[JavaString],
+    ) -> Option<Arc<CommandFunctionDefinition>> {
+        let entries = self.cold.functions.macro_cache.get_mut(id)?;
+        let pos = entries
+            .iter()
+            .position(|((entry_perm, entry_values), _)| {
+                *entry_perm == permission && entry_values.as_slice() == values
+            })?;
+        let last = entries.len() - 1;
+        if pos != last {
+            entries[pos..].rotate_left(1);
+        }
+        Some(Arc::clone(&entries[last].1))
+    }
+
+    /// Inserts a compiled macro instantiation into the bounded per-generation
+    /// LRU cache (`MacroFunction.java:75-81`).
+    pub(crate) fn insert_macro_instance(
+        &mut self,
+        id: &str,
+        permission: CommandPermission,
+        values: Vec<JavaString>,
+        body: Arc<CommandFunctionDefinition>,
+    ) {
+        let functions = &mut self.cold.functions;
+        if !functions.macro_cache.contains_key(id) {
+            if functions.macro_cache.len() >= MAX_CACHED_MACRO_FUNCTIONS {
+                while let Some(evicted) = functions.macro_cache_order.pop_front() {
+                    if functions.macro_cache.remove(&evicted).is_some() {
+                        break;
+                    }
+                }
             }
+            functions.macro_cache_order.push_back(id.to_string());
         }
-        let parsed = Arc::new(build(self));
-        if self.cold.functions.parse_cache.len() >= MAX_CACHED_FUNCTION_LINES {
-            self.cold.functions.parse_cache.clear();
+        let entries = functions.macro_cache.entry(id.to_string()).or_default();
+        if let Some(pos) = entries
+            .iter()
+            .position(|((entry_perm, entry_values), _)| {
+                *entry_perm == permission && entry_values == &values
+            })
+        {
+            entries.remove(pos);
+        } else if entries.len() >= MAX_MACRO_CACHE_ENTRIES_PER_FUNCTION {
+            entries.remove(0);
         }
-        self.cold.functions.parse_cache.insert(
-            key,
-            Arc::clone(&parsed) as Arc<dyn std::any::Any + Send + Sync>,
-        );
-        parsed
+        entries.push(((permission, values), body));
     }
 
     /// `MinecraftServer.reloadResources`'s

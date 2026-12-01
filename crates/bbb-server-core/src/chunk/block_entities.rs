@@ -383,6 +383,15 @@ impl<'a> BlockEntitiesMut<'a> {
         }
     }
 
+    /// Marks the owning column dirty for persistence without evicting its
+    /// cached full-chunk network packet (used when only save-only fields such
+    /// as campfire cooking progress change).
+    pub fn mark_save_dirty(&mut self, pos: BlockPos) {
+        if let Some(chunk) = self.chunks.get_mut(&chunk_of(pos)) {
+            chunk.mark_save_dirty();
+        }
+    }
+
     pub fn game_event_listeners_mut(self) -> &'a mut LevelGameEventListeners {
         &mut self.level.game_event_listeners
     }

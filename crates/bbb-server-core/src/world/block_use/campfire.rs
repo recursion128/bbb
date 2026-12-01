@@ -81,11 +81,13 @@ impl ServerWorld {
                 .cook_tick()
                 .changed;
             if changed {
-                // `:82-84`.
+                // `CampfireBlockEntity.cookTick` (`CampfireBlockEntity.java:159`):
+                // progress counters are save-only and absent from the client update
+                // tag, so mark the column save-dirty without evicting cached chunk packets.
                 self.level_mut_by_id(dimension)
                     .chunks
                     .block_entities_mut()
-                    .set_changed(pos);
+                    .mark_save_dirty(pos);
             }
             return;
         }

@@ -39,6 +39,10 @@ impl LecternBlockEntity {
         self.book.clone()
     }
 
+    pub fn original_book_ref(&self) -> &RuntimeItemStack {
+        &self.book
+    }
+
     pub fn set_original_book(&mut self, book: RuntimeItemStack) -> bbb_server_types::Result<()> {
         if self.book == book {
             return Ok(());

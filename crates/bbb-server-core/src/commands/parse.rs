@@ -467,14 +467,14 @@ pub(super) struct ParseFailure {
 
 /// The outcome of one parse.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct ParseResult {
-    pub nodes: Vec<ParsedNode>,
+pub(crate) struct ParseResult {
+    pub(super) nodes: Vec<ParsedNode>,
     /// Where the walk stopped, which is the cursor a failure quotes.
-    pub cursor: usize,
+    pub(super) cursor: usize,
     /// The errors the deepest level collected, as `ParseResults.getExceptions`
     /// holds them: `getParseException` only surfaces one when it is the only
     /// one there.
-    pub errors: Vec<ParseFailure>,
+    pub(super) errors: Vec<ParseFailure>,
 }
 
 impl ParseResult {

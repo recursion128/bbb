@@ -245,15 +245,31 @@ pub(crate) struct CommandFunctionTemplate {
     pub parameter_slots: Vec<usize>,
 }
 
+/// One compiled `.mcfunction` command line paired with its validated parse so
+/// execution never re-parses plain or instantiated macro lines.
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledFunctionLine {
+    pub line: Arc<[u16]>,
+    pub parsed: Arc<super::parse::ParseResult>,
+}
+
+impl PartialEq for CompiledFunctionLine {
+    fn eq(&self, other: &Self) -> bool {
+        self.line == other.line
+    }
+}
+
+impl Eq for CompiledFunctionLine {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandFunctionEntry {
-    Plain(Arc<[u16]>),
+    Plain(CompiledFunctionLine),
     Macro(CommandFunctionTemplate),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandFunctionBody {
-    Plain(Vec<Arc<[u16]>>),
+    Plain(Vec<CompiledFunctionLine>),
     Macro {
         entries: Vec<CommandFunctionEntry>,
         parameters: Vec<bbb_protocol::JavaString>,
@@ -271,7 +287,7 @@ impl CommandFunctionDefinition {
         matches!(self.body, CommandFunctionBody::Macro { .. })
     }
 
-    pub fn plain_entries(&self) -> &[Arc<[u16]>] {
+    pub fn plain_entries(&self) -> &[CompiledFunctionLine] {
         match &self.body {
             CommandFunctionBody::Plain(entries) => entries,
             CommandFunctionBody::Macro { .. } => {

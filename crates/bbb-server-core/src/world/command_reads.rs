@@ -369,30 +369,27 @@ impl<'a> EntityReads<'a> {
         })
     }
 
-    /// Spatial stored-entity query over sections intersecting `aabb` (using
-    /// `ids_in_box_sections`, which already applies Vanilla's `in_walked_section` halo).
-    pub(crate) fn stored_entities_in_box(
-        &self,
+    /// Lazy spatial stored-entity query over sections intersecting `aabb`
+    /// (`EntitySectionStorage.java:37-65`, `EntitySelector.java:182-194`),
+    /// avoiding materializing candidates past an arbitrary-order `limit`.
+    pub(crate) fn stored_entities_in_box<'b>(
+        &'b self,
         aabb: bbb_server_types::geometry::Aabb,
-        level_filter: Option<&Java26LevelKey>,
-    ) -> Vec<CommandStoredEntity<'a>> {
-        let mut out = Vec::new();
-        for level in &self.levels {
-            if level_filter.is_some_and(|wanted| level.key != wanted) {
-                continue;
-            }
-            let (key, store, tags) = (level.key, level.entities, level.tags);
-            for id in store.ids_in_box_sections(aabb) {
-                if let Some(entity) = store.get(id) {
-                    out.push(CommandStoredEntity {
+        level_filter: Option<&'b Java26LevelKey>,
+    ) -> impl Iterator<Item = CommandStoredEntity<'a>> + 'b {
+        self.levels
+            .iter()
+            .filter(move |level| level_filter.is_none_or(|wanted| level.key == wanted))
+            .flat_map(move |level| {
+                let (key, store, tags) = (level.key, level.entities, level.tags);
+                store.box_section_ids(aabb).filter_map(move |id| {
+                    store.get(id).map(|entity| CommandStoredEntity {
                         entity,
                         dimension: key,
                         registry_tags: tags,
-                    });
-                }
-            }
-        }
-        out
+                    })
+                })
+            })
     }
 
     /// `/data get entity` for the player or stored entity holding `uuid`.

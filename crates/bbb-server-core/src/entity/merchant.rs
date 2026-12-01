@@ -7,12 +7,61 @@
 //! absent are owned here, and every other one is refused rather than stored
 //! without the offers vanilla would have generated.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
 use bbb_protocol::entity_types::{
     VANILLA_ENTITY_TYPE_VILLAGER_ID, VANILLA_ENTITY_TYPE_WANDERING_TRADER_ID,
 };
 use bbb_protocol::item_types::vanilla_item_type_for_resource_id;
+use bbb_protocol::packets::DataComponentPatchSummary;
 use bbb_protocol::{normalize_resource_location, NbtSummaryEntry, NbtSummaryValue};
 use bbb_server_types::item_stack::RuntimeItemStack;
+
+static NEXT_MERCHANT_OFFERS_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_merchant_offers_revision() -> u64 {
+    NEXT_MERCHANT_OFFERS_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Decoded item id, max stack size, and exact component predicate cached on
+/// [`MerchantItemCost`] so open merchant menus and wire projections share one
+/// decode instead of re-parsing NBT every tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedMerchantCost {
+    pub(crate) item_id: i32,
+    pub(crate) max_stack_size: i32,
+    pub(crate) exact_components: Option<DataComponentPatchSummary>,
+}
+
+#[derive(Default)]
+struct CachedResolvedCost(OnceLock<ResolvedMerchantCost>);
+
+impl std::fmt::Debug for CachedResolvedCost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CachedResolvedCost")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl Clone for CachedResolvedCost {
+    fn clone(&self) -> Self {
+        let copy = OnceLock::new();
+        if let Some(resolved) = self.0.get() {
+            let _ = copy.set(resolved.clone());
+        }
+        Self(copy)
+    }
+}
+
+impl PartialEq for CachedResolvedCost {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CachedResolvedCost {}
 
 use crate::entity::save::EntitySaveError;
 use crate::entity::save::{optional_bool, optional_field, optional_float, optional_int};
@@ -38,6 +87,7 @@ pub struct MerchantItemCost {
     item_resource_id: String,
     count: i32,
     components: Vec<NbtSummaryEntry>,
+    resolved: CachedResolvedCost,
 }
 
 impl MerchantItemCost {
@@ -59,6 +109,17 @@ impl MerchantItemCost {
 
     pub fn components(&self) -> &[NbtSummaryEntry] {
         &self.components
+    }
+
+    pub(crate) fn resolved_or_try_init<E>(
+        &self,
+        init: impl FnOnce() -> Result<ResolvedMerchantCost, E>,
+    ) -> Result<&ResolvedMerchantCost, E> {
+        if let Some(resolved) = self.resolved.0.get() {
+            return Ok(resolved);
+        }
+        let resolved = init()?;
+        Ok(self.resolved.0.get_or_init(|| resolved))
     }
 }
 
@@ -190,28 +251,52 @@ impl MerchantOffer {
 }
 
 /// `MerchantOffers` (`MerchantOffers.java:14-19`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct MerchantOffers(Vec<MerchantOffer>);
+#[derive(Debug, Clone)]
+pub struct MerchantOffers {
+    offers: Vec<MerchantOffer>,
+    revision: u64,
+}
+
+impl Default for MerchantOffers {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
+}
+
+impl PartialEq for MerchantOffers {
+    fn eq(&self, other: &Self) -> bool {
+        self.offers == other.offers
+    }
+}
 
 impl MerchantOffers {
     pub fn new(offers: Vec<MerchantOffer>) -> Self {
-        Self(offers)
+        Self {
+            offers,
+            revision: next_merchant_offers_revision(),
+        }
+    }
+
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn offers(&self) -> &[MerchantOffer] {
-        &self.0
+        &self.offers
     }
 
     pub fn offers_mut(&mut self) -> &mut [MerchantOffer] {
-        &mut self.0
+        self.revision = next_merchant_offers_revision();
+        &mut self.offers
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.offers.is_empty()
     }
 
     pub(crate) fn extend(&mut self, offers: impl IntoIterator<Item = MerchantOffer>) {
-        self.0.extend(offers);
+        self.offers.extend(offers);
+        self.revision = next_merchant_offers_revision();
     }
 }
 
@@ -321,7 +406,7 @@ pub(crate) fn read_offers(
         Some(NbtSummaryValue::List(recipes)) => recipes,
         Some(_) => return None,
     };
-    Some(MerchantOffers(
+    Some(MerchantOffers::new(
         recipes
             .iter()
             .filter_map(|value| read_offer(value, items))
@@ -338,7 +423,7 @@ pub(crate) fn write_offers(
         name: "Recipes".into(),
         value: NbtSummaryValue::List(
             offers
-                .0
+                .offers
                 .iter()
                 .map(|offer| write_offer(offer, items))
                 .collect(),
@@ -513,6 +598,7 @@ fn validated_item_cost_with_registry(
         item_resource_id,
         count: if count > 0 { count } else { 1 },
         components,
+        resolved: CachedResolvedCost::default(),
     })
 }
 

@@ -86,32 +86,46 @@ impl ServerWorld {
     /// The player facts the open utility menu reads, and the enchanting
     /// table's offers when its inputs changed.
     pub(in crate::world) fn refresh_utility_menu(&mut self, connection_id: ConnectionId) {
+        self.refresh_utility_menu_inner(connection_id, true);
+    }
+
+    /// Per-tick utility menu sync: skips rebuilding cartography map facts when
+    /// no menu interaction occurred (`CartographyTableMenu.java:91-106`).
+    pub(in crate::world) fn refresh_utility_menu_for_tick(&mut self, connection_id: ConnectionId) {
+        self.refresh_utility_menu_inner(connection_id, false);
+    }
+
+    fn refresh_utility_menu_inner(&mut self, connection_id: ConnectionId, refresh_maps: bool) {
         let Some((kind, pos)) = self.utility_menu_at(connection_id) else {
             return;
         };
+        if kind == UtilityMenuKind::CartographyTable && !refresh_maps {
+            return;
+        }
         let player = self.levels.player_at(connection_id);
         let experience_level = player.experience.level();
         let infinite_materials = player.abilities.instabuild;
-        let referenced_maps = if kind == UtilityMenuKind::CartographyTable {
-            player
+        let maps = if kind == UtilityMenuKind::CartographyTable {
+            let referenced_maps: Vec<i32> = player
                 .inventory
                 .inventory_items()
                 .iter()
                 .chain(std::iter::once(player.inventory.carried()))
                 .chain(player.inventory.container_item_slice().iter())
                 .filter_map(bbb_server_types::item_stack::RuntimeItemStack::map_id)
-                .collect::<Vec<_>>()
+                .collect();
+            if referenced_maps.is_empty() {
+                Default::default()
+            } else {
+                self.maps.cartography_facts_for(referenced_maps)
+            }
         } else {
-            Vec::new()
+            Default::default()
         };
         let facts = UtilityPlayerFacts {
             experience_level,
             infinite_materials,
-            maps: if kind == UtilityMenuKind::CartographyTable {
-                self.maps.cartography_facts_for(referenced_maps)
-            } else {
-                Default::default()
-            },
+            maps,
         };
         let inventory = &mut self.levels[connection_id].inventory;
         inventory.refresh_utility_player(facts);

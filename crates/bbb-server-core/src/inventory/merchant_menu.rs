@@ -60,6 +60,7 @@ pub enum MerchantMenuEvent {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct MerchantMenuState {
     trader: i32,
+    synced_revision: Option<(i32, u64)>,
     trades: Vec<MerchantTrade>,
     active_offer: Option<usize>,
     selection_hint: i32,
@@ -81,11 +82,27 @@ impl PlayerInventoryMenu {
     pub fn bind_merchant_trader(&mut self, trader: i32) {
         if let Some(merchant) = self.menu.merchant.as_mut() {
             merchant.trader = trader;
+            merchant.synced_revision = None;
         }
+    }
+
+    pub fn merchant_revision_matches(&self, trader: i32, revision: u64) -> bool {
+        self.menu
+            .merchant
+            .as_ref()
+            .is_some_and(|merchant| merchant.synced_revision == Some((trader, revision)))
     }
 
     /// Replaces the working copy of `Merchant.getOffers()`.
     pub fn refresh_merchant_trades(&mut self, trades: Vec<MerchantTrade>) {
+        self.refresh_merchant_trades_at(trades, None);
+    }
+
+    pub fn refresh_merchant_trades_at(
+        &mut self,
+        trades: Vec<MerchantTrade>,
+        synced_revision: Option<(i32, u64)>,
+    ) {
         let Some(merchant) = self.menu.merchant.as_mut() else {
             return;
         };
@@ -93,6 +110,7 @@ impl PlayerInventoryMenu {
             merchant.active_offer = None;
         }
         merchant.trades = trades;
+        merchant.synced_revision = synced_revision;
     }
 
     pub fn merchant_trades(&self) -> &[MerchantTrade] {

@@ -45,12 +45,16 @@ impl BlockEntityPayload {
 }
 
 impl BlockEntity {
-    /// The live block entity standing for this one, else this value.
-    pub fn resolve_instance(&self, entities: BlockEntities<'_>) -> Self {
+    /// Borrows the live block entity standing for this one, else `self`.
+    pub fn resolve_instance_ref<'a>(&'a self, entities: BlockEntities<'a>) -> &'a Self {
         entities
             .get(self.block_pos())
             .filter(|current| current.same_position_and_type(self))
-            .cloned()
-            .unwrap_or_else(|| self.clone())
+            .unwrap_or(self)
+    }
+
+    /// The live block entity standing for this one, else this value.
+    pub fn resolve_instance(&self, entities: BlockEntities<'_>) -> Self {
+        self.resolve_instance_ref(entities).clone()
     }
 }

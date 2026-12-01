@@ -57,16 +57,16 @@ impl ServerWorld {
                         }
                         let block_entity = level.chunks.block_entities().get(pos);
                         if let Some(filter) = &request.filter {
-                            let data = block_entity
-                                .map(|entity| entity.command_data_with_resolver(&resolver))
-                                .transpose()
-                                .map_err(|error| {
-                                    component_literal_nbt(format!(
-                                        "clone block entity data at {pos:?} failed: {error}"
-                                    ))
-                                })?;
-                            if !block_predicate_matches(filter, state, data.as_ref(), level.tags())
-                            {
+                            if !block_predicate_matches(filter, state, level.tags(), || {
+                                block_entity
+                                    .map(|entity| entity.command_data_with_resolver(&resolver))
+                                    .transpose()
+                                    .map_err(|error| {
+                                        component_literal_nbt(format!(
+                                            "clone block entity data at {pos:?} failed: {error}"
+                                        ))
+                                    })
+                            })? {
                                 continue;
                             }
                         }

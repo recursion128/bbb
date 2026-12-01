@@ -78,7 +78,6 @@ pub(in crate::commands) fn select_damage_entity_states<'a>(
             .flatten();
         let stored = world
             .stored_entities_in_box(aabb, level_filter)
-            .into_iter()
             .map(CommandDamageEntityRef::Stored);
         for entity in players.chain(stored) {
             if found.len() >= limit {
@@ -90,9 +89,14 @@ pub(in crate::commands) fn select_damage_entity_states<'a>(
             {
                 continue;
             }
-            if !in_walked_section(aabb, block_section(entity))
-                || !aabb.intersects(bounding_box(entity))
+            // Stored entities were already yielded from `box_section_ids(aabb)`
+            // with the section halo applied; only players need the section test.
+            if matches!(entity, CommandDamageEntityRef::Player(_))
+                && !in_walked_section(aabb, block_section(entity))
             {
+                continue;
+            }
+            if !aabb.intersects(bounding_box(entity)) {
                 continue;
             }
             if query.admits_inner(entity, false)? {

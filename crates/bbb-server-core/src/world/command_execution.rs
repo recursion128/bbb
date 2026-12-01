@@ -1067,33 +1067,47 @@ impl ServerWorld {
             // A FULL chunk is always rewritable; nothing else reaches here.
             let _ = server_level.chunks.mark_unsaved(chunk, stored);
         }
-        let mut updates = Vec::new();
+        let mut encoded = Vec::new();
         for &(chunk_x, chunk_z) in resend {
             let Some(column) = self
-                .level_by_id(&self.require_level_id(level))
+                .level_by_id(&level_id)
                 .chunks
                 .column(chunk_x, chunk_z)
             else {
                 continue;
             };
-            updates.push(ChunkBiomeData {
-                pos: ChunkPos {
-                    x: chunk_x,
-                    z: chunk_z,
+            encoded.push((
+                (chunk_x, chunk_z),
+                ChunkBiomeData {
+                    pos: ChunkPos {
+                        x: chunk_x,
+                        z: chunk_z,
+                    },
+                    raw_biomes: encode_column_biomes(column),
                 },
-                raw_biomes: encode_column_biomes(column),
-            });
+            ));
         }
-        if !updates.is_empty() {
-            let packet = ClientboundPlayPacket::ChunksBiomes(ChunksBiomes { chunks: updates });
-            let level = self.require_level_id(level);
-            crate::world::player_packets::broadcast_to(
-                self.levels
-                    .player_entries()
-                    .filter_map(|(&id, player)| (player.dimension == level).then_some(id)),
-                packet,
-                events,
-            );
+        if !encoded.is_empty() {
+            // `ChunkMap.resendBiomesForChunks` (`ChunkMap.java:1250-1267`):
+            // send each player only the edited columns they are currently tracking.
+            for (&connection_id, player) in self.levels.player_entries() {
+                if player.dimension != level_id {
+                    continue;
+                }
+                let chunks: Vec<ChunkBiomeData> = encoded
+                    .iter()
+                    .filter(|&&(chunk, _)| {
+                        super::player_tick::is_chunk_tracked(&self.sessions, connection_id, chunk)
+                    })
+                    .map(|(_, data)| data.clone())
+                    .collect();
+                if !chunks.is_empty() {
+                    events.push(send(
+                        connection_id,
+                        ClientboundPlayPacket::ChunksBiomes(ChunksBiomes { chunks }),
+                    ));
+                }
+            }
         }
     }
 

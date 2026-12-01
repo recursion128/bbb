@@ -132,27 +132,50 @@ impl PlayerChunkSender {
 
     /// `collectChunksToSend` (:84-110), which also removes what it returns.
     ///
-    /// Vanilla's two branches differ only in whether the nearest-first order is
-    /// truncated to the quota; both hand back the same comparator's order, so
-    /// this sorts once and truncates when the bound applies. Vanilla's
-    /// comparator is not a total order over equally distant chunks, so the
-    /// chunk key breaks ties here to keep the batch deterministic.
+    /// Uses a bounded max-heap of size `max_batch_size` so oversized pending
+    /// backlogs avoid allocating, validating, and sorting every pending column
+    /// while preserving the exact `(distance_squared, chunk)` order.
     pub fn collect_chunks_to_send(
         &mut self,
         player_chunk: ChunkKey,
         ready: impl Fn(ChunkKey) -> bool,
     ) -> Vec<ChunkKey> {
         let max_batch_size = self.batch_quota.floor().max(0.0) as usize;
-        let mut chunks: Vec<ChunkKey> = self
-            .pending_chunks
-            .iter()
-            .copied()
-            .filter(|&chunk| ready(chunk))
-            .collect();
-        chunks.sort_by_key(|&chunk| (distance_squared(player_chunk, chunk), chunk));
-        if chunks.len() > max_batch_size {
-            chunks.truncate(max_batch_size);
+        if max_batch_size == 0 || self.pending_chunks.is_empty() {
+            return Vec::new();
         }
+        let chunks: Vec<ChunkKey> = if self.pending_chunks.len() <= max_batch_size {
+            let mut ready_chunks: Vec<ChunkKey> = self
+                .pending_chunks
+                .iter()
+                .copied()
+                .filter(|&chunk| ready(chunk))
+                .collect();
+            ready_chunks.sort_by_key(|&chunk| (distance_squared(player_chunk, chunk), chunk));
+            ready_chunks
+        } else {
+            let mut heap: std::collections::BinaryHeap<(i64, ChunkKey)> =
+                std::collections::BinaryHeap::with_capacity(max_batch_size);
+            for &chunk in &self.pending_chunks {
+                let key = (distance_squared(player_chunk, chunk), chunk);
+                if heap.len() == max_batch_size
+                    && heap.peek().is_some_and(|&worst| key >= worst)
+                {
+                    continue;
+                }
+                if !ready(chunk) {
+                    continue;
+                }
+                if heap.len() == max_batch_size {
+                    heap.pop();
+                }
+                heap.push(key);
+            }
+            heap.into_sorted_vec()
+                .into_iter()
+                .map(|(_, chunk)| chunk)
+                .collect()
+        };
         for chunk in &chunks {
             self.pending_chunks.remove(chunk);
         }
