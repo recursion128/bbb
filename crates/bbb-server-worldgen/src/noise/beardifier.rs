@@ -79,6 +79,14 @@ impl JigsawBeardifier {
                     if terrain_adjustment == StructureTerrainAdjustment::None {
                         continue;
                     }
+                    let start_junctions = start.junctions();
+                    let track_close = !start_junctions.is_empty();
+                    let mut close_pieces = ClosePieceMask::new(if track_close {
+                        start.pieces().len()
+                    } else {
+                        0
+                    });
+                    let mut any_close_piece = false;
                     for (piece_index, piece) in start.pieces().iter().enumerate() {
                         if !piece_is_close(
                             piece.bounding_box,
@@ -89,6 +97,10 @@ impl JigsawBeardifier {
                         ) {
                             continue;
                         }
+                        if track_close {
+                            close_pieces.set(piece_index);
+                            any_close_piece = true;
+                        }
                         if element_projection(&piece.element) == StructurePoolProjection::Rigid {
                             rigids.push(Rigid {
                                 bounding_box: piece.bounding_box,
@@ -97,18 +109,19 @@ impl JigsawBeardifier {
                             });
                             affected_box = Some(include_box(affected_box, piece.bounding_box));
                         }
-                        for junction in start
-                            .junctions()
-                            .iter()
-                            .filter(|junction| junction.piece_index == piece_index)
-                        {
-                            if !junction_is_close(
-                                junction,
-                                close_min_x,
-                                close_min_z,
-                                close_max_x,
-                                close_max_z,
-                            ) {
+                    }
+                    if any_close_piece {
+                        let start_offset = junctions.len();
+                        for junction in start_junctions {
+                            if !close_pieces.contains(junction.piece_index)
+                                || !junction_is_close(
+                                    junction,
+                                    close_min_x,
+                                    close_min_z,
+                                    close_max_x,
+                                    close_max_z,
+                                )
+                            {
                                 continue;
                             }
                             junctions.push(junction.clone());
@@ -125,6 +138,11 @@ impl JigsawBeardifier {
                                 },
                             };
                             affected_box = Some(include_box(affected_box, point));
+                        }
+                        // Stable sort preserves original junction order within each
+                        // piece while matching piece-index traversal order.
+                        if junctions.len() - start_offset > 1 {
+                            junctions[start_offset..].sort_by_key(|junction| junction.piece_index);
                         }
                     }
                 }
@@ -234,6 +252,37 @@ impl JigsawBeardifier {
             noise_value += beard_contribution(dx, dy, dz, dy) * 0.4;
         }
         noise_value
+    }
+}
+
+/// Compact bitset for marking close pieces in a start (zero heap allocation
+/// up to 256 pieces; falls back to `Vec<bool>` for larger starts).
+enum ClosePieceMask {
+    Inline([u64; 4]),
+    Heap(Vec<bool>),
+}
+
+impl ClosePieceMask {
+    fn new(piece_count: usize) -> Self {
+        if piece_count <= 256 {
+            Self::Inline([0; 4])
+        } else {
+            Self::Heap(vec![false; piece_count])
+        }
+    }
+
+    fn set(&mut self, index: usize) {
+        match self {
+            Self::Inline(words) => words[index >> 6] |= 1u64 << (index & 63),
+            Self::Heap(flags) => flags[index] = true,
+        }
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        match self {
+            Self::Inline(words) => index < 256 && (words[index >> 6] & (1u64 << (index & 63))) != 0,
+            Self::Heap(flags) => flags.get(index).copied().unwrap_or(false),
+        }
     }
 }
 
@@ -561,5 +610,10 @@ mod tests {
             Some(inflate_affected(expected_affected.unwrap()))
         );
         assert!(component.sample(8, 64, 8).is_finite());
+        // Verify junctions are stably sorted by `piece_index`.
+        assert!(component
+            .junctions
+            .windows(2)
+            .all(|pair| pair[0].piece_index <= pair[1].piece_index));
     }
 }

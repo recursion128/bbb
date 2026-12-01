@@ -270,12 +270,13 @@ impl NoiseFeaturesPlan {
         )
     }
 
-    fn invocations_for_decoration_seed(
+    fn visit_step_invocations(
         &self,
         decoration_seed: i64,
         neighborhood_biome_ids: &[&str],
         only_step: Option<usize>,
-    ) -> Result<Vec<NoiseFeatureInvocation>, NoiseFeaturesError> {
+        mut visit: impl FnMut(usize, usize, i64),
+    ) -> Result<(), NoiseFeaturesError> {
         let mut seen_biomes: Vec<&str> = Vec::with_capacity(neighborhood_biome_ids.len());
         let mut neighborhood: Vec<&[Vec<usize>]> = Vec::with_capacity(neighborhood_biome_ids.len());
         for (index, raw_id) in neighborhood_biome_ids.iter().enumerate() {
@@ -298,15 +299,13 @@ impl NoiseFeaturesPlan {
             }
         }
 
-        let mut invocations = Vec::new();
         let step_range = match only_step {
             Some(step) if step < self.steps.len() => step..step + 1,
-            Some(_) => return Ok(invocations),
+            Some(_) => return Ok(()),
             None => 0..self.steps.len(),
         };
         let mut scratch_indices = Vec::new();
         for step in step_range {
-            let step_plan = &self.steps[step];
             let java_step = i32::try_from(step)
                 .map_err(|_| refuse(BIOME_REGISTRY, "feature step does not fit Java int"))?;
             let step_indices: &[usize] = if neighborhood.len() == 1 {
@@ -329,18 +328,37 @@ impl NoiseFeaturesPlan {
                         "feature index does not fit Java int",
                     )
                 })?;
+                let feature_seed = expected_feature_seed(decoration_seed, index_seed, java_step);
+                visit(step, global_index, feature_seed);
+            }
+        }
+        Ok(())
+    }
+
+    fn invocations_for_decoration_seed(
+        &self,
+        decoration_seed: i64,
+        neighborhood_biome_ids: &[&str],
+        only_step: Option<usize>,
+    ) -> Result<Vec<NoiseFeatureInvocation>, NoiseFeaturesError> {
+        let mut invocations = Vec::new();
+        self.visit_step_invocations(
+            decoration_seed,
+            neighborhood_biome_ids,
+            only_step,
+            |step, global_index, feature_seed| {
                 invocations.push(NoiseFeatureInvocation {
                     step,
                     global_index,
-                    placed_feature: step_plan.features[global_index].clone(),
-                    feature_seed: expected_feature_seed(decoration_seed, index_seed, java_step),
+                    placed_feature: self.steps[step].features[global_index].clone(),
+                    feature_seed,
                 });
-            }
-        }
+            },
+        )?;
         Ok(invocations)
     }
 
-    /// `ChunkGenerator.java:361-394`.
+    /// `ChunkGenerator.java:361-394`, reporting every attempted and placed invocation.
     #[allow(clippy::too_many_arguments)]
     pub fn place_step_for_chunk<L: WorldGenLevel>(
         &self,
@@ -368,6 +386,40 @@ impl NoiseFeaturesPlan {
         )?;
         let summary = self.place_invocations(&selected, origin, level);
         Ok((selected, summary))
+    }
+
+    /// Allocation-free production path for `ChunkGenerator.java:361-394`:
+    /// places every selected feature in `step` without building per-invocation
+    /// reports or cloning feature IDs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_step_for_chunk_direct<L: WorldGenLevel>(
+        &self,
+        world_seed: i64,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_y: i32,
+        step: usize,
+        neighborhood_biome_ids: &[&str],
+        level: &mut L,
+    ) -> Result<(), NoiseFeaturesError> {
+        let origin = BlockPos {
+            x: chunk_x.wrapping_mul(16),
+            y: min_y,
+            z: chunk_z.wrapping_mul(16),
+        };
+        let decoration_seed = decoration_seed(world_seed, chunk_x, chunk_z);
+        self.visit_step_invocations(
+            decoration_seed,
+            neighborhood_biome_ids,
+            Some(step),
+            |step, global_index, feature_seed| {
+                let step_plan = &self.steps[step];
+                let key = &step_plan.features[global_index];
+                let holder = &step_plan.holders[global_index];
+                let mut random = WorldgenRandom::with_seed(feature_seed);
+                let _ = place_placed_feature_with_biome_check(holder, level, &mut random, origin, key);
+            },
+        )
     }
 
     fn place_invocations<L: WorldGenLevel>(

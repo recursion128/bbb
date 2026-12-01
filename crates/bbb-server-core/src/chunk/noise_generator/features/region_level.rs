@@ -290,7 +290,7 @@ impl<'a> FeatureWorldGenRegion<'a> {
         let refs = biomes.iter().map(String::as_str).collect::<Vec<_>>();
         let result = source
             .plan
-            .place_step_for_chunk(
+            .place_step_for_chunk_direct(
                 source.world_seed,
                 self.center_x,
                 self.center_z,
