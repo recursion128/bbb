@@ -1174,9 +1174,20 @@ fn the_display_codec_reads_every_field_and_its_declared_default() {
     let display = tree.node(child).display().expect("the fixture displays it");
     assert_eq!(
         display.icon,
-        nbt(
-            json!({"id":"minecraft:decorated_pot", "count":3, "components":{"minecraft:rarity":"uncommon"}})
-        )
+        NbtSummaryValue::Compound(vec![
+            bbb_protocol::NbtSummaryEntry {
+                name: "id".into(),
+                value: NbtSummaryValue::String("minecraft:decorated_pot".into()),
+            },
+            bbb_protocol::NbtSummaryEntry {
+                name: "count".into(),
+                value: NbtSummaryValue::Int(3),
+            },
+            bbb_protocol::NbtSummaryEntry {
+                name: "components".into(),
+                value: nbt(json!({"minecraft:rarity": "uncommon"})),
+            },
+        ])
     );
     assert_eq!(
         (
