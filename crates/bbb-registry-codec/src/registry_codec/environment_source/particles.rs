@@ -305,11 +305,19 @@ fn parse_particle_block_state(
             &properties,
         )
         .or_else(|| {
-            properties
-                .is_empty()
-                .then(|| content_registry.block_by_resource_id(name))
-                .flatten()
-                .map(|spec| spec.first_state_id)
+            let spec = content_registry.block_by_resource_id(name)?;
+            if properties.is_empty() {
+                return Some(spec.first_state_id);
+            }
+            if properties.len() == 1 {
+                let offset = properties
+                    .get("bbb_state_offset")?
+                    .parse::<u16>()
+                    .ok()?;
+                return (offset < spec.state_count)
+                    .then(|| spec.first_state_id.saturating_add(i32::from(offset)));
+            }
+            None
         })
     })
     .flatten()

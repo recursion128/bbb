@@ -24,6 +24,8 @@ use super::{
     RegistryCodecError, RegistryElementValueRef, RegistryResourceIdentifier,
 };
 
+const MOD_STATE_OFFSET_PROPERTY: &str = "bbb_state_offset";
+
 /// Reads a bounded NBT state using the same name and lenient property owner.
 pub fn decode_block_state_id_nbt(
     value: &NbtSummaryValue,
@@ -111,7 +113,25 @@ fn decode_block_state_id(
             .content_registry()
             .block_by_resource_id(identifier.as_str())
         {
-            return Ok(mod_block.first_state_id);
+            let mut offset = 0_u16;
+            if mod_block.state_count > 1 {
+                if let Some(source) = input.field("Properties") {
+                    if let Some(len) = source.map_len() {
+                        context.check_collection(&format!("{field}.Properties"), len)?;
+                        if let Some(parsed) = source
+                            .field(MOD_STATE_OFFSET_PROPERTY)
+                            .and_then(RegistryElementValueRef::java_string_ref)
+                            .and_then(|raw| raw.try_to_string().ok())
+                            .and_then(|raw| raw.parse::<u16>().ok())
+                        {
+                            if parsed < mod_block.state_count {
+                                offset = parsed;
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(mod_block.first_state_id.saturating_add(i32::from(offset)));
         }
         return Err(context.codec_error(&name_field, format!("unknown block `{raw}`")));
     };
@@ -191,17 +211,31 @@ fn encode_block_state(
             nbt,
         )));
     }
-    let Some((mod_block, _)) = context.content_registry().block_by_state_id(state_id) else {
+    let Some((mod_block, offset)) = context.content_registry().block_by_state_id(state_id) else {
         return Err(context.codec_error(field, "unknown generated block state"));
     };
     let block_name = mod_block.resource_id.clone();
+    let mut nbt = Vec::with_capacity(2);
+    if mod_block.state_count > 1 || offset > 0 {
+        let properties_field = format!("{field}.Properties");
+        context.charge_node(&properties_field)?;
+        context.charge_node(&format!("{properties_field}.{MOD_STATE_OFFSET_PROPERTY}"))?;
+        nbt.push(NbtSummaryEntry {
+            name: "Properties".into(),
+            value: NbtSummaryValue::Compound(vec![NbtSummaryEntry {
+                name: MOD_STATE_OFFSET_PROPERTY.into(),
+                value: NbtSummaryValue::string(offset.to_string()),
+            }]),
+        });
+    }
     let name_field = format!("{field}.Name");
     context.charge_node(&name_field)?;
+    nbt.push(NbtSummaryEntry {
+        name: "Name".into(),
+        value: NbtSummaryValue::string(&block_name),
+    });
     Ok(CanonicalRegistryCodecValue::new(NbtSummaryValue::Compound(
-        vec![NbtSummaryEntry {
-            name: "Name".into(),
-            value: NbtSummaryValue::string(&block_name),
-        }],
+        nbt,
     )))
 }
 

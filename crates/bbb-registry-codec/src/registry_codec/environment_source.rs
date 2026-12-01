@@ -69,6 +69,6 @@ fn canonical_attribute_source_with_content_registry(
     )?
     .with_content_registry(content_registry);
     super::native_outcome::validate_raw_input(input, "value", &mut context)?;
-    values::decode_attribute_value_source(descriptor, input, "value", &mut context)
+    values::decode_attribute_value_source(descriptor, input, "value", &mut context, false)
         .map(|value| value.into_parts().0)
 }

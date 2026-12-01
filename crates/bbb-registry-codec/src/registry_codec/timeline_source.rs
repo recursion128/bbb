@@ -199,7 +199,14 @@ fn decode_tracks(
             )
         })?;
         let decoded = context.with_nested(field, |context| {
-            decode_track(value, field, context, descriptor, period_ticks)
+            decode_track(
+                value,
+                field,
+                context,
+                descriptor,
+                period_ticks,
+                filter_non_syncable,
+            )
         })?;
         let (track_nbt, track_refs) = decoded.into_parts();
         references.extend(track_refs);
@@ -220,6 +227,7 @@ fn decode_track(
     context: &mut RegistryCodecDecodeContext<'_>,
     descriptor: &VanillaEnvironmentAttribute,
     period_ticks: Option<i32>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
     context.charge_record(input, field, "attribute track")?;
     let modifier = match input.field("modifier") {
@@ -234,6 +242,7 @@ fn decode_track(
             descriptor,
             modifier,
             period_ticks,
+            for_network,
         )
     })?;
     let easing = match input.field("ease") {
@@ -266,6 +275,7 @@ fn decode_keyframes(
     descriptor: &VanillaEnvironmentAttribute,
     modifier: &str,
     period_ticks: Option<i32>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
     context.charge_node(field)?;
     let keyframes = input
@@ -288,7 +298,15 @@ fn decode_keyframes(
 
     for keyframe in keyframes {
         let decoded = context.with_nested(field, |context| {
-            decode_keyframe(keyframe, field, context, descriptor, modifier, period_ticks)
+            decode_keyframe(
+                keyframe,
+                field,
+                context,
+                descriptor,
+                modifier,
+                period_ticks,
+                for_network,
+            )
         })?;
         let ticks = decoded.ticks;
         if previous_ticks.is_some_and(|previous| ticks < previous) {
@@ -331,6 +349,7 @@ fn decode_keyframe(
     descriptor: &VanillaEnvironmentAttribute,
     modifier: &str,
     period_ticks: Option<i32>,
+    for_network: bool,
 ) -> Result<DecodedKeyframe, RegistryCodecError> {
     context.charge_record(input, field, "keyframe")?;
     let ticks = context.decode_i32_range(
@@ -349,9 +368,16 @@ fn decode_keyframe(
     let decoded = context.with_nested("value", |context| {
         let value = required_field(input, "value", field, context)?;
         if modifier == "override" {
-            decode_attribute_value_source(descriptor, value, "value", context)
+            decode_attribute_value_source(descriptor, value, "value", context, for_network)
         } else {
-            decode_modifier_argument_source(descriptor, modifier, value, "value", context)
+            decode_modifier_argument_source(
+                descriptor,
+                modifier,
+                value,
+                "value",
+                context,
+                for_network,
+            )
         }
     })?;
     let (value, references) = decoded.into_parts();

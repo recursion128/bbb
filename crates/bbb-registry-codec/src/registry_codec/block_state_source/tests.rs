@@ -97,3 +97,87 @@ fn rotated_provider_shape_discards_valid_non_default_properties() {
     );
     assert_eq!(entries[1].name, "Name");
 }
+
+#[test]
+fn modded_block_state_preserves_non_default_offset_across_sources() {
+    use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_block(ModBlockRegistration {
+        resource_id: "example:lamp".to_owned(),
+        state_count: 4,
+        light_emission: 0,
+        destroy_speed: 1.0,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    let registry = builder.freeze().unwrap();
+    let spec = registry.block_by_resource_id("example:lamp").unwrap();
+    let expected_state = spec.first_state_id + 2;
+
+    let saved = NbtSummaryValue::Compound(vec![
+        entry(
+            "Name",
+            NbtSummaryValue::String("example:lamp".to_owned().into()),
+        ),
+        entry(
+            "Properties",
+            NbtSummaryValue::Compound(vec![entry(
+                "bbb_state_offset",
+                NbtSummaryValue::String("2".to_owned().into()),
+            )]),
+        ),
+    ]);
+    assert_eq!(
+        decode_block_state_id_nbt_with_content_registry(
+            &saved,
+            "block_state",
+            crate::PersistentNbtDecodeLimits::default(),
+            &registry,
+        )
+        .unwrap(),
+        expected_state
+    );
+
+    let data = decode_direct_registry_json(
+        br#"{"Name":"example:lamp","Properties":{"bbb_state_offset":"2"}}"#,
+    )
+    .unwrap();
+    let mut ctx = context(data.source).with_content_registry(&registry);
+    let encoded = decode_block_state_source(data.root(), "state", &mut ctx).unwrap();
+    let expected_nbt = NbtSummaryValue::Compound(vec![
+        entry(
+            "Properties",
+            NbtSummaryValue::Compound(vec![entry(
+                "bbb_state_offset",
+                NbtSummaryValue::String("2".to_owned().into()),
+            )]),
+        ),
+        entry(
+            "Name",
+            NbtSummaryValue::String("example:lamp".to_owned().into()),
+        ),
+    ]);
+    assert_eq!(encoded.network_nbt_unchecked(), &expected_nbt);
+
+    let mut default_ctx = context(data.source).with_content_registry(&registry);
+    let default_encoded =
+        decode_block_default_state_source(data.root(), "state", &mut default_ctx).unwrap();
+    let expected_default_nbt = NbtSummaryValue::Compound(vec![
+        entry(
+            "Properties",
+            NbtSummaryValue::Compound(vec![entry(
+                "bbb_state_offset",
+                NbtSummaryValue::String("0".to_owned().into()),
+            )]),
+        ),
+        entry(
+            "Name",
+            NbtSummaryValue::String("example:lamp".to_owned().into()),
+        ),
+    ]);
+    assert_eq!(
+        default_encoded.network_nbt_unchecked(),
+        &expected_default_nbt
+    );
+}

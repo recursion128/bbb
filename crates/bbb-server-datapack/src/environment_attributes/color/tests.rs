@@ -91,7 +91,7 @@ fn packed_colors_apply_biome_then_ordered_eased_tracks() {
         "minecraft:plains",
         json!({"attributes":{
             SKY:{"modifier":"add","argument":"#102030"},
-            CLOUD:{"modifier":"add","argument":"#00102030"}
+            CLOUD:{"modifier":"add","argument":"#102030"}
         }}),
     );
     let cloud = compile(&startup, CLOUD);
@@ -122,7 +122,7 @@ fn packed_colors_apply_biome_then_ordered_eased_tracks() {
         "test:last",
         json!({"clock":"test:color","tracks":{
             SKY:{"modifier":"multiply","keyframes":[{"ticks":0,"value":"#808080"}]},
-            CLOUD:{"modifier":"subtract","keyframes":[{"ticks":0,"value":"#00102030"}]}
+            CLOUD:{"modifier":"subtract","keyframes":[{"ticks":0,"value":"#102030"}]}
         }}),
     );
     patch(

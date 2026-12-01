@@ -239,7 +239,7 @@ fn decode_environment_attribute(
     let value_field = child(field, "value");
     let value = required_field(input, "value", field, context)?;
     let value = context.with_nested(&value_field, |context| {
-        decode_attribute_value_source(descriptor, value, &value_field, context)
+        decode_attribute_value_source(descriptor, value, &value_field, context, true)
     })?;
     let mut output = Output::default();
     // `dispatchMap` writes the selected payload before its discriminator.

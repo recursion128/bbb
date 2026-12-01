@@ -384,14 +384,14 @@ fn scalar_config() -> crate::world::ServerWorldConfig {
                         ("sky_color", if desert { "#203040" } else { "#102030" }),
                         (
                             "cloud_color",
-                            if desert { "#00203040" } else { "#00102030" },
+                            if desert { "#203040" } else { "#102030" },
                         ),
                         (
                             "water_fog_color",
                             if desert { "#203040" } else { "#010203" },
                         ),
                         ("fog_color", "#000000"),
-                        ("sunrise_sunset_color", "#00000000"),
+                        ("sunrise_sunset_color", "#000000"),
                         ("sky_light_color", "#000000"),
                         ("block_light_tint", "#000000"),
                         ("night_vision_color", "#000000"),

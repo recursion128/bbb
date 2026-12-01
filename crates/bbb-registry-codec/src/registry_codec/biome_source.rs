@@ -27,11 +27,8 @@ use crate::{
         RegistryElementSource, RegistryElementValueRef, RegistryResourceIdentifier,
     },
 };
-use bbb_facts::{
-    entity_types::{
-        vanilla_entity_mob_category_for_serialized_name, vanilla_entity_type_for_resource_id,
-    },
-    environment_attribute_types::vanilla_environment_attribute,
+use bbb_facts::entity_types::{
+    vanilla_entity_mob_category_for_serialized_name, vanilla_entity_type_for_resource_id,
 };
 use bbb_protocol::{
     content_registry::ContentRegistry,
@@ -133,31 +130,16 @@ fn decode_biome_source(
 
     if let Some(attributes_input) = optional_field(input, "attributes", context)? {
         let attributes = context.with_nested("attributes", |context| {
-            if context.source() == RegistryElementSource::ServerDatapackJson {
-                // DIRECT first applies CODEC_ONLY_POSITIONAL. Reusing that
-                // decoded value and filtering its canonical entries produces
-                // the network map without decoding recursive values twice.
-                decode_environment_attribute_map_source(
-                    attributes_input,
-                    "attributes",
-                    context,
-                    EnvironmentAttributeMapMode::PositionalDirect,
-                )
-                .map(|attributes| {
-                    if filter_non_syncable {
-                        filter_syncable_attributes(attributes)
-                    } else {
-                        attributes
-                    }
-                })
+            let mode = if context.source() == RegistryElementSource::ServerDatapackJson {
+                if filter_non_syncable {
+                    EnvironmentAttributeMapMode::PositionalNetwork
+                } else {
+                    EnvironmentAttributeMapMode::PositionalDirect
+                }
             } else {
-                decode_environment_attribute_map_source(
-                    attributes_input,
-                    "attributes",
-                    context,
-                    EnvironmentAttributeMapMode::Network,
-                )
-            }
+                EnvironmentAttributeMapMode::Network
+            };
+            decode_environment_attribute_map_source(attributes_input, "attributes", context, mode)
         })?;
         let (attributes, attribute_references) = attributes.into_parts();
         if !is_empty_compound(&attributes) {
@@ -186,24 +168,6 @@ fn decode_biome_source(
         NbtSummaryValue::Compound(output),
         references,
     ))
-}
-
-fn filter_syncable_attributes(decoded: CanonicalRegistryCodecValue) -> CanonicalRegistryCodecValue {
-    let (network_nbt, references) = decoded.into_parts();
-    let NbtSummaryValue::Compound(entries) = network_nbt else {
-        unreachable!("environment attribute owner always emits a compound")
-    };
-    let entries = entries
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .name
-                .with_utf8(vanilla_environment_attribute)
-                .flatten()
-                .is_some_and(|attribute| attribute.syncable)
-        })
-        .collect();
-    CanonicalRegistryCodecValue::from_parts(NbtSummaryValue::Compound(entries), references)
 }
 
 fn decode_biome_effects(

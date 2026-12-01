@@ -28,8 +28,10 @@ pub(crate) fn decode_attribute_value_source(
     input: RegistryElementValueRef<'_>,
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
-    let value = decode_unchecked_value_source(descriptor.value_type, input, field, context)?;
+    let value =
+        decode_unchecked_value_source(descriptor.value_type, input, field, context, for_network)?;
     validate_attribute_range(descriptor, &value, field, context)?;
     Ok(value)
 }
@@ -40,9 +42,10 @@ pub(crate) fn decode_modifier_argument_source(
     input: RegistryElementValueRef<'_>,
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
     if modifier == "override" {
-        return decode_attribute_value_source(descriptor, input, field, context);
+        return decode_attribute_value_source(descriptor, input, field, context, for_network);
     }
     match descriptor.value_type.modifier_family() {
         VanillaEnvironmentModifierFamily::Boolean => {
@@ -90,7 +93,7 @@ pub(crate) fn decode_modifier_argument_source(
             match modifier {
                 "alpha_blend" => decode_string_argb_color(input, field, context),
                 "blend_to_gray" => decode_blend_to_gray(input, field, context),
-                _ => decode_string_rgb_color(input, field, context),
+                _ => decode_string_rgb_color(input, field, context, for_network),
             }
         }
         VanillaEnvironmentModifierFamily::Argb => {
@@ -106,10 +109,13 @@ pub(crate) fn decode_modifier_argument_source(
                 field,
                 context,
             )?;
+            // `ColorModifier.ADD` and `SUBTRACT` use `RgbModifier` (`STRING_RGB_COLOR`);
+            // `MULTIPLY_ARGB` uses `ArgbModifier` (`ColorModifier.java:28-31,50-55,74-78`).
             match modifier {
                 "alpha_blend" => decode_string_argb_color(input, field, context),
                 "blend_to_gray" => decode_blend_to_gray(input, field, context),
-                _ => decode_argb_modifier_color(input, field, context),
+                "multiply" => decode_argb_modifier_color(input, field, context),
+                _ => decode_string_rgb_color(input, field, context, for_network),
             }
         }
         VanillaEnvironmentModifierFamily::Integer => {
@@ -133,6 +139,7 @@ fn decode_unchecked_value_source(
     input: RegistryElementValueRef<'_>,
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
     match value_type {
         VanillaEnvironmentAttributeType::Activity => decode_activity(input, field, context),
@@ -160,7 +167,9 @@ fn decode_unchecked_value_source(
                 input, field, context,
             )
         }
-        VanillaEnvironmentAttributeType::RgbColor => decode_string_rgb_color(input, field, context),
+        VanillaEnvironmentAttributeType::RgbColor => {
+            decode_string_rgb_color(input, field, context, for_network)
+        }
         VanillaEnvironmentAttributeType::TriState => decode_tri_state(input, field, context),
     }
 }
@@ -579,13 +588,17 @@ fn java_float_compare(left: f32, right: f32) -> Ordering {
     }
 }
 
+// `ExtraCodecs.STRING_RGB_COLOR` always encodes `#RRGGBB` on network projection
+// so numeric inputs round-trip with opaque alpha (`ExtraCodecs.java:141`), while
+// direct server evaluation retains raw integer values for exact loot checks.
 fn decode_string_rgb_color(
     input: RegistryElementValueRef<'_>,
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
-    let color = decode_color(input, field, context, false)?;
-    if input.codec_i32().is_some() {
+    let color = decode_color_with_mode(input, field, context, ColorDecodeMode::Rgb)?;
+    if !for_network && input.codec_i32().is_some() {
         return Ok(canonical(NbtSummaryValue::Int(color as i32)));
     }
     Ok(canonical(NbtSummaryValue::String(
@@ -598,7 +611,7 @@ fn decode_string_argb_color(
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
-    let color = decode_color(input, field, context, true)?;
+    let color = decode_color_with_mode(input, field, context, ColorDecodeMode::Argb)?;
     Ok(canonical(NbtSummaryValue::String(
         format!("#{color:08x}").into(),
     )))
@@ -609,7 +622,7 @@ fn decode_argb_modifier_color(
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
-    let color = decode_color(input, field, context, true)?;
+    let color = decode_color_with_mode(input, field, context, ColorDecodeMode::ArgbOrRgbVector)?;
     if color >> 24 == 0xff {
         Ok(canonical(NbtSummaryValue::Int(color as i32)))
     } else {
@@ -619,38 +632,75 @@ fn decode_argb_modifier_color(
     }
 }
 
+#[derive(Clone, Copy)]
+enum ColorDecodeMode {
+    Rgb,
+    Argb,
+    /// `ColorModifier.ArgbModifier` (`ColorModifier.java:53`): accepts
+    /// `STRING_ARGB_COLOR` or `RGB_COLOR_CODEC` (int or 3-float RGB vector).
+    ArgbOrRgbVector,
+}
+
 pub(super) fn decode_color(
     input: RegistryElementValueRef<'_>,
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
     argb: bool,
 ) -> Result<u32, RegistryCodecError> {
+    decode_color_with_mode(
+        input,
+        field,
+        context,
+        if argb {
+            ColorDecodeMode::Argb
+        } else {
+            ColorDecodeMode::Rgb
+        },
+    )
+}
+
+fn decode_color_with_mode(
+    input: RegistryElementValueRef<'_>,
+    field: &str,
+    context: &mut RegistryCodecDecodeContext<'_>,
+    mode: ColorDecodeMode,
+) -> Result<u32, RegistryCodecError> {
     context.charge_node(field)?;
     if let Some(value) = input.utf8_string() {
-        let digits = if argb { 8 } else { 6 };
+        let argb_hex = !matches!(mode, ColorDecodeMode::Rgb);
+        let digits = if argb_hex { 8 } else { 6 };
         if value.len() == digits + 1
             && value.starts_with('#')
             && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             let value = u32::from_str_radix(&value[1..], 16)
                 .map_err(|_| context.codec_error(field, "invalid hexadecimal color"))?;
-            return Ok(if argb { value } else { value | 0xff00_0000 });
+            return Ok(if argb_hex { value } else { value | 0xff00_0000 });
         }
         return Err(context.codec_error(field, "invalid hexadecimal color"));
     }
     if let Some(value) = input.codec_i32() {
         return Ok(value as u32);
     }
-    let expected = if argb { 4 } else { 3 };
     let elements = input
         .list_elements()
         .ok_or_else(|| context.codec_error(field, "color is not a string, int, or vector"))?;
     let len = elements.len();
-    if len != expected {
-        return Err(
-            context.codec_error(field, format!("color vector must have {expected} entries"))
-        );
-    }
+    let has_alpha = match (mode, len) {
+        (ColorDecodeMode::Rgb, 3) => false,
+        (ColorDecodeMode::Argb, 4) => true,
+        (ColorDecodeMode::ArgbOrRgbVector, 3) => false,
+        (ColorDecodeMode::ArgbOrRgbVector, 4) => true,
+        (ColorDecodeMode::Rgb, _) => {
+            return Err(context.codec_error(field, "color vector must have 3 entries"));
+        }
+        (ColorDecodeMode::Argb, _) => {
+            return Err(context.codec_error(field, "color vector must have 4 entries"));
+        }
+        (ColorDecodeMode::ArgbOrRgbVector, _) => {
+            return Err(context.codec_error(field, "color vector must have 3 or 4 entries"));
+        }
+    };
     context.check_collection(field, len)?;
     let mut channels = [0u32; 4];
     for (index, element) in elements.enumerate() {
@@ -660,7 +710,7 @@ pub(super) fn decode_color(
         context.charge_node(field)?;
         channels[index] = ((value * 255.0).floor() as i32 as u32) & 0xff;
     }
-    let alpha = if argb { channels[3] } else { 0xff };
+    let alpha = if has_alpha { channels[3] } else { 0xff };
     Ok(alpha << 24 | channels[0] << 16 | channels[1] << 8 | channels[2])
 }
 

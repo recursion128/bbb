@@ -19,6 +19,18 @@ pub(crate) enum EnvironmentAttributeMapMode {
     PositionalDirect,
     /// Synchronized `NETWORK_CODEC`, which decodes everything before filtering.
     Network,
+    /// Synchronized biome `NETWORK_CODEC` validated by `CODEC_ONLY_POSITIONAL`.
+    PositionalNetwork,
+}
+
+impl EnvironmentAttributeMapMode {
+    const fn requires_positional(self) -> bool {
+        matches!(self, Self::PositionalDirect | Self::PositionalNetwork)
+    }
+
+    const fn for_network(self) -> bool {
+        matches!(self, Self::Network | Self::PositionalNetwork)
+    }
 }
 
 pub(crate) fn decode_environment_attribute_map_source(
@@ -50,7 +62,7 @@ pub(crate) fn decode_environment_attribute_map_source(
                 format!("duplicate environment attribute {}", descriptor.resource_id),
             ));
         }
-        if mode == EnvironmentAttributeMapMode::PositionalDirect && !descriptor.positional {
+        if mode.requires_positional() && !descriptor.positional {
             return Err(context.codec_error(
                 field,
                 format!(
@@ -60,12 +72,12 @@ pub(crate) fn decode_environment_attribute_map_source(
             ));
         }
         let decoded = context.with_nested(field, |context| {
-            decode_entry_source(descriptor, value, field, context)
+            decode_entry_source(descriptor, value, field, context, mode.for_network())
         })?;
         let (value, value_references) = decoded.into_parts();
         references.extend(value_references);
 
-        if mode != EnvironmentAttributeMapMode::Network || descriptor.syncable {
+        if !mode.for_network() || descriptor.syncable {
             output.push(entry(resource_id.as_str(), value));
         }
     }
@@ -81,9 +93,10 @@ fn decode_entry_source(
     input: RegistryElementValueRef<'_>,
     field: &str,
     context: &mut RegistryCodecDecodeContext<'_>,
+    for_network: bool,
 ) -> Result<CanonicalRegistryCodecValue, RegistryCodecError> {
     if let Some(value) = context.speculate_codec_alternative(|context| {
-        decode_attribute_value_source(descriptor, input, field, context)
+        decode_attribute_value_source(descriptor, input, field, context, for_network)
     })? {
         return Ok(value);
     }
@@ -99,7 +112,14 @@ fn decode_entry_source(
         .ok_or_else(|| context.codec_error("modifier", "modifier is not a string"))?;
     let argument = required_field(input, "argument", field, context)?;
     let argument = context.with_nested("argument", |context| {
-        decode_modifier_argument_source(descriptor, &modifier, argument, "argument", context)
+        decode_modifier_argument_source(
+            descriptor,
+            &modifier,
+            argument,
+            "argument",
+            context,
+            for_network,
+        )
     })?;
 
     if modifier == "override" {
@@ -339,6 +359,94 @@ mod tests {
         assert!(decode(
             br#"{"minecraft:visual/ambient_particles":[{"particle":{"type":"ash"},"probability":-0.0}]}"#,
             EnvironmentAttributeMapMode::Direct,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn argb_modifiers_and_integer_rgb_colors_match_vanilla_codecs() {
+        let network = decode(
+            br##"{
+              "minecraft:visual/water_fog_color":16711680,
+              "minecraft:visual/cloud_color":{"modifier":"add","argument":"#ff0000"}
+            }"##,
+            EnvironmentAttributeMapMode::Network,
+        )
+        .unwrap();
+        assert_eq!(
+            network.network_nbt_unchecked(),
+            &NbtSummaryValue::Compound(vec![
+                entry(
+                    "minecraft:visual/water_fog_color",
+                    NbtSummaryValue::String("#ff0000".to_owned().into()),
+                ),
+                entry(
+                    "minecraft:visual/cloud_color",
+                    NbtSummaryValue::Compound(vec![
+                        entry(
+                            "argument",
+                            NbtSummaryValue::String("#ff0000".to_owned().into()),
+                        ),
+                        entry("modifier", NbtSummaryValue::String("add".to_owned().into())),
+                    ]),
+                ),
+            ])
+        );
+
+        let direct = decode(
+            br#"{"minecraft:visual/water_fog_color":16711680}"#,
+            EnvironmentAttributeMapMode::Direct,
+        )
+        .unwrap();
+        assert_eq!(
+            direct.network_nbt_unchecked(),
+            &NbtSummaryValue::Compound(vec![entry(
+                "minecraft:visual/water_fog_color",
+                NbtSummaryValue::Int(16711680),
+            )])
+        );
+
+        let argb_add_int = decode(
+            br#"{"minecraft:visual/cloud_color":{"modifier":"add","argument":16711680}}"#,
+            EnvironmentAttributeMapMode::Network,
+        )
+        .unwrap();
+        assert_eq!(
+            argb_add_int.network_nbt_unchecked(),
+            &NbtSummaryValue::Compound(vec![entry(
+                "minecraft:visual/cloud_color",
+                NbtSummaryValue::Compound(vec![
+                    entry(
+                        "argument",
+                        NbtSummaryValue::String("#ff0000".to_owned().into()),
+                    ),
+                    entry("modifier", NbtSummaryValue::String("add".to_owned().into())),
+                ]),
+            )])
+        );
+
+        let argb_multiply_rgb_vec = decode(
+            br#"{"minecraft:visual/cloud_color":{"modifier":"multiply","argument":[1.0,0.0,0.0]}}"#,
+            EnvironmentAttributeMapMode::Network,
+        )
+        .unwrap();
+        assert_eq!(
+            argb_multiply_rgb_vec.network_nbt_unchecked(),
+            &NbtSummaryValue::Compound(vec![entry(
+                "minecraft:visual/cloud_color",
+                NbtSummaryValue::Compound(vec![
+                    entry("argument", NbtSummaryValue::Int(0xffff_0000_u32 as i32)),
+                    entry(
+                        "modifier",
+                        NbtSummaryValue::String("multiply".to_owned().into()),
+                    ),
+                ]),
+            )])
+        );
+
+        assert!(decode(
+            br##"{"minecraft:visual/cloud_color":{"modifier":"multiply","argument":"#ff0000"}}"##,
+            EnvironmentAttributeMapMode::Network,
         )
         .is_err());
     }
