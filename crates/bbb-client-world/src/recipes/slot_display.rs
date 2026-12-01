@@ -53,7 +53,7 @@ impl WorldStore {
         remaining_work: &mut usize,
     ) -> Result<Vec<ItemStackSummary>, SlotDisplayResolveError> {
         let value = display
-            .decode_value_arc()
+            .decode_value_arc_with_content_registry(self.content_registry())
             .map_err(|error| SlotDisplayResolveError::InvalidPayload(error.to_string()))?;
         SlotDisplayResolver {
             world: self,
@@ -76,7 +76,7 @@ impl WorldStore {
         remaining_work: &mut usize,
     ) -> Result<Option<ItemStackSummary>, SlotDisplayResolveError> {
         let value = display
-            .decode_value_arc()
+            .decode_value_arc_with_content_registry(self.content_registry())
             .map_err(|error| SlotDisplayResolveError::InvalidPayload(error.to_string()))?;
         SlotDisplayResolver {
             world: self,
@@ -91,7 +91,7 @@ pub(crate) fn slot_display_holders_are_resolved(
     display: &SlotDisplaySummary,
 ) -> bool {
     display
-        .decode_value_arc()
+        .decode_value_arc_with_content_registry(world.content_registry())
         .ok()
         .is_some_and(|value| validate_slot_display_holders(world, &value))
 }

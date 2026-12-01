@@ -954,3 +954,134 @@ fn encoded_slot_display(display_type_id: i32, raw_payload: Vec<u8>) -> SlotDispl
         tag: None,
     }
 }
+
+#[test]
+fn session_registered_mod_items_decode_in_recipe_and_ghost_displays() {
+    use std::sync::Arc;
+
+    use bbb_protocol::{
+        content_registry::{ContentRegistry, ContentRegistryBuilder, ModItemRegistration},
+        packets::{
+            decode_play_clientbound_with_content_registry,
+            encode_play_clientbound_place_ghost_recipe_with_content_registry,
+            encode_play_clientbound_update_recipes_with_content_registry, PlayClientbound,
+        },
+    };
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_item(ModItemRegistration {
+        resource_id: "demo:ruby".to_string(),
+        max_stack_size: 16,
+        is_block_item: false,
+    });
+    let registry = Arc::new(
+        ContentRegistry::decode_wire(&builder.freeze_for_session().unwrap().encode_wire()).unwrap(),
+    );
+    let mod_item_id = registry.item_by_resource_id("demo:ruby").unwrap().id;
+
+    let composite_mod_display = SlotDisplaySummary::from_value_with_content_registry(
+        SlotDisplayValue::Composite {
+            contents: vec![SlotDisplayValue::Item {
+                stack: Box::new(ItemStackSummary {
+                    item_id: Some(mod_item_id),
+                    count: 1,
+                    component_patch: DataComponentPatchSummary::default().into(),
+                }),
+            }],
+        },
+        &registry,
+    )
+    .unwrap();
+    let result_mod_display = SlotDisplaySummary::from_value_with_content_registry(
+        SlotDisplayValue::ItemStack {
+            stack: Box::new(ItemStackSummary {
+                item_id: Some(mod_item_id),
+                count: 2,
+                component_patch: DataComponentPatchSummary::default().into(),
+            }),
+        },
+        &registry,
+    )
+    .unwrap();
+
+    // Round-trip UpdateRecipes over the wire with the session registry.
+    let update_pkt = UpdateRecipes {
+        property_sets: vec![RecipePropertySetSummary {
+            key: "minecraft:smithing_base".to_string(),
+            item_ids: vec![mod_item_id],
+        }],
+        stonecutter_recipes: vec![StonecutterSelectableRecipeSummary {
+            input: IngredientSummary {
+                tag: None,
+                item_ids: vec![mod_item_id],
+            },
+            option_display: composite_mod_display.clone(),
+        }],
+    };
+    let (pkt_id, wire_bytes) =
+        encode_play_clientbound_update_recipes_with_content_registry(&update_pkt, &registry)
+            .unwrap();
+    let PlayClientbound::UpdateRecipes(decoded_update) =
+        decode_play_clientbound_with_content_registry(pkt_id, &wire_bytes, &registry).unwrap()
+    else {
+        panic!("expected UpdateRecipes");
+    };
+
+    let mut session_world = WorldStore::new();
+    session_world.set_content_registry(Arc::clone(&registry));
+    session_world.apply_update_recipes(decoded_update.clone());
+    assert_eq!(session_world.recipes().stonecutter_recipes.len(), 1);
+    let resolved = session_world
+        .resolve_slot_display_stacks(
+            &session_world.recipes().stonecutter_recipes[0].option_display,
+        )
+        .unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].item_id, Some(mod_item_id));
+    let first = session_world
+        .resolve_slot_display_first_stack(
+            &session_world.recipes().stonecutter_recipes[0].option_display,
+        )
+        .unwrap();
+    assert_eq!(first.and_then(|s| s.item_id), Some(mod_item_id));
+
+    // Vanilla-only world still rejects unregistered mod items atomically.
+    let mut vanilla_world = WorldStore::new();
+    vanilla_world.apply_update_recipes(decoded_update);
+    assert!(vanilla_world.recipes().stonecutter_recipes.is_empty());
+
+    // Round-trip PlaceGhostRecipe with composite mod ingredient and mod result.
+    let ghost_display = RecipeDisplaySummary::crafting_shapeless(
+        vec![composite_mod_display],
+        result_mod_display,
+        SlotDisplaySummary::from_value_with_content_registry(SlotDisplayValue::Empty, &registry)
+            .unwrap(),
+    )
+    .unwrap();
+    let ghost_pkt = PlaceGhostRecipe {
+        container_id: 0,
+        recipe_display: ghost_display,
+    };
+    let (ghost_id, ghost_bytes) =
+        encode_play_clientbound_place_ghost_recipe_with_content_registry(&ghost_pkt, &registry)
+            .unwrap();
+    let PlayClientbound::PlaceGhostRecipe(decoded_ghost) =
+        decode_play_clientbound_with_content_registry(ghost_id, &ghost_bytes, &registry).unwrap()
+    else {
+        panic!("expected PlaceGhostRecipe");
+    };
+
+    assert!(session_world.open_local_inventory());
+    session_world.apply_place_ghost_recipe(decoded_ghost.clone());
+    assert_eq!(session_world.counters().ghost_recipe_updates_applied, 1);
+    let ghost_state = session_world.client_ui().last_ghost_recipe.as_ref().unwrap();
+    assert!(ghost_state
+        .slots
+        .iter()
+        .any(|slot| slot.items.iter().any(|item| item.item_id == Some(mod_item_id))));
+
+    assert!(vanilla_world.open_local_inventory());
+    vanilla_world.apply_place_ghost_recipe(decoded_ghost);
+    assert_eq!(vanilla_world.counters().ghost_recipe_updates_applied, 0);
+    assert_eq!(vanilla_world.counters().ghost_recipe_updates_ignored, 1);
+}

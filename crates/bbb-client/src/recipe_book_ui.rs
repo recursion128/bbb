@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use crate::item_models::tooltip::{tooltip_lines_for_stack_with_context, NativeItemTooltipOptions};
 use bbb_client_render::item_model::NativeItemRuntime;
 use bbb_client_world::{for_each_shaped_recipe_grid_slot, FxHashMap, WorldStore};
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{
     CraftingRecipeDisplaySummary, DataComponentPatchSummary, ItemStackSummary, RecipeDisplayEntry,
     SlotDisplaySummary, SlotDisplayValue,
@@ -210,6 +211,7 @@ pub(crate) struct RecipeBookUiCollection<'a> {
     entries: Vec<&'a RecipeDisplayEntry>,
     craftable_entries: Vec<bool>,
     has_craftable: bool,
+    content_registry: &'a ContentRegistry,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +326,7 @@ impl<'a> RecipeBookUiCollection<'a> {
                     entry,
                     item_tag_entries,
                     slot_select_index,
+                    self.content_registry,
                 ),
                 craftable,
             });
@@ -737,6 +740,7 @@ fn cached_recipe_book_collections<'a>(
                     .collect(),
                 craftable_entries: cached.craftable_entries.clone(),
                 has_craftable: cached.has_craftable,
+                content_registry: world.content_registry().as_ref(),
             })
             .collect()
     })
@@ -755,6 +759,7 @@ fn recipe_book_overlay_items_for_entry<'a>(
     entry: &'a RecipeDisplayEntry,
     item_tag_entries: Option<&BTreeMap<String, Vec<i32>>>,
     slot_select_index: usize,
+    content_registry: &ContentRegistry,
 ) -> Vec<RecipeBookOverlayItem<'a>> {
     let mut items = Vec::new();
     if let Some(crafting) = entry.display.crafting.as_deref() {
@@ -767,6 +772,7 @@ fn recipe_book_overlay_items_for_entry<'a>(
                         i32::try_from(index / 3).unwrap_or_default(),
                         item_tag_entries,
                         slot_select_index,
+                        content_registry,
                         &mut items,
                     );
                 }
@@ -790,6 +796,7 @@ fn recipe_book_overlay_items_for_entry<'a>(
                             grid_y,
                             item_tag_entries,
                             slot_select_index,
+                            content_registry,
                             &mut items,
                         );
                     },
@@ -803,6 +810,7 @@ fn recipe_book_overlay_items_for_entry<'a>(
             1,
             item_tag_entries,
             slot_select_index,
+            content_registry,
             &mut items,
         );
     }
@@ -815,11 +823,15 @@ fn push_recipe_book_overlay_item<'a>(
     grid_y: i32,
     item_tag_entries: Option<&BTreeMap<String, Vec<i32>>>,
     slot_select_index: usize,
+    content_registry: &ContentRegistry,
     items: &mut Vec<RecipeBookOverlayItem<'a>>,
 ) {
-    let Some(stack) =
-        slot_display_item_stack_at_index(display, item_tag_entries, slot_select_index)
-    else {
+    let Some(stack) = slot_display_item_stack_at_index(
+        display,
+        item_tag_entries,
+        slot_select_index,
+        content_registry,
+    ) else {
         return;
     };
     items.push(RecipeBookOverlayItem {
@@ -850,12 +862,18 @@ fn slot_display_item_stack_at_index<'a>(
     display: &'a SlotDisplaySummary,
     item_tag_entries: Option<&BTreeMap<String, Vec<i32>>>,
     slot_select_index: usize,
+    content_registry: &ContentRegistry,
 ) -> Option<Cow<'a, ItemStackSummary>> {
     if let Some(stack) = display.item_stack.as_ref() {
         return Some(Cow::Borrowed(stack));
     }
     let mut stacks = Vec::new();
-    push_slot_display_item_stack_candidates(display, item_tag_entries, &mut stacks);
+    push_slot_display_item_stack_candidates(
+        display,
+        item_tag_entries,
+        content_registry,
+        &mut stacks,
+    );
     if stacks.is_empty() {
         return None;
     }
@@ -865,6 +883,7 @@ fn slot_display_item_stack_at_index<'a>(
 fn push_slot_display_item_stack_candidates(
     display: &SlotDisplaySummary,
     item_tag_entries: Option<&BTreeMap<String, Vec<i32>>>,
+    content_registry: &ContentRegistry,
     stacks: &mut Vec<ItemStackSummary>,
 ) {
     if let Some(stack) = display.item_stack.as_ref() {
@@ -885,7 +904,7 @@ fn push_slot_display_item_stack_candidates(
             return;
         }
     }
-    if let Ok(value) = display.decode_value() {
+    if let Ok(value) = display.decode_value_arc_with_content_registry(content_registry) {
         push_slot_display_value_candidates(&value, item_tag_entries, stacks);
     }
 }
@@ -1544,5 +1563,42 @@ mod tests {
         add_item_stack_count(&mut counts, &stack);
         add_item_stack_count(&mut counts, &stack);
         assert_eq!(counts.get(&1), Some(&i32::MAX));
+    }
+
+    #[test]
+    fn slot_display_overlay_candidates_decode_session_registered_mod_items() {
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModItemRegistration};
+
+        let mut builder = ContentRegistryBuilder::new();
+        builder.register_item(ModItemRegistration {
+            resource_id: "demo:ruby".to_string(),
+            max_stack_size: 16,
+            is_block_item: false,
+        });
+        let registry =
+            ContentRegistry::decode_wire(&builder.freeze_for_session().unwrap().encode_wire())
+                .unwrap();
+        let mod_item_id = registry.item_by_resource_id("demo:ruby").unwrap().id;
+        let composite = SlotDisplaySummary::from_value_with_content_registry(
+            SlotDisplayValue::Composite {
+                contents: vec![SlotDisplayValue::Item {
+                    stack: Box::new(ItemStackSummary {
+                        item_id: Some(mod_item_id),
+                        count: 1,
+                        component_patch: DataComponentPatchSummary::default().into(),
+                    }),
+                }],
+            },
+            &registry,
+        )
+        .unwrap();
+
+        let resolved = slot_display_item_stack_at_index(&composite, None, 0, &registry)
+            .expect("session registry decodes composite mod display");
+        assert_eq!(resolved.item_id, Some(mod_item_id));
+        assert!(
+            slot_display_item_stack_at_index(&composite, None, 0, ContentRegistry::vanilla())
+                .is_none()
+        );
     }
 }
