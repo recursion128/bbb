@@ -150,6 +150,37 @@ fn place_pool_element<L: WorldGenLevel>(
     default_liquid_settings: StructureLiquidSettings,
     keep_jigsaws: bool,
 ) -> bool {
+    place_pool_element_with_projection(
+        element,
+        None,
+        templates,
+        generation,
+        level,
+        position,
+        reference_pos,
+        rotation,
+        chunk_bounds,
+        random,
+        default_liquid_settings,
+        keep_jigsaws,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_pool_element_with_projection<L: WorldGenLevel>(
+    element: &StructurePoolElement,
+    inherited_projection: Option<StructurePoolProjection>,
+    templates: &StructureTemplateSet,
+    generation: &DatapackGeneration,
+    level: &mut L,
+    position: BlockPos,
+    reference_pos: BlockPos,
+    rotation: JigsawRotation,
+    chunk_bounds: JigsawBoundingBox,
+    random: &mut dyn RandomSource,
+    default_liquid_settings: StructureLiquidSettings,
+    keep_jigsaws: bool,
+) -> bool {
     match element {
         StructurePoolElement::Empty => true,
         // FeaturePoolElement.java:81-94: the placed feature at the piece origin,
@@ -178,8 +209,14 @@ fn place_pool_element<L: WorldGenLevel>(
                 // template for an unknown id (`StructureTemplateManager.java:83-92`).
                 return false;
             };
-            let processors =
-                placement_processors(*legacy, processors, *projection, generation, keep_jigsaws);
+            let effective_projection = inherited_projection.unwrap_or(*projection);
+            let processors = placement_processors(
+                *legacy,
+                processors,
+                effective_projection,
+                generation,
+                keep_jigsaws,
+            );
             place_materialized_template(
                 template.materialized(),
                 level,
@@ -204,10 +241,15 @@ fn place_pool_element<L: WorldGenLevel>(
         // `ListPoolElement.place` is intentionally not transactional: an
         // earlier child remains placed when a later child returns false
         // (`ListPoolElement.java:71-93`).
-        StructurePoolElement::List { elements, .. } => {
+        StructurePoolElement::List {
+            elements,
+            projection,
+        } => {
+            let effective_projection = inherited_projection.unwrap_or(*projection);
             for child in elements {
-                if !place_pool_element(
+                if !place_pool_element_with_projection(
                     child,
+                    Some(effective_projection),
                     templates,
                     generation,
                     level,

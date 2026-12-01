@@ -149,7 +149,7 @@ fn place_template<L: WorldGenLevel>(
             processors: &processors,
             liquid_settings: StructureLiquidSettings::ApplyWaterlogging,
             update_mode: UPDATE_CLIENTS,
-            known_shape: true,
+            known_shape: false,
         },
         random,
         TemplateSettingsRandom::Positional,
@@ -330,6 +330,8 @@ mod tests {
         writes: Vec<(BlockPos, i32, i32)>,
         loot: Vec<(BlockPos, &'static str, i64)>,
         loot_available: bool,
+        edge_shape_updates: usize,
+        neighbour_shape_updates: usize,
     }
 
     impl PlacementLevel {
@@ -343,6 +345,8 @@ mod tests {
                 writes: Vec::new(),
                 loot: Vec::new(),
                 loot_available: false,
+                edge_shape_updates: 0,
+                neighbour_shape_updates: 0,
             }
         }
 
@@ -365,6 +369,22 @@ mod tests {
                 .get(&(pos.x, pos.y, pos.z))
                 .copied()
                 .unwrap_or(self.air)
+        }
+
+        fn update_template_shape_at_edge(
+            &mut self,
+            _update_mode: i32,
+            _shape: &crate::tree::voxel_shape::BitSetDiscreteVoxelShape,
+            _start_x: i32,
+            _start_y: i32,
+            _start_z: i32,
+        ) {
+            self.edge_shape_updates += 1;
+        }
+
+        fn update_from_neighbour_shapes(&mut self, state: i32, _pos: BlockPos) -> i32 {
+            self.neighbour_shape_updates += 1;
+            state
         }
 
         fn set_block(&mut self, pos: BlockPos, state: i32, update_flags: i32) -> bool {
@@ -706,6 +726,8 @@ mod tests {
         );
         assert!(report.attempted);
         assert!(report.placed);
+        assert!(level.edge_shape_updates > 0);
+        assert!(level.neighbour_shape_updates > 0);
         assert!(
             level.writes.iter().any(|(_, block, flags)| {
                 *flags == UPDATE_CLIENTS && !block_is(*block, "minecraft:air")

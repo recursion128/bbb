@@ -273,9 +273,20 @@ pub struct DecodedStructureSelection {
     pub weight: i32,
 }
 
+/// `StructurePlacement.FrequencyReductionMethod` (`StructurePlacement.java:153-178`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrequencyReductionMethod {
+    #[default]
+    Default,
+    LegacyType1,
+    LegacyType2,
+    LegacyType3,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedCommonPlacement {
     pub locate_offset: [i32; 3],
+    pub frequency_reduction_method: FrequencyReductionMethod,
     pub frequency: f32,
     pub salt: i32,
     pub exclusion_zone: Option<(String, i32)>,
@@ -611,15 +622,18 @@ fn decode_common_placement(obj: Obj<'_>) -> Result<DecodedCommonPlacement> {
             ])
         })?
         .unwrap_or([0; 3]);
-    if let Some(method) = obj.get("frequency_reduction_method") {
+    let frequency_reduction_method = if let Some(method) = obj.get("frequency_reduction_method") {
         let name = json::string(method).at("frequency_reduction_method")?;
-        if !matches!(
-            name.as_str(),
-            "default" | "legacy_type_1" | "legacy_type_2" | "legacy_type_3"
-        ) {
-            return fail("unknown method").at("frequency_reduction_method");
+        match name.as_str() {
+            "default" => FrequencyReductionMethod::Default,
+            "legacy_type_1" => FrequencyReductionMethod::LegacyType1,
+            "legacy_type_2" => FrequencyReductionMethod::LegacyType2,
+            "legacy_type_3" => FrequencyReductionMethod::LegacyType3,
+            _ => return fail("unknown method").at("frequency_reduction_method"),
         }
-    }
+    } else {
+        FrequencyReductionMethod::Default
+    };
     // Reject wrong JSON types for `frequency` instead of defaulting silently.
     let frequency = obj.or("frequency", 1.0_f32, |v| {
         let number = json::double(v)? as f32;
@@ -637,6 +651,7 @@ fn decode_common_placement(obj: Obj<'_>) -> Result<DecodedCommonPlacement> {
     })?;
     Ok(DecodedCommonPlacement {
         locate_offset,
+        frequency_reduction_method,
         frequency,
         salt,
         exclusion_zone,

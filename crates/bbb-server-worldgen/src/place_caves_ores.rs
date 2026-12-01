@@ -347,7 +347,7 @@ pub(super) fn dripstone_cluster_can_place_pool<L: WorldGenLevel>(level: &L, pos:
         y: pos.y + 1,
         z: pos.z,
     };
-    if block_fluid_is_water(level.get_block(above)) {
+    if block_fluid_is_water(level, level.get_block(above)) {
         return false;
     }
     for (dx, dy, dz) in HORIZONTAL_OFFSETS {
@@ -378,7 +378,7 @@ pub(super) fn dripstone_cluster_can_be_adjacent_to_water<L: WorldGenLevel>(
 ) -> bool {
     let state = level.get_block(pos);
 
-    level.block_state_in_tag(state, BASE_STONE_OVERWORLD_TAG) || block_fluid_is_water(state)
+    level.block_state_in_tag(state, BASE_STONE_OVERWORLD_TAG) || block_fluid_is_water(level, state)
 }
 
 /// Vanilla `DripstoneClusterFeature.replaceBlocksWithDripstoneBlocks`
@@ -1014,7 +1014,7 @@ pub(super) fn place_lake<L: WorldGenLevel>(
             }
         }
     }
-    if block_fluid_is_water(fluid) {
+    if block_fluid_is_water(level, fluid) {
         let ice = default_block_state("minecraft:ice");
         for xx in 0..16 {
             for zz in 0..16 {
@@ -1023,7 +1023,7 @@ pub(super) fn place_lake<L: WorldGenLevel>(
                     y: origin.y + 4,
                     z: origin.z + zz,
                 };
-                if level.biome_should_freeze(offset)
+                if level.biome_at_should_freeze(offset, offset)
                     && lake_can_replace_block(level, level.get_block(offset))
                 {
                     let _ = level.set_block(offset, ice, UPDATE_CLIENTS);
@@ -1347,7 +1347,7 @@ pub(super) fn random_coral_block_state<L: WorldGenLevel>(
     let Some(name) = random_live_block_tag_element(level, CORAL_BLOCKS_TAG, random) else {
         return Some(None);
     };
-    Some(Some(default_state_named(&name)?))
+    Some(default_state_named_in_level(level, &name))
 }
 
 /// Vanilla `HolderGetter.getRandomElementOf` (`HolderGetter.java:21-23`) through
@@ -1366,9 +1366,17 @@ pub(super) fn random_live_block_tag_element<L: WorldGenLevel>(
     Some(members[index].to_string())
 }
 
-pub(super) fn default_state_named(block_name: &str) -> Option<i32> {
-    let type_id = vanilla_block_type_for_resource_id(block_name).map(|entry| entry.id)?;
-    vanilla_block_default_state_id(type_id)
+pub(super) fn default_state_named_in_level<L: WorldGenLevel>(
+    level: &L,
+    block_name: &str,
+) -> Option<i32> {
+    if let Some(type_id) = vanilla_block_type_for_resource_id(block_name).map(|entry| entry.id) {
+        return vanilla_block_default_state_id(type_id);
+    }
+    level
+        .content_registry()
+        .block_by_resource_id(block_name)
+        .map(|spec| spec.first_state_id)
 }
 
 /// Vanilla `CoralTreeFeature.placeFeature` (`CoralTreeFeature.java:18-51`).
@@ -1561,7 +1569,9 @@ pub(super) fn place_coral_block<L: WorldGenLevel>(
     let _ = level.set_block(pos, state, FEATURE_SET_BLOCK);
     if random.next_float() < 0.25 {
         if let Some(coral) = random_live_block_tag_element(level, CORALS_TAG, random) {
-            let _ = level.set_block(above, default_state_named(&coral)?, UPDATE_CLIENTS);
+            if let Some(coral_state) = default_state_named_in_level(level, &coral) {
+                let _ = level.set_block(above, coral_state, UPDATE_CLIENTS);
+            }
         }
     } else if random.next_float() < 0.05 {
         let _ = level.set_block(
@@ -1583,11 +1593,11 @@ pub(super) fn place_coral_block<L: WorldGenLevel>(
             continue;
         }
         if let Some(coral) = random_live_block_tag_element(level, WALL_CORALS_TAG, random) {
-            let _ = level.set_block(
-                relative,
-                wall_coral_state(&coral, horizontal_facing_name(dx, dz))?,
-                UPDATE_CLIENTS,
-            );
+            if let Some(wall_state) =
+                wall_coral_state(level, &coral, horizontal_facing_name(dx, dz))
+            {
+                let _ = level.set_block(relative, wall_state, UPDATE_CLIENTS);
+            }
         }
     }
     Some(true)
@@ -1601,11 +1611,22 @@ pub(super) fn sea_pickle_state(pickles: i32) -> i32 {
         .expect("vanilla block state")
 }
 
-pub(super) fn wall_coral_state(block_name: &str, facing: &str) -> Option<i32> {
-    let mut properties = BTreeMap::new();
-    properties.insert("facing".to_string(), facing.to_string());
-    properties.insert("waterlogged".to_string(), "true".to_string());
-    vanilla_block_state_id_by_name_and_properties(block_name, &properties)
+/// `CoralFeature.placeCoralBlock` (`CoralFeature.java:54-61`): starts from
+/// `defaultBlockState()` and sets `FACING` only when that property exists.
+pub(super) fn wall_coral_state<L: WorldGenLevel>(
+    level: &L,
+    block_name: &str,
+    facing: &str,
+) -> Option<i32> {
+    let default_state = default_state_named_in_level(level, block_name)?;
+    Some(
+        bbb_facts::block_state_types::vanilla_block_state_with_property(
+            default_state,
+            "facing",
+            facing,
+        )
+        .unwrap_or(default_state),
+    )
 }
 
 pub(super) fn horizontal_facing_name(dx: i32, dz: i32) -> &'static str {

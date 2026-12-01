@@ -2077,7 +2077,7 @@ pub(super) fn grow_pointed_dripstone<L: WorldGenLevel>(
     }
     let mut pos = start;
     for thickness in dripstone_column_thicknesses(height, merged_tip) {
-        let waterlogged = is_water_at(level.get_block(pos));
+        let waterlogged = block_fluid_is_water(level, level.get_block(pos));
         let state = pointed_dripstone_state(tip_dy, thickness, waterlogged);
         let _ = level.set_block(pos, state, UPDATE_CLIENTS);
         pos.y += tip_dy;
@@ -2146,28 +2146,20 @@ pub(super) fn is_empty_or_water_or_lava(state_id: i32) -> bool {
     is_empty_or_water(state_id) || block_is(state_id, "minecraft:lava")
 }
 
-/// Vanilla `LevelReader.isWaterAt` (`LevelReader.java:136-138`) for a still-water cell.
-pub(super) fn is_water_at(state_id: i32) -> bool {
-    block_is(state_id, "minecraft:water")
-}
-
 /// Vanilla `DripstoneUtils.isNeitherEmptyNorWater` (`DripstoneUtils.java:121-123`).
 pub(super) fn is_neither_empty_nor_water(state_id: i32) -> bool {
     !is_empty_block(state_id) && !block_is(state_id, "minecraft:water")
 }
 
-/// Vanilla `FluidState.is(FluidTags.WATER)` for a block state: still water or
-/// a waterlogged cell.
-pub(super) fn block_fluid_is_water(state_id: i32) -> bool {
-    if is_water_at(state_id) {
-        return true;
-    }
-    vanilla_block_state_identity(state_id)
-        .and_then(|identity| {
-            identity
-                .properties
-                .get("waterlogged")
-                .map(|value| value == "true")
-        })
-        .unwrap_or(false)
+/// Vanilla `FluidState.is(FluidTags.WATER)` (`LevelReader.java:136-138`,
+/// `DripstoneClusterFeature.java:168`, `OceanRuinPieces.java:323`, `:382`,
+/// `LakeFeature.java:133`).
+pub(crate) fn block_fluid_is_water<L: WorldGenLevel>(level: &L, state_id: i32) -> bool {
+    let fluid = bbb_server_types::fluid::block_state_fluid_state(state_id);
+    !fluid.is_empty()
+        && level.registry_tag_contains(
+            "minecraft:fluid",
+            "minecraft:water",
+            fluid.identity().resource_id(),
+        )
 }

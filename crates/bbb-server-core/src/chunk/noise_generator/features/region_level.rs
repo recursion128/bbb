@@ -63,7 +63,14 @@ impl<'a> FeatureWorldGenRegion<'a> {
                 .as_mut()
                 .unwrap(),
         };
-        maps.update_after_set(&loaded.column, local_x, pos.y, local_z, state);
+        maps.update_after_set_with_registry(
+            &loaded.column,
+            local_x,
+            pos.y,
+            local_z,
+            state,
+            &self.resources.content_registry,
+        );
         if previous != state {
             crate::chunk::live_updates::record_light_change(
                 self.pending_light_changes,

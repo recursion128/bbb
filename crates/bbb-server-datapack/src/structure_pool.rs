@@ -73,6 +73,33 @@ pub enum StructurePoolElement {
     },
 }
 
+impl StructurePoolElement {
+    /// `StructurePoolElement.setProjection` and `ListPoolElement.setProjection`
+    /// (`ListPoolElement.java:101-114`).
+    pub fn set_projection(&mut self, projection: StructurePoolProjection) {
+        match self {
+            Self::Empty => {}
+            Self::Feature {
+                projection: current,
+                ..
+            }
+            | Self::Single {
+                projection: current,
+                ..
+            } => *current = projection,
+            Self::List {
+                elements,
+                projection: current,
+            } => {
+                *current = projection;
+                for element in elements {
+                    element.set_projection(projection);
+                }
+            }
+        }
+    }
+}
+
 /// Placed-feature holder inside `minecraft:feature_pool_element`
 /// (`FeaturePoolElement.java:30`: `PlacedFeature.CODEC`, accepting a named id
 /// or an inline `PlacedFeature`).
@@ -469,10 +496,15 @@ fn parse_element(
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(StructurePoolElement::List {
+            let projection = parse_projection(fields.field("projection"), path)?;
+            let mut list = StructurePoolElement::List {
                 elements,
-                projection: parse_projection(fields.field("projection"), path)?,
-            })
+                projection,
+            };
+            // `ListPoolElement` constructor propagates its projection to every child
+            // (`ListPoolElement.java:27-35`, `:112-114`).
+            list.set_projection(projection);
+            Ok(list)
         }
         _ => Err(refuse(
             format!("{path}.element_type"),
@@ -1127,5 +1159,79 @@ mod tests {
             parse_inline_processors_nbt(&oversized_processors, ContentRegistry::vanilla())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn list_pool_element_propagates_projection_recursively_to_children() {
+        let json = bbb_registry_codec::parse_registry_json(
+            br#"{
+                "element_type": "minecraft:list_pool_element",
+                "projection": "terrain_matching",
+                "elements": [
+                    {
+                        "element_type": "minecraft:single_pool_element",
+                        "location": "minecraft:test/a",
+                        "processors": "minecraft:empty",
+                        "projection": "rigid"
+                    },
+                    {
+                        "element_type": "minecraft:list_pool_element",
+                        "projection": "rigid",
+                        "elements": [
+                            {
+                                "element_type": "minecraft:feature_pool_element",
+                                "feature": "minecraft:oak",
+                                "projection": "rigid"
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let processor_lists = std::collections::HashMap::from([(
+            "minecraft:empty".to_string(),
+            Arc::new(ProcessorList(Vec::new())),
+        )]);
+        let known_features = BTreeSet::from(["minecraft:oak".to_string()]);
+        let element = parse_element(
+            ValueRef::Json(&json),
+            &processor_lists,
+            &known_features,
+            ContentRegistry::vanilla(),
+            "test.list",
+            0,
+        )
+        .unwrap();
+        let StructurePoolElement::List {
+            elements,
+            projection,
+        } = element
+        else {
+            panic!("expected list pool element");
+        };
+        assert_eq!(projection, StructurePoolProjection::TerrainMatching);
+        assert!(matches!(
+            &elements[0],
+            StructurePoolElement::Single {
+                projection: StructurePoolProjection::TerrainMatching,
+                ..
+            }
+        ));
+        let StructurePoolElement::List {
+            elements: nested,
+            projection: nested_proj,
+        } = &elements[1]
+        else {
+            panic!("expected nested list pool element");
+        };
+        assert_eq!(*nested_proj, StructurePoolProjection::TerrainMatching);
+        assert!(matches!(
+            &nested[0],
+            StructurePoolElement::Feature {
+                projection: StructurePoolProjection::TerrainMatching,
+                ..
+            }
+        ));
     }
 }

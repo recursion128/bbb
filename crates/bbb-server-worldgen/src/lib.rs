@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bbb_protocol::block_state_types::{
     vanilla_block_default_state_id, vanilla_block_state_block_type_id,
-    vanilla_block_state_id_by_name_and_properties, vanilla_block_state_identity,
+    vanilla_block_state_id_by_name_and_properties,
     vanilla_block_state_support_facts, VanillaBlockSupportDirection, VanillaBlockSupportType,
 };
 use bbb_protocol::block_types::{
@@ -377,11 +377,9 @@ pub trait WorldGenLevel {
         let _ = (x, z);
         self.get_max_y()
     }
-    /// Vanilla `Biome.shouldFreeze(level, pos, false)` (`LakeFeature.java:138`).
-    /// Biome lookup is a later owner; the default is `false`.
+    /// Convenience alias for `biome_at_should_freeze(pos, pos)` (`LakeFeature.java:138`).
     fn biome_should_freeze(&self, pos: BlockPos) -> bool {
-        let _ = pos;
-        false
+        self.biome_at_should_freeze(pos, pos)
     }
     /// Vanilla `BrushableBlockEntity.setLootTable` after suspicious sand is
     /// placed (`DesertWellFeature.java:109-111`). Brushable block entities are

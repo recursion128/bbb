@@ -173,6 +173,14 @@ fn mod_default_block_updates_ocean_floor_heightmaps_and_compiles_carver_replacea
         ),
         Some(64)
     );
+    for kind in [
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID,
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    ] {
+        assert_eq!(program.fresh_base_height(0, 0, kind), Some(64));
+    }
     let (primed_ocean_floor_wg, primed_world_surface_wg) =
         super::super::prime_worldgen_heightmaps(generated.column(), &content_registry);
     assert_eq!(primed_ocean_floor_wg[0], 64);
@@ -183,6 +191,9 @@ fn mod_default_block_updates_ocean_floor_heightmaps_and_compiles_carver_replacea
         use bbb_server_worldgen::WorldGenLevel;
         assert_eq!(region.get_ocean_floor_wg_height(0, 0), 64);
         assert_eq!(region.get_world_surface_wg_height(0, 0), 64);
+        assert!(region.set_block(BlockPos { x: 0, y: 70, z: 0 }, mod_state, 2));
+        assert_eq!(region.get_ocean_floor_height(0, 0), 71);
+        assert_eq!(region.get_motion_blocking_height(0, 0), 71);
         Ok(())
     });
 }

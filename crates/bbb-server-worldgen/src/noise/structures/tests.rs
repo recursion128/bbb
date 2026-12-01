@@ -230,6 +230,7 @@ fn built_in_frequency_reducers_and_outpost_exclusion_are_deterministic() {
 
     let common = CommonPlacement {
         locate_offset: [0; 3],
+        frequency_reduction_method: FrequencyReductionMethod::Default,
         frequency: 0.25,
         salt: 17,
         exclusion_zone: None,
@@ -654,4 +655,67 @@ fn empty_structure_set_is_excluded_from_plan_but_keeps_registry_id() {
     assert!(plan
         .is_random_spread_structure_chunk("minecraft:pillager_outposts", 0, 0, 0)
         .is_some());
+}
+
+#[test]
+fn frequency_reduction_methods_follow_vanilla_region_and_salt_rules() {
+    let legacy_1 = CommonPlacement {
+        locate_offset: [0; 3],
+        frequency_reduction_method: FrequencyReductionMethod::LegacyType1,
+        frequency: 0.2,
+        salt: 111,
+        exclusion_zone: None,
+    };
+    let legacy_1_other_salt = CommonPlacement {
+        salt: 999,
+        ..legacy_1.clone()
+    };
+    // Every chunk in the same 16x16-chunk region receives the same decision,
+    // and `salt` does not affect legacy_type_1.
+    for rx in -2..=2 {
+        for rz in -2..=2 {
+            let expected = legacy_1.passes_frequency(42, rx << 4, rz << 4);
+            for dx in [0, 7, 15] {
+                for dz in [0, 9, 15] {
+                    assert_eq!(
+                        legacy_1.passes_frequency(42, (rx << 4) + dx, (rz << 4) + dz),
+                        expected
+                    );
+                    assert_eq!(
+                        legacy_1_other_salt.passes_frequency(42, (rx << 4) + dx, (rz << 4) + dz),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+    // `frequency = 0.75` truncates `(int)(1.0F / 0.75F) == 1`, so `nextInt(1) == 0` always passes.
+    let legacy_1_high = CommonPlacement {
+        frequency: 0.75,
+        ..legacy_1.clone()
+    };
+    for rx in -4..=4 {
+        for rz in -4..=4 {
+            assert!(legacy_1_high.passes_frequency(42, rx << 4, rz << 4));
+        }
+    }
+    // `legacy_type_2` and `legacy_type_3` ignore `salt`.
+    for method in [
+        FrequencyReductionMethod::LegacyType2,
+        FrequencyReductionMethod::LegacyType3,
+    ] {
+        let a = CommonPlacement {
+            locate_offset: [0; 3],
+            frequency_reduction_method: method,
+            frequency: 0.25,
+            salt: 1,
+            exclusion_zone: None,
+        };
+        let b = CommonPlacement { salt: 999_999, ..a.clone() };
+        for x in -8..8 {
+            for z in -8..8 {
+                assert_eq!(a.passes_frequency(7, x, z), b.passes_frequency(7, x, z));
+            }
+        }
+    }
 }

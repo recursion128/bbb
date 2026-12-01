@@ -6,19 +6,330 @@ pub(in crate::world) use structures::{
     place_live_materialized_template, template_world_chunks, LiveTemplateSettings,
 };
 
+use std::sync::Arc;
+
 use crate::random::GameRandom;
-use bbb_protocol::packets::BlockPos;
+use bbb_protocol::block_state_types::VanillaBlockStateMirror;
+use bbb_protocol::content_registry::ContentRegistry;
+use bbb_protocol::packets::{BlockPos, Direction};
+use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
 use bbb_registry_codec::random_source::RandomSource;
-use bbb_server_datapack::worldgen::{ConfiguredFeature, EndGatewayConfig};
-use bbb_server_worldgen::place_configured_feature;
+use bbb_server_datapack::structure_template::StructureTemplate;
+use bbb_server_datapack::worldgen::{
+    ConfiguredFeature, EndGatewayConfig, PlacedFeature, ProcessorList,
+};
+use bbb_server_worldgen::noise::mineshaft::MineshaftPlacementLevel;
+use bbb_server_worldgen::tree::voxel_shape::BitSetDiscreteVoxelShape;
+use bbb_server_worldgen::{place_configured_feature, WorldGenLevel};
 
 use crate::world::simulation_level::LevelCtx;
 use crate::world::{LevelId, ServerWorld};
 
+/// Live-placement `WorldGenLevel` wrapper over `LevelCtx` that supplies biome
+/// freeze/snow queries, end-crystal spawning, and O(1) tag lookups for `/place`
+/// and runtime feature generation.
+pub(super) struct LiveFeatureLevel<'a, 'b, 'c>(pub(super) &'c mut LevelCtx<'a, 'b>);
+
+impl WorldGenLevel for LiveFeatureLevel<'_, '_, '_> {
+    fn destroy_block_for_end_platform(&mut self, pos: BlockPos) {
+        self.0.destroy_block_for_end_platform(pos)
+    }
+
+    fn ensure_can_write(&self, origin: BlockPos) -> bool {
+        self.0.ensure_can_write(origin)
+    }
+
+    fn is_unobstructed(&self, origin: BlockPos) -> bool {
+        self.0.is_unobstructed(origin)
+    }
+
+    fn get_block(&self, pos: BlockPos) -> i32 {
+        self.0.get_block(pos)
+    }
+
+    fn update_shape_at_edge(
+        &mut self,
+        update_mode: i32,
+        shape: &BitSetDiscreteVoxelShape,
+        start_x: i32,
+        start_y: i32,
+        start_z: i32,
+    ) {
+        self.0
+            .update_shape_at_edge(update_mode, shape, start_x, start_y, start_z)
+    }
+
+    fn update_template_shape_at_edge(
+        &mut self,
+        update_mode: i32,
+        shape: &BitSetDiscreteVoxelShape,
+        start_x: i32,
+        start_y: i32,
+        start_z: i32,
+    ) {
+        self.0
+            .update_template_shape_at_edge(update_mode, shape, start_x, start_y, start_z)
+    }
+
+    fn update_from_neighbour_shapes(&mut self, state: i32, pos: BlockPos) -> i32 {
+        self.0.update_from_neighbour_shapes(state, pos)
+    }
+
+    fn can_survive_at(&self, state: i32, pos: BlockPos) -> bool {
+        self.0.can_survive_at(state, pos)
+    }
+
+    fn collision_shape_full_block_at(&self, state: i32, pos: BlockPos) -> bool {
+        self.0.collision_shape_full_block_at(state, pos)
+    }
+
+    fn fire_state_for_placement(&self, pos: BlockPos) -> Option<i32> {
+        self.0.fire_state_for_placement(pos)
+    }
+
+    fn push_entities_up(&mut self, old_state: i32, new_state: i32, pos: BlockPos) {
+        self.0.push_entities_up(old_state, new_state, pos)
+    }
+
+    fn registry_tag_contains(&self, registry_id: &str, tag_id: &str, element_id: &str) -> bool {
+        self.0
+            .registry_tag_contains(registry_id, tag_id, element_id)
+    }
+
+    fn content_registry(&self) -> &ContentRegistry {
+        self.0.content_registry()
+    }
+
+    fn block_state_in_tag(&self, state_id: i32, tag_id: &str) -> bool {
+        LevelCtx::block_state_in_tag(self.0, state_id, tag_id)
+    }
+
+    fn registry_tag_members(&self, registry_id: &str, tag_id: &str) -> Vec<&str> {
+        self.0.registry_tag_members(registry_id, tag_id)
+    }
+
+    fn block_entity_present(&self, pos: BlockPos) -> bool {
+        self.0.block_entity_present(pos)
+    }
+
+    fn set_block(&mut self, pos: BlockPos, state: i32, update_flags: i32) -> bool {
+        WorldGenLevel::set_block(self.0, pos, state, update_flags)
+    }
+
+    fn set_section_block(&mut self, pos: BlockPos, state: i32) -> bool {
+        self.0.set_section_block(pos, state)
+    }
+
+    fn update_structure_neighbors(&mut self, pos: BlockPos, state: i32) {
+        self.0.update_structure_neighbors(pos, state)
+    }
+
+    fn structure_block_entity_changed(&mut self, pos: BlockPos) {
+        self.0.structure_block_entity_changed(pos)
+    }
+
+    fn add_template_entity_with_finalize(
+        &mut self,
+        nbt: &NbtSummaryValue,
+        position: [f64; 3],
+        rotation: [f32; 2],
+        finalize: bool,
+        transform: (u8, VanillaBlockStateMirror),
+    ) {
+        self.0
+            .add_template_entity_with_finalize(nbt, position, rotation, finalize, transform)
+    }
+
+    fn prepare_structure_block(&mut self, pos: BlockPos) {
+        self.0.prepare_structure_block(pos)
+    }
+
+    fn load_structure_block_entity(
+        &mut self,
+        pos: BlockPos,
+        state: i32,
+        record: &[NbtSummaryEntry],
+    ) {
+        self.0.load_structure_block_entity(pos, state, record)
+    }
+
+    fn get_min_y(&self) -> i32 {
+        self.0.get_min_y()
+    }
+
+    fn get_max_y(&self) -> i32 {
+        self.0.get_max_y()
+    }
+
+    fn get_min_gen_y(&self) -> i32 {
+        self.0.get_min_gen_y()
+    }
+
+    fn get_gen_depth(&self) -> i32 {
+        self.0.get_gen_depth()
+    }
+
+    fn get_sea_level(&self) -> i32 {
+        self.0.get_sea_level()
+    }
+
+    fn get_raw_brightness(&self, pos: BlockPos, sky_darkening: i32) -> i32 {
+        self.0.get_raw_brightness(pos, sky_darkening)
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: i32) {
+        WorldGenLevel::schedule_fluid_tick(self.0, pos, delay)
+    }
+
+    fn schedule_block_tick(&mut self, pos: BlockPos, delay: i32) {
+        WorldGenLevel::schedule_block_tick(self.0, pos, delay)
+    }
+
+    fn mark_pos_for_postprocessing(&mut self, pos: BlockPos) {
+        self.0.mark_pos_for_postprocessing(pos)
+    }
+
+    fn get_world_surface_wg_height(&self, x: i32, z: i32) -> i32 {
+        self.0.get_world_surface_wg_height(x, z)
+    }
+
+    fn get_ocean_floor_wg_height(&self, x: i32, z: i32) -> i32 {
+        self.0.get_ocean_floor_wg_height(x, z)
+    }
+
+    fn set_brushable_block_loot_table(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &'static str,
+        loot_table_seed: i64,
+    ) {
+        self.0
+            .set_brushable_block_loot_table(pos, loot_table, loot_table_seed)
+    }
+
+    fn get_motion_blocking_no_leaves_height(&self, x: i32, z: i32) -> i32 {
+        self.0.get_motion_blocking_no_leaves_height(x, z)
+    }
+
+    fn store_bee_nest_occupant(&mut self, pos: BlockPos, ticks_in_hive: i32) {
+        self.0.store_bee_nest_occupant(pos, ticks_in_hive)
+    }
+
+    fn get_motion_blocking_height(&self, x: i32, z: i32) -> i32 {
+        self.0.get_motion_blocking_height(x, z)
+    }
+
+    fn biome_at_should_freeze(&self, biome_pos: BlockPos, pos: BlockPos) -> bool {
+        self.0.biome_at_should_freeze_for_feature(biome_pos, pos)
+    }
+
+    fn biome_should_snow(&self, pos: BlockPos) -> bool {
+        self.0.biome_should_snow_for_feature(pos)
+    }
+
+    fn configured_feature(&self, resource_id: &str) -> Option<Arc<ConfiguredFeature>> {
+        self.0.configured_feature(resource_id)
+    }
+
+    fn placed_feature(&self, resource_id: &str) -> Option<Arc<PlacedFeature>> {
+        self.0.placed_feature(resource_id)
+    }
+
+    fn processor_list(&self, resource_id: &str) -> Option<Arc<ProcessorList>> {
+        self.0.processor_list(resource_id)
+    }
+
+    fn set_block_entity_loot_table(&mut self, pos: BlockPos, loot_table: &'static str, seed: i64) {
+        self.0.set_block_entity_loot_table(pos, loot_table, seed)
+    }
+
+    fn set_spawner_entity_id(&mut self, pos: BlockPos, entity_type: &'static str) {
+        self.0.set_spawner_entity_id(pos, entity_type)
+    }
+
+    fn set_end_gateway_exit_position(&mut self, pos: BlockPos, exit: BlockPos, exact: bool) {
+        self.0.set_end_gateway_exit_position(pos, exit, exact)
+    }
+
+    fn get_seed(&self) -> i64 {
+        self.0.get_seed()
+    }
+
+    fn add_end_crystal(
+        &mut self,
+        position: [f64; 3],
+        y_rot: f32,
+        beam_target: Option<BlockPos>,
+        invulnerable: bool,
+    ) {
+        self.0
+            .spawn_feature_end_crystal(position, y_rot, beam_target, invulnerable)
+    }
+
+    fn structure_template(&self, resource_id: &str) -> Option<StructureTemplate> {
+        self.0.structure_template(resource_id)
+    }
+
+    fn fast_lava_dimension_value(&self) -> bool {
+        self.0.fast_lava_dimension_value()
+    }
+
+    fn get_world_surface_height(&self, x: i32, z: i32) -> i32 {
+        self.0.get_world_surface_height(x, z)
+    }
+
+    fn get_ocean_floor_height(&self, x: i32, z: i32) -> i32 {
+        self.0.get_ocean_floor_height(x, z)
+    }
+
+    fn is_server_level(&self) -> bool {
+        self.0.is_server_level()
+    }
+
+    fn biome_filter_should_place(&self, origin: BlockPos, top_feature: &str) -> bool {
+        self.0.biome_filter_should_place(origin, top_feature)
+    }
+
+    fn next_level_random_boolean(&mut self) -> bool {
+        self.0.next_level_random_boolean()
+    }
+
+    fn next_level_random_int(&mut self, bound: i32) -> i32 {
+        self.0.next_level_random_int(bound)
+    }
+
+    fn add_structure_mob(&mut self, resource_id: &str, position: [f64; 3]) {
+        self.0.add_structure_mob(resource_id, position)
+    }
+
+    fn add_structure_item_frame(&mut self, position: BlockPos, facing: Direction, item: &str) {
+        self.0.add_structure_item_frame(position, facing, item)
+    }
+
+    fn add_template_entity(
+        &mut self,
+        nbt: &NbtSummaryValue,
+        position: [f64; 3],
+        rotation: [f32; 2],
+    ) {
+        self.0.add_template_entity(nbt, position, rotation)
+    }
+}
+
+impl MineshaftPlacementLevel for LiveFeatureLevel<'_, '_, '_> {
+    fn add_mineshaft_chest_minecart(&mut self, position: [f64; 3], loot_seed: i64) {
+        self.0.add_mineshaft_chest_minecart(position, loot_seed)
+    }
+
+    fn mineshaft_blocking_biome(&self, pos: BlockPos) -> bool {
+        self.0.mineshaft_blocking_biome(pos)
+    }
+}
+
 impl ServerWorld {
     pub(super) fn create_end_spawn_platform(&mut self, dimension: LevelId, origin: BlockPos) {
         self.with_level(dimension, |level| {
-            bbb_server_worldgen::create_end_platform(level, origin, true)
+            bbb_server_worldgen::create_end_platform(&mut LiveFeatureLevel(level), origin, true)
         })
     }
 
@@ -31,7 +342,7 @@ impl ServerWorld {
             | (i64::from(origin.y) & 0xfff);
         let random = GameRandom::with_seed(packed);
         self.with_level(dimension, |level| {
-            place_configured_feature(&feature, level, origin, &mut &random)
+            place_configured_feature(&feature, &mut LiveFeatureLevel(level), origin, &mut &random)
         });
     }
 
@@ -73,11 +384,12 @@ impl ServerWorld {
     fn with_live_placement<T>(
         &mut self,
         dimension: LevelId,
-        place: impl FnOnce(&mut LevelCtx<'_, '_>, &mut dyn RandomSource) -> T,
+        place: impl FnOnce(&mut LiveFeatureLevel<'_, '_, '_>, &mut dyn RandomSource) -> T,
     ) -> T {
         self.with_level(dimension, |level| {
             let mut random = level.level_random();
-            place(level, &mut random)
+            let mut live_level = LiveFeatureLevel(level);
+            place(&mut live_level, &mut random)
         })
     }
 }
@@ -620,5 +932,186 @@ mod tests {
             assert!(replayed);
             assert_eq!(replay_report, report);
         }
+    }
+
+    #[test]
+    fn live_feature_placement_freezes_snows_spawns_end_crystals_and_checks_custom_block_tags() {
+        let mut builder = crate::plugin::ServerPluginRegistryBuilder::new();
+        builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+            resource_id: "testmod:custom_rock".into(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let plugins = Arc::new(builder.freeze().unwrap());
+        let content_registry = Arc::clone(plugins.content_registry());
+        let custom_rock_state = content_registry
+            .block_by_resource_id("testmod:custom_rock")
+            .unwrap()
+            .first_state_id;
+        let mut custom_startup = (*startup()).clone();
+        custom_startup.content_registry = content_registry;
+        custom_startup
+            .tags
+            .registries
+            .iter_mut()
+            .find(|registry| registry.registry_id == "minecraft:block")
+            .unwrap()
+            .tags
+            .entry("minecraft:base_stone_overworld".into())
+            .or_default()
+            .push("testmod:custom_rock".into());
+
+        let mut world = ServerWorld::new(ServerWorldConfig {
+            datapacks: Some(Arc::new(custom_startup)),
+            plugins,
+            ..ServerWorldConfig::default()
+        })
+        .unwrap();
+        load_place_neighborhood(&mut world, 0);
+        let dimension = LevelId::from(Java26BuiltinDimension::Overworld);
+
+        let mut events = Vec::new();
+        world.apply_admin(
+            admin_envelope("fill-snowy"),
+            AdminRequest::ExecuteCommand {
+                command: "fillbiome 0 56 0 15 95 15 minecraft:snowy_plains".into(),
+            },
+            &mut events,
+        );
+        assert!(command_report(&events).0.result.is_some_and(|n| n > 0));
+
+        let stone = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+            bbb_protocol::block_types::VANILLA_BLOCK_STONE_ID,
+        )
+        .unwrap();
+        let water = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+            bbb_protocol::block_types::VANILLA_BLOCK_WATER_ID,
+        )
+        .unwrap();
+        let ice = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+            bbb_protocol::block_types::VANILLA_BLOCK_ICE_ID,
+        )
+        .unwrap();
+        let snow = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+            bbb_protocol::block_types::VANILLA_BLOCK_SNOW_ID,
+        )
+        .unwrap();
+
+        // F-190: live `minecraft:freeze_top_layer` freezes water (even when
+        // surrounded by water) and lays snow over solid ground in a snowy biome.
+        world.with_level(dimension, |level| {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let _ = WorldGenLevel::set_block(
+                        level,
+                        BlockPos {
+                            x: 4 + dx,
+                            y: 80,
+                            z: 4 + dz,
+                        },
+                        water,
+                        2,
+                    );
+                }
+            }
+            let _ = WorldGenLevel::set_block(level, BlockPos { x: 10, y: 80, z: 10 }, stone, 2);
+        });
+        assert!(world.place_live_configured_feature(
+            dimension,
+            "minecraft:freeze_top_layer",
+            BlockPos { x: 0, y: 80, z: 0 },
+        ));
+        assert_eq!(
+            stored_block_state(
+                &world.level_by_id(&dimension).chunks,
+                BlockPos { x: 4, y: 80, z: 4 },
+            ),
+            ice
+        );
+        assert_eq!(
+            stored_block_state(
+                &world.level_by_id(&dimension).chunks,
+                BlockPos { x: 10, y: 81, z: 10 },
+            ),
+            snow
+        );
+
+        // F-209: live water `Lake` invokes `biome_at_should_freeze` at `origin.y + 4`
+        // (`origin` shifted by `(-8, -4, -8)`), freezing a water cell at `(0, 64, 0)`
+        // outside the lake shell.
+        world.with_level(dimension, |level| {
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in 59..68 {
+                        let _ = WorldGenLevel::set_block(level, BlockPos { x, y, z }, stone, 2);
+                    }
+                }
+            }
+            let _ = WorldGenLevel::set_block(level, BlockPos { x: 0, y: 64, z: 0 }, water, 2);
+        });
+        let lake = ConfiguredFeature::Lake {
+            fluid: bbb_server_datapack::worldgen::BlockStateProvider::Simple(water),
+            barrier: bbb_server_datapack::worldgen::BlockStateProvider::Simple(stone),
+        };
+        assert!(world.with_live_placement(dimension, |level, random| {
+            place_configured_feature(&lake, level, BlockPos { x: 8, y: 64, z: 8 }, random)
+        }));
+        assert_eq!(
+            stored_block_state(
+                &world.level_by_id(&dimension).chunks,
+                BlockPos { x: 0, y: 64, z: 0 },
+            ),
+            ice
+        );
+
+        // F-239: live `EndSpike` spawns its `EndCrystal` entity with beam target
+        // and invulnerability intact.
+        let beam_target = BlockPos { x: 0, y: 128, z: 0 };
+        let spike = ConfiguredFeature::EndSpike(bbb_server_datapack::worldgen::EndSpikeConfig {
+            crystal_invulnerable: true,
+            spikes: vec![bbb_server_datapack::worldgen::EndSpike {
+                center_x: 8,
+                center_z: 8,
+                radius: 2,
+                height: 75,
+                guarded: false,
+            }],
+            crystal_beam_target: Some(beam_target),
+        });
+        assert!(world.with_live_placement(dimension, |level, random| {
+            place_configured_feature(&spike, level, BlockPos { x: 8, y: 64, z: 8 }, random)
+        }));
+        let entities = &world.level_by_id(&dimension).entities;
+        let crystal = entities
+            .ids()
+            .into_iter()
+            .filter_map(|id| entities.get(id))
+            .find(|entity| {
+                matches!(entity.data(), crate::entity::EntityData::EndCrystal(_))
+            })
+            .expect("live end_spike must spawn an EndCrystal entity");
+        assert!(crystal.invulnerable());
+        let crate::entity::EntityData::EndCrystal(crystal_data) = crystal.data() else {
+            unreachable!()
+        };
+        assert_eq!(crystal_data.beam_target(), Some(beam_target));
+        assert_eq!(
+            crystal.position(),
+            Vec3d {
+                x: 8.5,
+                y: 76.0,
+                z: 8.5,
+            }
+        );
+
+        // F-240: live `WorldGenLevel::block_state_in_tag` resolves registered
+        // custom blocks inside block tags.
+        let matched = world.with_live_placement(dimension, |level, _| {
+            level.block_state_in_tag(custom_rock_state, "minecraft:base_stone_overworld")
+        });
+        assert!(matched);
     }
 }

@@ -19,7 +19,7 @@ use bbb_server_datapack::structure_template::{
     MaterializedStructureTemplate, StructureTemplateSet,
 };
 use bbb_server_types::block_state_parse::parse_block_state_prefix;
-use bbb_server_types::fluid::{block_state_fluid_state, block_state_is_air, FluidFamily};
+use bbb_server_types::fluid::block_state_is_air;
 
 use super::{
     transform_about_origin, OceanRuinBiomeTemp, OceanRuinPiece, OceanRuinStructureStart,
@@ -193,9 +193,7 @@ fn column_floor_y<L: WorldGenLevel>(level: &L, x: i32, z: i32, template_y: i32) 
 
 /// `OceanRuinPieces.java:381-382`.
 fn is_open_ocean_column<L: WorldGenLevel>(level: &L, state: i32) -> bool {
-    if block_state_is_air(state)
-        || block_state_fluid_state(state).family() == Some(FluidFamily::Water)
-    {
+    if block_state_is_air(state) || crate::place_terrain::block_fluid_is_water(level, state) {
         return true;
     }
     level.block_state_in_tag(state, "minecraft:ice")
@@ -228,7 +226,7 @@ fn place_template<L: WorldGenLevel>(
             processors: &processors,
             liquid_settings: StructureLiquidSettings::ApplyWaterlogging,
             update_mode: UPDATE_CLIENTS,
-            known_shape: true,
+            known_shape: false,
         },
         random,
         TemplateSettingsRandom::Positional,
@@ -313,7 +311,7 @@ fn place_chest<L: WorldGenLevel>(
     random: &mut dyn RandomSource,
 ) {
     let mut state = catalog_default_state("minecraft:chest");
-    if block_state_fluid_state(level.get_block(pos)).family() == Some(FluidFamily::Water) {
+    if crate::place_terrain::block_fluid_is_water(level, level.get_block(pos)) {
         state = block_set_property(state, "waterlogged", "true");
     }
     let _ = level.set_block(pos, state, UPDATE_CLIENTS);
@@ -488,6 +486,20 @@ mod tests {
                 .get(&(pos.x, pos.y, pos.z))
                 .copied()
                 .unwrap_or(self.air)
+        }
+
+        fn update_template_shape_at_edge(
+            &mut self,
+            _update_mode: i32,
+            _shape: &crate::tree::voxel_shape::BitSetDiscreteVoxelShape,
+            _start_x: i32,
+            _start_y: i32,
+            _start_z: i32,
+        ) {
+        }
+
+        fn update_from_neighbour_shapes(&mut self, state: i32, _pos: BlockPos) -> i32 {
+            state
         }
 
         fn set_block(&mut self, pos: BlockPos, state: i32, update_flags: i32) -> bool {

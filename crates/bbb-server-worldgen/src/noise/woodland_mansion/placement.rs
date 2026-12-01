@@ -128,7 +128,7 @@ fn place_template<L: WorldGenLevel>(
             processors: &processors,
             liquid_settings: StructureLiquidSettings::ApplyWaterlogging,
             update_mode: UPDATE_CLIENTS,
-            known_shape: true,
+            known_shape: false,
         },
         random,
         TemplateSettingsRandom::Positional,
@@ -506,6 +506,20 @@ mod tests {
                 .get(&(pos.x, pos.y, pos.z))
                 .copied()
                 .unwrap_or(self.air)
+        }
+
+        fn update_template_shape_at_edge(
+            &mut self,
+            _update_mode: i32,
+            _shape: &crate::tree::voxel_shape::BitSetDiscreteVoxelShape,
+            _start_x: i32,
+            _start_y: i32,
+            _start_z: i32,
+        ) {
+        }
+
+        fn update_from_neighbour_shapes(&mut self, state: i32, _pos: BlockPos) -> i32 {
+            state
         }
 
         fn set_block(&mut self, pos: BlockPos, state: i32, update_flags: i32) -> bool {

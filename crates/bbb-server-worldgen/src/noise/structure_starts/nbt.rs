@@ -228,10 +228,13 @@ pub fn pool_element_from_nbt(
             if elements.is_empty() {
                 return None;
             }
-            StructurePoolElement::List {
+            let list_projection = projection()?;
+            let mut list = StructurePoolElement::List {
                 elements,
-                projection: projection()?,
-            }
+                projection: list_projection,
+            };
+            list.set_projection(list_projection);
+            list
         }
         _ => return None,
     })

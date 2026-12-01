@@ -90,7 +90,7 @@ fn place_template<L: WorldGenLevel>(
             processors: &processors,
             liquid_settings: StructureLiquidSettings::ApplyWaterlogging,
             update_mode: UPDATE_CLIENTS,
-            known_shape: true,
+            known_shape: false,
         },
         random,
         TemplateSettingsRandom::Positional,

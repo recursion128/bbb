@@ -6,6 +6,7 @@ use bbb_protocol::{
     block_types::{vanilla_block_type, vanilla_block_type_for_resource_id, VANILLA_BLOCK_AIR_ID},
     content_registry::ContentRegistry,
     heightmap_types::{
+        VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
         VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
         VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
     },
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use crate::dimension_type::{builtin_dimension_type_shape, dimension_type_shape};
 use crate::dynamic_registry::DatapackGeneration;
 use bbb_registry_codec::registry_codec::DimensionTypeScalars;
+use bbb_server_types::block_queries::is_leaves;
 use bbb_server_types::chunk_data::ChunkColumn;
 use bbb_server_types::fluid::{
     block_state_blocks_motion, block_state_blocks_motion_with_registry, block_state_fluid_state,
@@ -572,18 +574,16 @@ impl FlatGeneratedChunk {
     }
 }
 
-/// The `Heightmap.Types` predicates that read the block state alone
-/// (`Heightmap.java:30-31`, `Heightmap.java:142-153`).
+/// The `Heightmap.Types` predicates (`Heightmap.java:30-31`, `:142-154`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeightmapPredicate {
     NotAir,
     MaterialMotionBlocking,
+    MotionBlocking,
+    MotionBlockingNoLeaves,
 }
 
 impl HeightmapPredicate {
-    /// `MOTION_BLOCKING` and `MOTION_BLOCKING_NO_LEAVES` are absent on purpose:
-    /// their predicates also test `getFluidState`, and neither this generator
-    /// nor its caller models fluid state, so answering them would be guessing.
     const fn for_kind(heightmap_kind_id: i32) -> Option<Self> {
         match heightmap_kind_id {
             VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID | VANILLA_HEIGHTMAP_WORLD_SURFACE_ID => {
@@ -592,6 +592,8 @@ impl HeightmapPredicate {
             VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID | VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID => {
                 Some(Self::MaterialMotionBlocking)
             }
+            VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID => Some(Self::MotionBlocking),
+            VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID => Some(Self::MotionBlockingNoLeaves),
             _ => None,
         }
     }
@@ -600,6 +602,13 @@ impl HeightmapPredicate {
         match self {
             Self::NotAir => !block_state_is_air(block_state_id),
             Self::MaterialMotionBlocking => blocks_motion,
+            Self::MotionBlocking => {
+                blocks_motion || !block_state_fluid_state(block_state_id).is_empty()
+            }
+            Self::MotionBlockingNoLeaves => {
+                (blocks_motion || !block_state_fluid_state(block_state_id).is_empty())
+                    && !is_leaves(block_state_id)
+            }
         }
     }
 }

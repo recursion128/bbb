@@ -164,10 +164,6 @@ impl WorldGenLevel for SeamLevel {
         self.inner.get_ocean_floor_wg_height(x, z)
     }
 
-    fn biome_should_freeze(&self, pos: BlockPos) -> bool {
-        self.inner.biome_should_freeze(pos)
-    }
-
     fn set_brushable_block_loot_table(
         &mut self,
         pos: BlockPos,

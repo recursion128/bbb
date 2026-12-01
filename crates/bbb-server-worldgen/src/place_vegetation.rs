@@ -873,7 +873,11 @@ pub(super) fn place_double_plant<L: WorldGenLevel>(level: &mut L, state: i32, lo
 /// Vanilla `DoublePlantBlock.copyWaterloggedFrom` (`DoublePlantBlock.java:92-94`).
 pub(super) fn copy_waterlogged_from<L: WorldGenLevel>(level: &L, pos: BlockPos, state: i32) -> i32 {
     if block_has_property(state, "waterlogged") {
-        block_set_bool(state, "waterlogged", is_water_at(level.get_block(pos)))
+        block_set_bool(
+            state,
+            "waterlogged",
+            block_fluid_is_water(level, level.get_block(pos)),
+        )
     } else {
         state
     }

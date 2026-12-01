@@ -14,7 +14,7 @@ use bbb_server_datapack::structure_pool::{StructureLiquidSettings, StructurePool
 use bbb_server_datapack::worldgen::structure::{
     BiomeHolderSet, DecodedCommonPlacement, DecodedJigsawSettings, DecodedPoolAliasBinding,
     DecodedStructure, DecodedStructureHolder, DecodedStructurePlacement, DecodedStructureSet,
-    DecodedTemplatePoolHolder,
+    DecodedTemplatePoolHolder, FrequencyReductionMethod,
 };
 
 use super::biome::NoiseBiomeSource;
@@ -262,6 +262,7 @@ pub enum NoiseStructurePlacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommonPlacement {
     pub locate_offset: [i32; 3],
+    pub frequency_reduction_method: FrequencyReductionMethod,
     pub frequency: f32,
     pub salt: i32,
     pub exclusion_zone: Option<ExclusionZone>,
@@ -796,9 +797,14 @@ impl NoiseStructurePlan {
     }
 }
 
-/// Keeps the frequency draw independent of the spread draw keyed by the
-/// same set and coordinates.
+/// Keeps each frequency reducer stream distinct from spread draws and from the
+/// other frequency reduction methods.
 const FREQUENCY_STREAM: i64 = 1;
+const FREQUENCY_LEGACY_TYPE_1_STREAM: i64 = 2;
+const FREQUENCY_LEGACY_TYPE_2_STREAM: i64 = 3;
+const FREQUENCY_LEGACY_TYPE_3_STREAM: i64 = 4;
+/// Fixed legacy salt (`StructurePlacement.java:118`).
+const LEGACY_TYPE_2_SALT: i64 = 10_387_320;
 
 impl NoiseStructurePlacement {
     /// `RandomSpreadStructurePlacement.getPotentialStructureChunk`
@@ -925,19 +931,70 @@ fn java_round(value: f64) -> i64 {
 }
 
 impl CommonPlacement {
-    /// `StructurePlacement.isStructureChunk` frequency gate: one keyed draw
-    /// per candidate chunk, whatever the configured reduction method.
+    /// `StructurePlacement.applyAdditionalChunkRestrictions`
+    /// (`StructurePlacement.java:88-129`, `:153-178`).
     fn passes_frequency(&self, level_seed: i64, source_x: i32, source_z: i32) -> bool {
-        self.frequency >= 1.0
-            || WorldgenRandom::from_parts(&[
-                level_seed,
-                i64::from(self.salt),
-                i64::from(source_x),
-                i64::from(source_z),
-                FREQUENCY_STREAM,
-            ])
-            .next_float()
-                < self.frequency
+        if self.frequency >= 1.0 {
+            return true;
+        }
+        match self.frequency_reduction_method {
+            FrequencyReductionMethod::Default => {
+                WorldgenRandom::from_parts(&[
+                    level_seed,
+                    i64::from(self.salt),
+                    i64::from(source_x),
+                    i64::from(source_z),
+                    FREQUENCY_STREAM,
+                ])
+                .next_float()
+                    < self.frequency
+            }
+            // `legacyPillagerOutpostReducer`: one decision per 16x16-chunk region,
+            // independent of `salt`, testing `nextInt((int)(1.0F / probability)) == 0`
+            // (`StructurePlacement.java:122-129`).
+            FrequencyReductionMethod::LegacyType1 => {
+                if self.frequency <= 0.0 {
+                    return false;
+                }
+                let bound = (1.0_f32 / self.frequency) as i32;
+                if bound <= 1 {
+                    return true;
+                }
+                WorldgenRandom::from_parts(&[
+                    level_seed,
+                    i64::from(source_x >> 4),
+                    i64::from(source_z >> 4),
+                    FREQUENCY_LEGACY_TYPE_1_STREAM,
+                ])
+                .next_int(bound)
+                    == 0
+            }
+            // `legacyArbitrarySaltProbabilityReducer`: fixed salt `10387320`
+            // (`StructurePlacement.java:116-120`).
+            FrequencyReductionMethod::LegacyType2 => {
+                WorldgenRandom::from_parts(&[
+                    level_seed,
+                    LEGACY_TYPE_2_SALT,
+                    i64::from(source_x),
+                    i64::from(source_z),
+                    FREQUENCY_LEGACY_TYPE_2_STREAM,
+                ])
+                .next_float()
+                    < self.frequency
+            }
+            // `legacyProbabilityReducerWithDouble`: independent of `salt`
+            // (`StructurePlacement.java:110-114`).
+            FrequencyReductionMethod::LegacyType3 => {
+                WorldgenRandom::from_parts(&[
+                    level_seed,
+                    i64::from(source_x),
+                    i64::from(source_z),
+                    FREQUENCY_LEGACY_TYPE_3_STREAM,
+                ])
+                .next_double()
+                    < f64::from(self.frequency)
+            }
+        }
     }
 }
 
@@ -1230,6 +1287,7 @@ fn build_common_placement(
         .transpose()?;
     Ok(CommonPlacement {
         locate_offset: decoded.locate_offset,
+        frequency_reduction_method: decoded.frequency_reduction_method,
         frequency: decoded.frequency,
         salt: decoded.salt,
         exclusion_zone,

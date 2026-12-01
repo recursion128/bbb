@@ -1118,3 +1118,137 @@ fn prepare_ocean_floor(level: &mut RecordingLevel, origin: BlockPos) {
         }
     }
 }
+
+#[test]
+fn coral_feature_places_wall_coral_tag_member_without_facing_or_waterlogged() {
+    struct CustomWallCoralLevel {
+        inner: RecordingLevel,
+    }
+    impl WorldGenLevel for CustomWallCoralLevel {
+        fn ensure_can_write(&self, origin: BlockPos) -> bool {
+            self.inner.ensure_can_write(origin)
+        }
+        fn get_block(&self, pos: BlockPos) -> i32 {
+            self.inner.get_block(pos)
+        }
+        fn set_block(&mut self, pos: BlockPos, state: i32, update_flags: i32) -> bool {
+            self.inner.set_block(pos, state, update_flags)
+        }
+        fn get_min_y(&self) -> i32 {
+            self.inner.get_min_y()
+        }
+        fn get_max_y(&self) -> i32 {
+            self.inner.get_max_y()
+        }
+        fn get_sea_level(&self) -> i32 {
+            self.inner.get_sea_level()
+        }
+        fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: i32) {
+            self.inner.schedule_fluid_tick(pos, delay)
+        }
+        fn schedule_block_tick(&mut self, pos: BlockPos, delay: i32) {
+            self.inner.schedule_block_tick(pos, delay)
+        }
+        fn mark_pos_for_postprocessing(&mut self, pos: BlockPos) {
+            self.inner.mark_pos_for_postprocessing(pos)
+        }
+        fn registry_tag_contains(&self, registry_id: &str, tag_id: &str, element_id: &str) -> bool {
+            if registry_id == "minecraft:block" && tag_id == "minecraft:wall_corals" {
+                return element_id == "minecraft:glowstone";
+            }
+            self.inner.registry_tag_contains(registry_id, tag_id, element_id)
+        }
+        fn registry_tag_members(&self, registry_id: &str, tag_id: &str) -> Vec<&str> {
+            if registry_id == "minecraft:block" && tag_id == "minecraft:wall_corals" {
+                return vec!["minecraft:glowstone"];
+            }
+            self.inner.registry_tag_members(registry_id, tag_id)
+        }
+    }
+
+    let water = still_water();
+    let glowstone = default_state("minecraft:glowstone");
+    let coral = retained_from_json(br#"{"type":"minecraft:coral_tree","config":{}}"#);
+    let mut level = CustomWallCoralLevel {
+        inner: RecordingLevel::filled(water),
+    };
+    let origin = BlockPos { x: 0, y: 50, z: 0 };
+    assert!(place_configured_feature(
+        &coral,
+        &mut level,
+        origin,
+        &mut WorldgenRandom::with_seed(7),
+    ));
+    assert!(level
+        .inner
+        .sets
+        .borrow()
+        .iter()
+        .any(|(_, state, _)| *state == glowstone));
+}
+
+#[test]
+fn block_fluid_is_water_reads_live_fluid_water_tag() {
+    struct CustomFluidTagLevel {
+        inner: RecordingLevel,
+        lava_is_water: bool,
+    }
+    impl WorldGenLevel for CustomFluidTagLevel {
+        fn ensure_can_write(&self, origin: BlockPos) -> bool {
+            self.inner.ensure_can_write(origin)
+        }
+        fn get_block(&self, pos: BlockPos) -> i32 {
+            self.inner.get_block(pos)
+        }
+        fn set_block(&mut self, pos: BlockPos, state: i32, update_flags: i32) -> bool {
+            self.inner.set_block(pos, state, update_flags)
+        }
+        fn get_min_y(&self) -> i32 {
+            self.inner.get_min_y()
+        }
+        fn get_max_y(&self) -> i32 {
+            self.inner.get_max_y()
+        }
+        fn get_sea_level(&self) -> i32 {
+            self.inner.get_sea_level()
+        }
+        fn schedule_fluid_tick(&mut self, pos: BlockPos, delay: i32) {
+            self.inner.schedule_fluid_tick(pos, delay)
+        }
+        fn schedule_block_tick(&mut self, pos: BlockPos, delay: i32) {
+            self.inner.schedule_block_tick(pos, delay)
+        }
+        fn mark_pos_for_postprocessing(&mut self, pos: BlockPos) {
+            self.inner.mark_pos_for_postprocessing(pos)
+        }
+        fn registry_tag_contains(&self, registry_id: &str, tag_id: &str, element_id: &str) -> bool {
+            if registry_id == "minecraft:fluid" && tag_id == "minecraft:water" {
+                return if self.lava_is_water {
+                    element_id == "minecraft:lava"
+                } else {
+                    false
+                };
+            }
+            self.inner.registry_tag_contains(registry_id, tag_id, element_id)
+        }
+    }
+
+    let water = still_water();
+    let lava = bbb_facts::block_state_types::vanilla_block_default_state_id(
+        bbb_facts::block_types::VANILLA_BLOCK_LAVA_ID,
+    )
+    .unwrap();
+    let empty_tag = CustomFluidTagLevel {
+        inner: RecordingLevel::admitting(),
+        lava_is_water: false,
+    };
+    assert!(!crate::place_terrain::block_fluid_is_water(&empty_tag, water));
+    assert!(!crate::place_terrain::block_fluid_is_water(&empty_tag, lava));
+
+    let lava_as_water = CustomFluidTagLevel {
+        inner: RecordingLevel::admitting(),
+        lava_is_water: true,
+    };
+    assert!(!crate::place_terrain::block_fluid_is_water(&lava_as_water, water));
+    assert!(crate::place_terrain::block_fluid_is_water(&lava_as_water, lava));
+}

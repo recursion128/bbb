@@ -205,8 +205,7 @@ impl WorldGenLevel for RecordingLevel {
         self.ocean_floor_wg_height.unwrap_or(self.max_y)
     }
 
-    fn biome_should_freeze(&self, pos: BlockPos) -> bool {
-        let _ = pos;
+    fn biome_at_should_freeze(&self, _biome_pos: BlockPos, _pos: BlockPos) -> bool {
         self.biome_should_freeze
     }
 

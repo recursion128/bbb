@@ -60,6 +60,85 @@ impl LevelCtx<'_, '_> {
         self.tags().block_state_in(tag_id, block_state_id)
     }
 
+    /// `Biome.shouldFreeze(level, pos, false)` for live feature placement
+    /// (`Biome.java:146-170`, `SnowAndFreezeFeature.java:33-34`, `LakeFeature.java:138`).
+    pub(in crate::world) fn biome_at_should_freeze_for_feature(
+        &self,
+        biome_pos: BlockPos,
+        pos: BlockPos,
+    ) -> bool {
+        let Some(climate) = self.weather.climate_at(self.chunks, biome_pos) else {
+            return false;
+        };
+        if !crate::world::weather::cold_enough_to_snow(climate, pos, self.chunks.sea_level())
+            || !(self.chunks.min_y()..=self.max_y()).contains(&pos.y)
+            || self.brightness(LightLayer::Block, pos) >= 10
+        {
+            return false;
+        }
+        let state = LevelCtx::block_state(self, pos);
+        let fluid = bbb_server_types::fluid::block_state_fluid_state(state);
+        fluid.is_source()
+            && fluid.family() == Some(bbb_server_types::fluid::FluidFamily::Water)
+            && vanilla_block_state_block_type_id(state)
+                == Some(bbb_server_types::fluid::FluidFamily::Water.liquid_block_type_id())
+    }
+
+    /// `Biome.shouldSnow(level, pos)` for live feature placement
+    /// (`Biome.java:184-197`, `SnowAndFreezeFeature.java:33`, `:38`).
+    pub(in crate::world) fn biome_should_snow_for_feature(&self, pos: BlockPos) -> bool {
+        let Some(climate) = self.weather.climate_at(self.chunks, pos) else {
+            return false;
+        };
+        if crate::world::weather::precipitation_at(climate, pos, self.chunks.sea_level())
+            != crate::world::weather::Precipitation::Snow
+            || !(self.chunks.min_y()..=self.max_y()).contains(&pos.y)
+            || self.brightness(LightLayer::Block, pos) >= 10
+        {
+            return false;
+        }
+        let state = LevelCtx::block_state(self, pos);
+        let is_snow = vanilla_block_state_block_type_id(state)
+            == Some(bbb_protocol::block_types::VANILLA_BLOCK_SNOW_ID);
+        let Some(snow_state) = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+            bbb_protocol::block_types::VANILLA_BLOCK_SNOW_ID,
+        ) else {
+            return false;
+        };
+        (bbb_server_types::fluid::block_state_is_air(state) || is_snow)
+            && crate::block_behavior::can_survive_at(snow_state, pos, self)
+    }
+
+    /// `EndSpikeFeature.placeSpike`'s `EndCrystal` entity spawn for live
+    /// feature placement (`EndSpikeFeature.java:110-115`).
+    pub(in crate::world) fn spawn_feature_end_crystal(
+        &mut self,
+        position: [f64; 3],
+        y_rot: f32,
+        beam_target: Option<BlockPos>,
+        invulnerable: bool,
+    ) {
+        if position.iter().any(|value| !value.is_finite()) || !y_rot.is_finite() {
+            return;
+        }
+        let Some(context) = self.structure_entities.as_mut() else {
+            return;
+        };
+        let store = &mut *context.store;
+        let pos = Vec3d {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+        };
+        if let Some(crystal) = crate::entity::end_crystal::spawn_end_crystal(store, pos, true)
+            .and_then(|id| store.get_mut(id))
+        {
+            crystal.set_rot(y_rot, 0.0);
+            crystal.set_invulnerable(invulnerable);
+            crate::entity::end_crystal::set_beam_target(crystal, beam_target);
+        }
+    }
+
     pub(crate) fn place_copper_golem_statue(
         &mut self,
         pos: BlockPos,

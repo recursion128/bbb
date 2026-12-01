@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use bbb_protocol::heightmap_types::{
-    VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
+    VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
+    VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
 };
 use bbb_protocol::packets::BlockPos;
 use bbb_protocol::NbtSummaryValue;
@@ -14,7 +16,10 @@ use bbb_server_datapack::flat_generator::{
     FlatLevelSource, FlatStructureOverrides, FLAT_GENERATOR_ID,
 };
 use bbb_server_datapack::startup::DatapackStartup;
-use bbb_server_types::fluid::{block_state_blocks_motion_with_registry, block_state_is_air};
+use bbb_server_types::block_queries::is_leaves;
+use bbb_server_types::fluid::{
+    block_state_blocks_motion_with_registry, block_state_fluid_state, block_state_is_air,
+};
 use bbb_server_types::save::SaveResult;
 use bbb_server_types::schema_support::invalid_schema;
 use bbb_server_worldgen::noise::biome::NoiseBiomeSearch;
@@ -177,12 +182,21 @@ impl StructureGenerationContext<'_> {
     ) -> Option<bool> {
         let state = self.fresh_column_state_cached(cache, x, y, z)?;
         match heightmap {
-            StructureHeightmap::WorldSurfaceWg => Some(!block_state_is_air(state)),
-            StructureHeightmap::OceanFloorWg => Some(block_state_blocks_motion_with_registry(
-                state,
-                &self.startup.content_registry,
-            )),
-            _ => None,
+            StructureHeightmap::WorldSurfaceWg | StructureHeightmap::WorldSurface => {
+                Some(!block_state_is_air(state))
+            }
+            StructureHeightmap::OceanFloorWg | StructureHeightmap::OceanFloor => Some(
+                block_state_blocks_motion_with_registry(state, &self.startup.content_registry),
+            ),
+            StructureHeightmap::MotionBlocking => Some(
+                block_state_blocks_motion_with_registry(state, &self.startup.content_registry)
+                    || !block_state_fluid_state(state).is_empty(),
+            ),
+            StructureHeightmap::MotionBlockingNoLeaves => Some(
+                (block_state_blocks_motion_with_registry(state, &self.startup.content_registry)
+                    || !block_state_fluid_state(state).is_empty())
+                    && !is_leaves(state),
+            ),
         }
     }
 }
@@ -209,8 +223,13 @@ impl JigsawHeightAccess for StructureHeightAccess<'_, '_> {
     fn first_free_height(&self, x: i32, z: i32, heightmap: StructureHeightmap) -> Option<i32> {
         let kind = match heightmap {
             StructureHeightmap::WorldSurfaceWg => VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
+            StructureHeightmap::WorldSurface => VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
             StructureHeightmap::OceanFloorWg => VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
-            _ => return None,
+            StructureHeightmap::OceanFloor => VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID,
+            StructureHeightmap::MotionBlocking => VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+            StructureHeightmap::MotionBlockingNoLeaves => {
+                VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID
+            }
         };
         if let Some(height) = self.heights.borrow().get(&(x, z, kind)) {
             return Some(*height);

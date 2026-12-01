@@ -6,7 +6,9 @@
 
 use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::heightmap_types::{
-    VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
+    VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
+    VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
 };
 use bbb_protocol::packets::BlockPos;
 use bbb_protocol::NbtSummaryValue;
@@ -1546,11 +1548,17 @@ impl NoiseFinalDensityProgram {
         // Single-column height probes use disabled aquifers so structure placement does
         // not construct an 81-point preliminary surface grid per (x, z) query.
         let mut aquifer = Aquifer::Disabled;
-        let check_motion_blocking = match heightmap_kind_id {
-            VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID => false,
-            VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID => true,
-            _ => return None,
-        };
+        if !matches!(
+            heightmap_kind_id,
+            VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID
+                | VANILLA_HEIGHTMAP_WORLD_SURFACE_ID
+                | VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID
+                | VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID
+                | VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID
+                | VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID
+        ) {
+            return None;
+        }
         let mut sampler =
             NoiseChunkSampler::for_column(&self.source, x, z, noise_min_y, noise_height);
         let beardifier = JigsawBeardifier::default();
@@ -1560,10 +1568,23 @@ impl NoiseFinalDensityProgram {
                 let state = aquifer_decision
                     .state
                     .unwrap_or(self.source.default_block_state_id());
-                let matched = if check_motion_blocking {
-                    block_state_blocks_motion_with_registry(state, &self.content_registry)
-                } else {
-                    !block_state_is_air(state)
+                let matched = match heightmap_kind_id {
+                    VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID | VANILLA_HEIGHTMAP_WORLD_SURFACE_ID => {
+                        !block_state_is_air(state)
+                    }
+                    VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID | VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID => {
+                        block_state_blocks_motion_with_registry(state, &self.content_registry)
+                    }
+                    VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID => {
+                        block_state_blocks_motion_with_registry(state, &self.content_registry)
+                            || !block_state_fluid_state(state).is_empty()
+                    }
+                    VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID => {
+                        (block_state_blocks_motion_with_registry(state, &self.content_registry)
+                            || !block_state_fluid_state(state).is_empty())
+                            && !bbb_server_types::block_queries::is_leaves(state)
+                    }
+                    _ => unreachable!("heightmap_kind_id validated above"),
                 };
                 matched.then(|| y.checked_add(1))
             })
@@ -2051,42 +2072,19 @@ pub(crate) fn prime_worldgen_heightmaps(
     column: &ChunkColumn,
     content_registry: &ContentRegistry,
 ) -> ([i32; 256], [i32; 256]) {
-    if content_registry.is_vanilla_only() {
-        let primed =
-            bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::prime(column);
-        let values = |kind| *primed.values(kind).expect("a final heightmap kind");
-        return (
-            values(bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID),
-            values(bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_ID),
-        );
-    }
-    let min_y = column.min_y();
-    let max_y_exclusive = min_y + i32::try_from(column.section_count()).unwrap_or(0) * 16;
-    let mut ocean_floor_wg = [min_y; 256];
-    let mut world_surface_wg = [min_y; 256];
-    for local_z in 0..16 {
-        for local_x in 0..16 {
-            let index = (local_z * 16 + local_x) as usize;
-            let mut found_ocean = false;
-            let mut found_surface = false;
-            for y in (min_y..max_y_exclusive).rev() {
-                let state = column.get_block_state(local_x, y, local_z).unwrap_or(0);
-                if !found_surface && !block_state_is_air(state) {
-                    world_surface_wg[index] = y + 1;
-                    found_surface = true;
-                }
-                if !found_ocean && block_state_blocks_motion_with_registry(state, content_registry)
-                {
-                    ocean_floor_wg[index] = y + 1;
-                    found_ocean = true;
-                }
-                if found_ocean && found_surface {
-                    break;
-                }
-            }
-        }
-    }
-    (ocean_floor_wg, world_surface_wg)
+    use bbb_server_types::chunk_data::feature_heightmaps::{
+        FeatureHeightmaps, OCEAN_FLOOR_MASK, WORLD_SURFACE_MASK,
+    };
+    let primed = FeatureHeightmaps::prime_with_mask_and_registry(
+        column,
+        OCEAN_FLOOR_MASK | WORLD_SURFACE_MASK,
+        content_registry,
+    );
+    let values = |kind| *primed.values(kind).expect("a final heightmap kind");
+    (
+        values(VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID),
+        values(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID),
+    )
 }
 
 /// Compiles the `NoiseRouter.finalDensity` program named by one saved stem.

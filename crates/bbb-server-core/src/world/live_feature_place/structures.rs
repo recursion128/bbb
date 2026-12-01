@@ -124,9 +124,10 @@ pub(in crate::world) fn place_live_materialized_template(
     } else {
         Vec::new()
     };
+    let mut live_level = LiveFeatureLevel(level);
     place_materialized_template(
         template,
-        level,
+        &mut live_level,
         MaterializedTemplatePlacement {
             position,
             reference_pos: position,
@@ -262,7 +263,7 @@ impl ServerWorld {
         let target_chunks = template_world_chunks(position, template.size, settings);
         let _ = self.install_full_chunks_by_key(&dimension, &target_chunks);
         let placed = self.with_live_placement(dimension, |level, _| {
-            place_live_materialized_template(template.materialized(), level, position, settings)
+            place_live_materialized_template(template.materialized(), level.0, position, settings)
         });
         if placed {
             Ok(())

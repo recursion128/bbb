@@ -151,12 +151,13 @@ fn liquid_block_container(state: i32) -> Option<VanillaLiquidBlockContainerOverr
 fn place_water_state(state: i32, owner: VanillaLiquidBlockContainerOverride) -> Option<i32> {
     // `SimpleWaterloggedBlock.placeLiquid`, the slab guard, and the two lit-state
     // overrides define the observable state write (`SimpleWaterloggedBlock.java:25-36`,
-    // `SlabBlock.java:106-108`, `CandleBlock.java:150-164`, `CampfireBlock.java:203-220`).
+    // `BarrierBlock.java:25`, `SlabBlock.java:106-108`, `CandleBlock.java:150-164`,
+    // `CampfireBlock.java:203-220`).
     match owner {
-        VanillaLiquidBlockContainerOverride::SimpleWaterloggedBlock => {}
+        VanillaLiquidBlockContainerOverride::SimpleWaterloggedBlock
+        | VanillaLiquidBlockContainerOverride::BarrierBlock => {}
         VanillaLiquidBlockContainerOverride::SlabBlock if !is_double_slab(state) => {}
-        VanillaLiquidBlockContainerOverride::BarrierBlock
-        | VanillaLiquidBlockContainerOverride::KelpBlock
+        VanillaLiquidBlockContainerOverride::KelpBlock
         | VanillaLiquidBlockContainerOverride::KelpPlantBlock
         | VanillaLiquidBlockContainerOverride::SeagrassBlock
         | VanillaLiquidBlockContainerOverride::SlabBlock
@@ -324,7 +325,9 @@ mod tests {
             barrier_pos,
             state("minecraft:barrier"),
         );
-        assert_eq!(level.get_block(barrier_pos), state("minecraft:barrier"));
+        // `BarrierBlock` inherits `SimpleWaterloggedBlock.placeLiquid` (`BarrierBlock.java:25`,
+        // `StructureTemplate.java:315`), so template placement waterlogs it in source water.
+        assert_eq!(property(level.get_block(barrier_pos), "waterlogged"), "true");
 
         for (index, block) in ["minecraft:candle", "minecraft:campfire"]
             .iter()

@@ -530,17 +530,46 @@ impl SpringConfig {
     }
 }
 
-/// `FluidState.CODEC` for a spring: a source water or lava state is the
-/// level-0 liquid block (`FlowingFluid.getLegacyLevel`).
+/// `FluidState.CODEC` for a spring, mapped to its legacy liquid block via
+/// `FlowingFluid.getLegacyLevel` (`FlowingFluid.java:462-464`, `StateDefinition.java:133-138`).
 fn fluid_state_legacy_block(value: &Json) -> Result<Option<i32>> {
     use bbb_facts::registry_data_types::VanillaFluidIdentity as Fluid;
-    let name = Obj::of(value)?.req("Name", json::id)?;
-    let block = match Fluid::for_resource_id(&name) {
-        Some(fluid @ (Fluid::Water | Fluid::Lava)) => fluid.resource_id(),
-        Some(_) => return Ok(None),
+    let obj = Obj::of(value)?;
+    let name = obj.req("Name", json::id)?;
+    let (block, is_flowing) = match Fluid::for_resource_id(&name) {
+        Some(Fluid::Water) => ("minecraft:water", false),
+        Some(Fluid::Lava) => ("minecraft:lava", false),
+        Some(Fluid::FlowingWater) => ("minecraft:water", true),
+        Some(Fluid::FlowingLava) => ("minecraft:lava", true),
+        Some(Fluid::Empty) => return Ok(None),
         None => return fail(format!("unknown fluid `{name}`")).at("Name"),
     };
-    let properties = [("level".to_string(), "0".to_string())]
+    let legacy_level = if !is_flowing {
+        0
+    } else {
+        // `FlowingFluid` default state uses `FALLING = true` and `LEVEL_FLOWING = 1`
+        // (`BooleanProperty.java:7`, `StateDefinition.java:133-138`).
+        let mut falling = true;
+        let mut amount = 1_i32;
+        if let Some(Ok(props)) = obj.get("Properties").map(Obj::of) {
+            if let Some(Ok(raw)) = props.get("falling").map(json::string) {
+                match raw.as_str() {
+                    "true" => falling = true,
+                    "false" => falling = false,
+                    _ => {}
+                }
+            }
+            if let Some(Ok(raw)) = props.get("level").map(json::string) {
+                if let Ok(parsed) = raw.parse::<i32>() {
+                    if (1..=8).contains(&parsed) {
+                        amount = parsed;
+                    }
+                }
+            }
+        }
+        8 - amount.min(8) + if falling { 8 } else { 0 }
+    };
+    let properties = [("level".to_string(), legacy_level.to_string())]
         .into_iter()
         .collect();
     Ok(vanilla_block_state_id_by_name_and_properties(
@@ -1157,5 +1186,45 @@ impl FallenTreeConfig {
             stump_decorators: c.req("stump_decorators", decorators)?,
             log_decorators: c.req("log_decorators", decorators)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbb_facts::block_state_types::vanilla_block_state_property;
+    use bbb_registry_codec::parse_registry_json;
+
+    #[test]
+    fn spring_fluid_state_decodes_flowing_water_and_lava_legacy_levels() {
+        let decode = |json: &str| {
+            let value = parse_registry_json(json.as_bytes()).unwrap();
+            fluid_state_legacy_block(&value).unwrap()
+        };
+        let state = decode(r#"{"Name":"minecraft:flowing_water"}"#).unwrap();
+        assert_eq!(
+            bbb_facts::block_state_types::vanilla_block_state_name(state),
+            Some("minecraft:water")
+        );
+        // Default FlowingFluid state: falling=true, level=1 -> 8 - 1 + 8 = 15.
+        assert_eq!(vanilla_block_state_property(state, "level"), Some("15"));
+
+        let state = decode(
+            r#"{"Name":"minecraft:flowing_water","Properties":{"falling":"false","level":"4"}}"#,
+        )
+        .unwrap();
+        assert_eq!(vanilla_block_state_property(state, "level"), Some("4"));
+
+        let state = decode(
+            r#"{"Name":"minecraft:flowing_lava","Properties":{"falling":"true","level":"8"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            bbb_facts::block_state_types::vanilla_block_state_name(state),
+            Some("minecraft:lava")
+        );
+        assert_eq!(vanilla_block_state_property(state, "level"), Some("8"));
+
+        assert_eq!(decode(r#"{"Name":"minecraft:empty"}"#), None);
     }
 }

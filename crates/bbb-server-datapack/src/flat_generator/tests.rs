@@ -6,7 +6,8 @@ use bbb_protocol::{
     },
     heightmap_types::{
         VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
-        VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
+        VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
+        VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
     },
     NbtSummaryEntry, NbtSummaryValue,
 };
@@ -389,15 +390,40 @@ fn base_height_answers_what_the_generated_heightmaps_hold() {
 }
 
 #[test]
-fn base_height_declines_the_kinds_whose_predicate_reads_fluid_state() {
-    let source = source_from(vec![layer("minecraft:stone", 1)]);
-    for kind in [
-        VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
-        VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
-        -1,
-        99,
-    ] {
-        assert_eq!(source.base_height(kind), None);
+fn base_height_answers_all_six_heightmap_kinds_and_rejects_unknown_ids() {
+    let source = source_from(vec![
+        layer("minecraft:stone", 1),
+        layer("minecraft:water", 1),
+        layer("minecraft:oak_leaves", 1),
+        layer("minecraft:torch", 1),
+    ]);
+    assert_eq!(
+        source.base_height(VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID),
+        Some(MIN_Y + 4)
+    );
+    assert_eq!(
+        source.base_height(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID),
+        Some(MIN_Y + 4)
+    );
+    assert_eq!(
+        source.base_height(VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID),
+        Some(MIN_Y + 3)
+    );
+    assert_eq!(
+        source.base_height(VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID),
+        Some(MIN_Y + 3)
+    );
+    assert_eq!(
+        source.base_height(VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID),
+        Some(MIN_Y + 3)
+    );
+    // `MOTION_BLOCKING_NO_LEAVES` skips oak_leaves but still stops on water.
+    assert_eq!(
+        source.base_height(VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID),
+        Some(MIN_Y + 2)
+    );
+    for invalid_kind in [-1, 99] {
+        assert_eq!(source.base_height(invalid_kind), None);
     }
 }
 
