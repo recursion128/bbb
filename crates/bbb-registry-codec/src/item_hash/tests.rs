@@ -720,7 +720,139 @@ fn hashes_rich_components_and_resolvable_profile() {
             ]),
         ),
     ]);
-    assert_eq!(hash_component(&lookup, &direct_dialog), None);
+    assert_eq!(
+        hash_component(&lookup, &direct_dialog),
+        Some(hash_record([
+            ("text", hash_string("Open")),
+            (
+                "click_event",
+                hash_record([
+                    ("action", hash_string("show_dialog")),
+                    (
+                        "dialog",
+                        hash_record([
+                            ("type", hash_string("minecraft:notice")),
+                            ("title", hash_string("Direct")),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]))
+    );
+
+    // Inline dialog with non-default booleans, item body components, inputs, and nested dialog ref.
+    lookup.insert_tag("minecraft:dialog", "example:group", &["example:notice"]);
+    let rich_inline_dialog = NbtSummaryValue::Compound(vec![
+        entry("text", NbtSummaryValue::string("Inspect")),
+        entry(
+            "click_event",
+            NbtSummaryValue::Compound(vec![
+                entry("action", NbtSummaryValue::string("show_dialog")),
+                entry(
+                    "dialog",
+                    NbtSummaryValue::Compound(vec![
+                        entry("type", NbtSummaryValue::string("dialog_list")),
+                        entry("title", NbtSummaryValue::string("List")),
+                        entry("can_close_with_escape", NbtSummaryValue::Byte(0)),
+                        entry("dialogs", NbtSummaryValue::string("#example:group")),
+                        entry(
+                            "body",
+                            NbtSummaryValue::List(vec![NbtSummaryValue::Compound(vec![
+                                entry("type", NbtSummaryValue::string("item")),
+                                entry(
+                                    "item",
+                                    NbtSummaryValue::Compound(vec![
+                                        entry("id", NbtSummaryValue::string("stone")),
+                                        entry(
+                                            "components",
+                                            NbtSummaryValue::Compound(vec![entry(
+                                                "repair_cost",
+                                                NbtSummaryValue::Int(4),
+                                            )]),
+                                        ),
+                                    ]),
+                                ),
+                                entry("show_tooltip", NbtSummaryValue::Byte(0)),
+                            ])]),
+                        ),
+                        entry(
+                            "inputs",
+                            NbtSummaryValue::List(vec![NbtSummaryValue::Compound(vec![
+                                entry("key", NbtSummaryValue::string("ok")),
+                                entry("type", NbtSummaryValue::string("boolean")),
+                                entry("label", NbtSummaryValue::string("Confirm")),
+                                entry("initial", NbtSummaryValue::Byte(1)),
+                            ])]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        hash_component(&lookup, &rich_inline_dialog),
+        Some(hash_record([
+            ("text", hash_string("Inspect")),
+            (
+                "click_event",
+                hash_record([
+                    ("action", hash_string("show_dialog")),
+                    (
+                        "dialog",
+                        hash_record([
+                            ("type", hash_string("minecraft:dialog_list")),
+                            ("title", hash_string("List")),
+                            ("can_close_with_escape", hash_boolean(false)),
+                            ("dialogs", hash_string("#example:group")),
+                            (
+                                "body",
+                                hash_record([
+                                    ("type", hash_string("minecraft:item")),
+                                    (
+                                        "item",
+                                        hash_record([
+                                            ("id", hash_string("minecraft:stone")),
+                                            (
+                                                "components",
+                                                hash_map(vec![(
+                                                    hash_string("minecraft:repair_cost"),
+                                                    hash_int(4),
+                                                )]),
+                                            ),
+                                        ]),
+                                    ),
+                                    ("show_tooltip", hash_boolean(false)),
+                                ]),
+                            ),
+                            (
+                                "inputs",
+                                hash_list([hash_record([
+                                    ("key", hash_string("ok")),
+                                    ("type", hash_string("minecraft:boolean")),
+                                    ("label", hash_string("Confirm")),
+                                    ("initial", hash_boolean(true)),
+                                ])]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]))
+    );
+    // Unregistered dialog tag inside inline dialog still fails hashing.
+    assert_eq!(hash_component(&VanillaHashLookup, &rich_inline_dialog), None);
+    // Item stack carrying custom_name with an inline notice dialog hashes cleanly.
+    let named_stack = ItemStackSummary {
+        item_id: Some(1),
+        count: 1,
+        component_patch: DataComponentPatchSummary {
+            added_type_ids: vec![VANILLA_DATA_COMPONENT_CUSTOM_NAME_TYPE_ID],
+            custom_name_nbt: Some(direct_dialog),
+            ..Default::default()
+        }
+        .into(),
+    };
+    assert!(hashed_stack_from_summary(&VanillaHashLookup, &named_stack).is_some());
 
     let mut profile = ResolvableProfileSummary {
         kind: ResolvableProfileKindSummary::Partial,

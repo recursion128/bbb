@@ -1,19 +1,51 @@
-//! Datapack JSON as the NBT tree `JsonOps.convertTo(NbtOps)` builds from it,
-//! so a JSON-sourced value is read by the same function as a saved one.
-//!
-//! DFU `JsonOps.convertTo` gives a number the narrowest of byte/short/int/long
-//! that holds it exactly, else float or double; a boolean becomes a `ByteTag`,
-//! an array a `ListTag`, an object a `CompoundTag` keeping the last of a
-//! repeated key. A `null` member is absent, matching
-//! `JsonOps.getMap`.
+//! Thin `RegistryJsonValue` adapter over the single `bbb_protocol::nbt_summary`
+//! `JsonOps.convertTo(NbtOps)` owner.
 
 use std::borrow::Cow;
 
-use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
+use bbb_protocol::codec::Result as ProtocolResult;
+use bbb_protocol::nbt_summary::{
+    json_input_to_nbt_with_limits, JsonToNbtInput, JsonToNbtLimits, JsonToNbtNode, JsonToNbtNumber,
+};
+use bbb_protocol::{JavaString, NbtSummaryValue};
 
 use crate::registry_codec::{RegistryElementValueRef, RegistryJsonValue};
 
-const MAX_DEPTH: usize = 512;
+impl JsonToNbtInput for RegistryJsonValue {
+    fn json_nbt_node(&self) -> JsonToNbtNode<'_> {
+        match self {
+            RegistryJsonValue::Null => JsonToNbtNode::Null,
+            RegistryJsonValue::Bool(value) => JsonToNbtNode::Bool(*value),
+            RegistryJsonValue::Number(lexeme) => {
+                JsonToNbtNode::Number(JsonToNbtNumber::Lexeme(lexeme))
+            }
+            RegistryJsonValue::String(value) => JsonToNbtNode::JavaString(value),
+            RegistryJsonValue::Array(values) => JsonToNbtNode::Array(values.len()),
+            RegistryJsonValue::Object(entries) => JsonToNbtNode::Object(entries.len()),
+        }
+    }
+
+    fn visit_json_nbt_array(&self, mut visit: impl FnMut(&Self) -> ProtocolResult<()>) -> ProtocolResult<()> {
+        if let RegistryJsonValue::Array(values) = self {
+            for value in values {
+                visit(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_json_nbt_object(
+        &self,
+        mut visit: impl FnMut(Cow<'_, JavaString>, &Self) -> ProtocolResult<()>,
+    ) -> ProtocolResult<()> {
+        if let RegistryJsonValue::Object(entries) = self {
+            for (name, value) in entries {
+                visit(Cow::Borrowed(name), value)?;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// The NBT view of a registry codec input: NBT is borrowed, JSON is converted.
 pub(crate) fn element_value_to_nbt(
@@ -28,81 +60,17 @@ pub(crate) fn element_value_to_nbt(
     })
 }
 
-/// Converts one JSON value; a top-level `null` has no tag to become.
+/// Converts one datapack JSON value through the shared `JsonOps -> NbtOps` owner
+/// with [`JsonToNbtLimits::DATAPACK_JSON`].
 pub fn json_to_nbt(value: &RegistryJsonValue) -> Result<NbtSummaryValue, String> {
-    convert(value, 0)?.ok_or_else(|| "null has no NBT value".to_string())
-}
-
-fn convert(value: &RegistryJsonValue, depth: usize) -> Result<Option<NbtSummaryValue>, String> {
-    if depth > MAX_DEPTH {
-        return Err(format!("JSON nesting exceeds {MAX_DEPTH}"));
-    }
-    Ok(Some(match value {
-        RegistryJsonValue::Null => return Ok(None),
-        RegistryJsonValue::Bool(value) => NbtSummaryValue::Byte(i8::from(*value)),
-        RegistryJsonValue::Number(lexeme) => {
-            bbb_protocol::nbt_summary::json_number_to_nbtops(lexeme)
-                .map_err(|_| format!("JSON number {lexeme} has no JsonOps value"))?
-        }
-        RegistryJsonValue::String(value) => NbtSummaryValue::String(value.clone()),
-        RegistryJsonValue::Array(values) => NbtSummaryValue::List(
-            values
-                .iter()
-                .map(|value| convert(value, depth + 1))
-                .filter_map(Result::transpose)
-                .collect::<Result<_, _>>()?,
-        ),
-        RegistryJsonValue::Object(entries) => {
-            let fields = if entries.len() > 32 {
-                let mut slots: Vec<Option<NbtSummaryEntry>> = Vec::with_capacity(entries.len());
-                let mut index: std::collections::HashMap<&bbb_protocol::JavaString, usize> =
-                    std::collections::HashMap::with_capacity(entries.len());
-                for (name, value) in entries {
-                    let Some(value) = convert(value, depth + 1)? else {
-                        if let Some(pos) = index.remove(name) {
-                            slots[pos] = None;
-                        }
-                        continue;
-                    };
-                    if let Some(&pos) = index.get(name) {
-                        if let Some(entry) = slots[pos].as_mut() {
-                            entry.value = value;
-                        }
-                    } else {
-                        let pos = slots.len();
-                        index.insert(name, pos);
-                        slots.push(Some(NbtSummaryEntry {
-                            name: name.clone(),
-                            value,
-                        }));
-                    }
-                }
-                slots.into_iter().flatten().collect()
-            } else {
-                let mut fields: Vec<NbtSummaryEntry> = Vec::with_capacity(entries.len());
-                for (name, value) in entries {
-                    let Some(value) = convert(value, depth + 1)? else {
-                        fields.retain(|field| &field.name != name);
-                        continue;
-                    };
-                    match fields.iter_mut().find(|field| &field.name == name) {
-                        Some(field) => field.value = value,
-                        None => fields.push(NbtSummaryEntry {
-                            name: name.clone(),
-                            value,
-                        }),
-                    }
-                }
-                fields
-            };
-            NbtSummaryValue::Compound(fields)
-        }
-    }))
+    json_input_to_nbt_with_limits(value, JsonToNbtLimits::DATAPACK_JSON)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bbb_protocol::NbtSummaryEntry;
 
     #[test]
     fn json_converts_through_nbt_ops_shapes() {
@@ -139,5 +107,67 @@ mod tests {
             ])
         );
         assert!(json_to_nbt(&RegistryJsonValue::Null).is_err());
+    }
+
+    #[test]
+    fn serde_json_and_registry_json_bridges_produce_identical_nbt_shapes() {
+        let serde_input = serde_json::json!({
+            "byte": 1,
+            "short": 300,
+            "int": 70_000,
+            "long": 4_294_967_296_u64,
+            "float": 1.5,
+            "double": 1.1,
+            "flag": true,
+            "omitted": null,
+            "nested": [1, 2.5]
+        });
+        let registry_input = crate::parse_registry_json(&serde_json::to_vec(&serde_input).unwrap())
+            .expect("valid JSON");
+        assert_eq!(
+            bbb_protocol::json_value_to_nbt_summary(&serde_input).unwrap(),
+            json_to_nbt(&registry_input).unwrap()
+        );
+
+        // Both bridges keep fractional floats that round to `f64(1.0)` as `Float(1.0)` rather than `Byte(1)`.
+        let rounded_raw = br#"{"x":0.99999999999999999}"#;
+        let serde_rounded: serde_json::Value = serde_json::from_slice(rounded_raw).unwrap();
+        let registry_rounded = crate::parse_registry_json(rounded_raw).unwrap();
+        let expected_rounded = NbtSummaryValue::Compound(vec![NbtSummaryEntry {
+            name: "x".into(),
+            value: NbtSummaryValue::Float(1.0_f32.to_bits()),
+        }]);
+        assert_eq!(
+            bbb_protocol::json_value_to_nbt_summary(&serde_rounded).unwrap(),
+            expected_rounded
+        );
+        assert_eq!(json_to_nbt(&registry_rounded).unwrap(), expected_rounded);
+
+        // Both bridges canonicalize `-0.0` float tags to `+0.0` (`FloatTag.valueOf`).
+        let underflow_neg_zero_raw = br#"{"z":-1e-500}"#;
+        let serde_underflow: serde_json::Value =
+            serde_json::from_slice(underflow_neg_zero_raw).unwrap();
+        let registry_underflow = crate::parse_registry_json(underflow_neg_zero_raw).unwrap();
+        let expected_pos_zero = NbtSummaryValue::Compound(vec![NbtSummaryEntry {
+            name: "z".into(),
+            value: NbtSummaryValue::Float(0.0_f32.to_bits()),
+        }]);
+        assert_eq!(
+            bbb_protocol::json_value_to_nbt_summary(&serde_underflow).unwrap(),
+            expected_pos_zero
+        );
+        assert_eq!(json_to_nbt(&registry_underflow).unwrap(), expected_pos_zero);
+        let serde_neg_zero: serde_json::Value = serde_json::from_str("-0.0").unwrap();
+        assert_eq!(
+            bbb_protocol::json_value_to_nbt_summary(&serde_neg_zero).unwrap(),
+            NbtSummaryValue::Float(0.0_f32.to_bits())
+        );
+
+        // Both bridges reject `null` elements inside arrays instead of dropping and shifting indices.
+        let array_with_null_raw = br#"[1, null, 2]"#;
+        let serde_array: serde_json::Value = serde_json::from_slice(array_with_null_raw).unwrap();
+        let registry_array = crate::parse_registry_json(array_with_null_raw).unwrap();
+        assert!(bbb_protocol::json_value_to_nbt_summary(&serde_array).is_err());
+        assert!(json_to_nbt(&registry_array).is_err());
     }
 }

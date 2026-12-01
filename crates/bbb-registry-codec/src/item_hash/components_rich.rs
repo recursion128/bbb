@@ -4,6 +4,7 @@ use bbb_facts::data_component_types::{
     vanilla_data_component_type, VANILLA_DATA_COMPONENT_PROFILE_TYPE_ID,
 };
 use bbb_facts::player_names::valid_player_name;
+use bbb_facts::PersistentRegistryTagMembers;
 use bbb_protocol::component::{
     canonical_component_codec_value_with_registry, CanonicalComponentCodecValue,
     CanonicalComponentOwnerValue,
@@ -13,10 +14,15 @@ use bbb_protocol::packets::{
 };
 use bbb_protocol::NbtSummaryValue;
 
+use crate::registry_codec::dialog_source::decode_dialog_source;
+use crate::registry_codec::recursive_values::RegistryCodecDecodeContext;
+use crate::registry_codec::{RegistryElementSource, RegistryElementValueRef};
+
 use super::components::hash_component_value_at_depth;
 use super::ops::{
-    hash_boolean, hash_empty_map, hash_int, hash_int_array, hash_java_string, hash_list, hash_map,
-    hash_nbt, hash_record, hash_string, normalize_codec_identifier, normalize_java_identifier,
+    hash_boolean, hash_empty_map, hash_float, hash_int, hash_int_array, hash_java_string,
+    hash_list, hash_map, hash_nbt, hash_record, hash_string, normalize_codec_identifier,
+    normalize_java_identifier,
 };
 use super::ItemHashLookup;
 
@@ -102,22 +108,422 @@ fn hash_component_owner_value(
                     .ok()?;
             hash_resolvable_profile(patch.profile.as_ref()?)
         }
-        CanonicalComponentOwnerValue::Dialog => {
-            let NbtSummaryValue::String(dialog_raw) = value else {
-                // Inline dialog click actions stay server-authoritative.
-                return None;
-            };
-            let dialog_id = normalize_java_identifier(dialog_raw)?;
-            if !lookup.contains_dialog(&dialog_id) {
-                return None;
+        CanonicalComponentOwnerValue::Dialog => match value {
+            NbtSummaryValue::String(dialog_raw) => {
+                let dialog_id = normalize_java_identifier(dialog_raw)?;
+                if !lookup.contains_dialog(&dialog_id) {
+                    return None;
+                }
+                Some(hash_string(&dialog_id))
             }
-            Some(hash_string(&dialog_id))
-        }
+            // `RegistryFileCodec.encode` (`RegistryFileCodec.java:33-46`) encodes direct
+            // holders through `Dialog.DIRECT_CODEC`.
+            NbtSummaryValue::Compound(_) => hash_inline_dialog(lookup, value, depth + 1),
+            _ => None,
+        },
         CanonicalComponentOwnerValue::ItemComponentPatch => {
             let patch_hash = hash_hover_item_component_patch(lookup, value, depth)?;
             Some(patch_hash.unwrap_or_else(hash_empty_map))
         }
     }
+}
+
+/// Validates and hashes an inline `Dialog` through `Dialog.DIRECT_CODEC` (`Dialog.java:21-22`).
+fn hash_inline_dialog(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let mut context = RegistryCodecDecodeContext::new(
+        "minecraft:dialog",
+        "Dialog.DIRECT_CODEC",
+        RegistryElementSource::NetworkNbt,
+    )
+    .with_content_registry(lookup.content_registry());
+    let decoded =
+        decode_dialog_source(RegistryElementValueRef::Nbt(value), "dialog", &mut context).ok()?;
+    hash_canonical_dialog(lookup, decoded.network_nbt_unchecked(), depth)
+}
+
+fn hash_canonical_dialog(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "type" | "after_action" => hash_canonical_java_string(&entry.value)?,
+            "title" | "external_title" => hash_component_at_depth(lookup, &entry.value, depth + 1)?,
+            "can_close_with_escape" | "pause" => hash_canonical_bool(&entry.value)?,
+            "columns" | "button_width" => hash_canonical_int(&entry.value)?,
+            "action" | "yes" | "no" | "exit_action" => {
+                hash_canonical_action_button(lookup, &entry.value, depth + 1)?
+            }
+            "actions" => {
+                let NbtSummaryValue::List(items) = &entry.value else {
+                    return None;
+                };
+                let mut hashes = Vec::with_capacity(items.len());
+                for item in items {
+                    hashes.push(hash_canonical_action_button(lookup, item, depth + 1)?);
+                }
+                hash_list(hashes)
+            }
+            "body" => match &entry.value {
+                NbtSummaryValue::Compound(_) => {
+                    hash_canonical_dialog_body(lookup, &entry.value, depth + 1)?
+                }
+                NbtSummaryValue::List(items) => {
+                    let mut hashes = Vec::with_capacity(items.len());
+                    for item in items {
+                        hashes.push(hash_canonical_dialog_body(lookup, item, depth + 1)?);
+                    }
+                    hash_list(hashes)
+                }
+                _ => return None,
+            },
+            "inputs" => {
+                let NbtSummaryValue::List(items) = &entry.value else {
+                    return None;
+                };
+                let mut hashes = Vec::with_capacity(items.len());
+                for item in items {
+                    hashes.push(hash_canonical_dialog_input(lookup, item, depth + 1)?);
+                }
+                hash_list(hashes)
+            }
+            "dialogs" => hash_canonical_dialog_holder_set(lookup, &entry.value, depth + 1)?,
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_dialog_holder_set(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    match value {
+        NbtSummaryValue::String(raw) => {
+            if let Some(tag_units) = raw.units().strip_prefix(&[u16::from(b'#')]) {
+                let tag_id = String::from_utf16(tag_units).ok()?;
+                if !matches!(
+                    lookup.tag_members("minecraft:dialog", &tag_id),
+                    PersistentRegistryTagMembers::Present(_)
+                ) {
+                    return None;
+                }
+                return Some(hash_java_string(raw));
+            }
+            hash_canonical_dialog_holder(lookup, value, depth)
+        }
+        NbtSummaryValue::Compound(_) => hash_canonical_dialog(lookup, value, depth + 1),
+        NbtSummaryValue::List(items) => {
+            let mut hashes = Vec::with_capacity(items.len());
+            for item in items {
+                hashes.push(hash_canonical_dialog_holder(lookup, item, depth + 1)?);
+            }
+            Some(hash_list(hashes))
+        }
+        _ => None,
+    }
+}
+
+fn hash_canonical_dialog_holder(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    match value {
+        NbtSummaryValue::String(raw) => {
+            let dialog_id = normalize_java_identifier(raw)?;
+            if !lookup.contains_dialog(&dialog_id) {
+                return None;
+            }
+            Some(hash_string(&dialog_id))
+        }
+        NbtSummaryValue::Compound(_) => hash_canonical_dialog(lookup, value, depth + 1),
+        _ => None,
+    }
+}
+
+fn hash_canonical_action_button(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "label" | "tooltip" => hash_component_at_depth(lookup, &entry.value, depth + 1)?,
+            "width" => hash_canonical_int(&entry.value)?,
+            "action" => hash_canonical_dialog_action(lookup, &entry.value, depth + 1)?,
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_dialog_action(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "type" | "url" | "command" | "value" | "id" | "template" => {
+                hash_canonical_java_string(&entry.value)?
+            }
+            "page" => hash_canonical_int(&entry.value)?,
+            "dialog" => hash_canonical_dialog_holder(lookup, &entry.value, depth + 1)?,
+            "payload" | "additions" => hash_nbt(&entry.value, false),
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_dialog_body(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "type" => hash_canonical_java_string(&entry.value)?,
+            "contents" => hash_component_at_depth(lookup, &entry.value, depth + 1)?,
+            "item" => hash_canonical_item_stack_template(lookup, &entry.value, depth + 1)?,
+            "description" => hash_canonical_plain_message(lookup, &entry.value, depth + 1)?,
+            "show_decorations" | "show_tooltip" => hash_canonical_bool(&entry.value)?,
+            "width" | "height" => hash_canonical_int(&entry.value)?,
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_plain_message(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "contents" => hash_component_at_depth(lookup, &entry.value, depth + 1)?,
+            "width" => hash_canonical_int(&entry.value)?,
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_item_stack_template(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        match name.as_str() {
+            "id" => pairs.push((hash_string(&name), hash_canonical_java_string(&entry.value)?)),
+            "count" => pairs.push((hash_string(&name), hash_canonical_int(&entry.value)?)),
+            "components" => {
+                if let Some(patch_hash) =
+                    hash_hover_item_component_patch(lookup, &entry.value, depth + 1)?
+                {
+                    pairs.push((hash_string(&name), patch_hash));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_dialog_input(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let input_type = entries
+        .iter()
+        .find(|entry| entry.name == "type")
+        .and_then(|entry| match &entry.value {
+            NbtSummaryValue::String(s) => s.try_to_string().ok(),
+            _ => None,
+        })?;
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "key" | "type" | "on_true" | "on_false" | "label_format" => {
+                hash_canonical_java_string(&entry.value)?
+            }
+            "label" => hash_component_at_depth(lookup, &entry.value, depth + 1)?,
+            "width" | "max_length" => hash_canonical_int(&entry.value)?,
+            "label_visible" => hash_canonical_bool(&entry.value)?,
+            "start" | "end" | "step" => hash_canonical_float(&entry.value)?,
+            "initial" => match input_type.as_str() {
+                "minecraft:boolean" => hash_canonical_bool(&entry.value)?,
+                "minecraft:number_range" => hash_canonical_float(&entry.value)?,
+                "minecraft:text" => hash_canonical_java_string(&entry.value)?,
+                _ => return None,
+            },
+            "options" => {
+                let NbtSummaryValue::List(items) = &entry.value else {
+                    return None;
+                };
+                let mut hashes = Vec::with_capacity(items.len());
+                for item in items {
+                    hashes.push(hash_canonical_single_option_entry(
+                        lookup,
+                        item,
+                        depth + 1,
+                    )?);
+                }
+                hash_list(hashes)
+            }
+            "multiline" => {
+                let NbtSummaryValue::Compound(fields) = &entry.value else {
+                    return None;
+                };
+                let mut sub_pairs = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let field_name = field.name.try_to_string().ok()?;
+                    match field_name.as_str() {
+                        "max_lines" | "height" => {
+                            sub_pairs.push((
+                                hash_string(&field_name),
+                                hash_canonical_int(&field.value)?,
+                            ));
+                        }
+                        _ => return None,
+                    }
+                }
+                hash_map(sub_pairs)
+            }
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_single_option_entry(
+    lookup: &dyn ItemHashLookup,
+    value: &NbtSummaryValue,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= MAX_COMPONENT_HASH_DEPTH {
+        return None;
+    }
+    let NbtSummaryValue::Compound(entries) = value else {
+        return None;
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.name.try_to_string().ok()?;
+        let hashed = match name.as_str() {
+            "id" => hash_canonical_java_string(&entry.value)?,
+            "display" => hash_component_at_depth(lookup, &entry.value, depth + 1)?,
+            "initial" => hash_canonical_bool(&entry.value)?,
+            _ => return None,
+        };
+        pairs.push((hash_string(&name), hashed));
+    }
+    Some(hash_map(pairs))
+}
+
+fn hash_canonical_java_string(value: &NbtSummaryValue) -> Option<u32> {
+    let NbtSummaryValue::String(text) = value else {
+        return None;
+    };
+    Some(hash_java_string(text))
+}
+
+fn hash_canonical_bool(value: &NbtSummaryValue) -> Option<u32> {
+    let NbtSummaryValue::Byte(flag) = value else {
+        return None;
+    };
+    Some(hash_boolean(*flag != 0))
+}
+
+fn hash_canonical_int(value: &NbtSummaryValue) -> Option<u32> {
+    let NbtSummaryValue::Int(number) = value else {
+        return None;
+    };
+    Some(hash_int(*number))
+}
+
+fn hash_canonical_float(value: &NbtSummaryValue) -> Option<u32> {
+    let NbtSummaryValue::Float(bits) = value else {
+        return None;
+    };
+    Some(hash_float(*bits))
 }
 
 /// Hashes a `HoverEvent.ShowItem`'s `components` patch (`ItemStackTemplate.MAP_CODEC`,

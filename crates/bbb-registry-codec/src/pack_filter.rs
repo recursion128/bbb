@@ -27,7 +27,19 @@ impl IdentifierPatternSource {
 enum Pattern {
     Literal(String),
     LinearRegex(regex::Regex),
+    /// Pure-ASCII pattern compiled with Rust's linear-time Unicode engine. Non-ASCII
+    /// input scalars are mapped to U+E000 so `(?i)`, `\w`, `\d`, `\s`, and `\b` match
+    /// Java's default ASCII-only semantics while preserving scalar counts for `.` and
+    /// negated classes such as `[^/]`.
+    LinearAsciiPatternRegex(regex::Regex),
     JavaRegex(JavaRegex),
+}
+
+impl Pattern {
+    #[cfg(test)]
+    fn is_linear(&self) -> bool {
+        matches!(self, Self::LinearRegex(_) | Self::LinearAsciiPatternRegex(_))
+    }
 }
 
 const MAX_PATTERN_BYTES: usize = 16 * 1024;
@@ -48,13 +60,39 @@ fn compile_pattern(source: &str) -> Result<Pattern, String> {
     }
     let summary = depth::validate(source)?;
     if summary.linear_regex_eligible {
-        if let Ok(compiled) = RegexBuilder::new(source)
+        if summary.uses_case_insensitive {
+            // Java `Pattern.CASE_INSENSITIVE` (`(?i)`) folds ASCII only unless `(?u)` is set.
+            if let Ok(compiled) = RegexBuilder::new(source)
+                .size_limit(LINEAR_REGEX_SIZE_LIMIT)
+                .dfa_size_limit(LINEAR_REGEX_SIZE_LIMIT)
+                .unicode(false)
+                .build()
+            {
+                return Ok(Pattern::LinearRegex(compiled));
+            }
+            if source.is_ascii() {
+                if let Ok(compiled) = RegexBuilder::new(source)
+                    .size_limit(LINEAR_REGEX_SIZE_LIMIT)
+                    .dfa_size_limit(LINEAR_REGEX_SIZE_LIMIT)
+                    .build()
+                {
+                    return Ok(Pattern::LinearAsciiPatternRegex(compiled));
+                }
+            }
+        } else if let Ok(compiled) = RegexBuilder::new(source)
             .size_limit(LINEAR_REGEX_SIZE_LIMIT)
             .dfa_size_limit(LINEAR_REGEX_SIZE_LIMIT)
             .build()
         {
-            return Ok(Pattern::LinearRegex(compiled));
+            return Ok(if source.is_ascii() {
+                Pattern::LinearAsciiPatternRegex(compiled)
+            } else {
+                Pattern::LinearRegex(compiled)
+            });
         }
+    }
+    if let Some(reason) = summary.backtracking_rejection {
+        return Err(reason.to_string());
     }
     if summary.variable_quantifiers > depth::MAX_BACKTRACKING_VARIABLE_QUANTIFIERS {
         return Err(format!(
@@ -83,6 +121,17 @@ fn finds(pattern: &Option<Pattern>, text: &str) -> bool {
     pattern.as_ref().is_none_or(|pattern| match pattern {
         Pattern::Literal(literal) => text.contains(literal),
         Pattern::LinearRegex(regex) => regex.is_match(text),
+        Pattern::LinearAsciiPatternRegex(regex) => {
+            if text.is_ascii() {
+                regex.is_match(text)
+            } else {
+                let normalized: String = text
+                    .chars()
+                    .map(|c| if c.is_ascii() { c } else { '\u{E000}' })
+                    .collect();
+                regex.is_match(&normalized)
+            }
+        }
         Pattern::JavaRegex(regex) => regex.find_at(text, 0).is_some(),
     })
 }
@@ -147,15 +196,15 @@ mod tests {
     #[test]
     fn pack_filter_rejects_redos_patterns_and_oversized_sources() {
         for (bad_pattern, expected_substr) in [
-            ("(a+)+$", "nested repetition"),
-            ("((a*))+", "nested repetition"),
-            ("(a{2,5}){2,5}", "nested repetition"),
-            ("(?:.?){50}z", "nested repetition"),
-            ("(?:.{0,1}){50}z", "nested repetition"),
-            ("(?:a{1,2}){50}z", "nested repetition"),
-            ("(a|aa)+$", "alternation group"),
-            ("((a|aa))+$", "alternation group"),
-            ("((?:a|aa))+", "alternation group"),
+            ("(?=a)(a+)+$", "nested repetition"),
+            ("(?=a)((a*))+$", "nested repetition"),
+            ("(?=a)(a{2,5}){2,5}", "nested repetition"),
+            ("(?=a)(?:.?){50}z", "nested repetition"),
+            ("(?=a)(?:.{0,1}){50}z", "nested repetition"),
+            ("(?=a)(?:a{1,2}){50}z", "nested repetition"),
+            ("(?=a)(a|aa)+$", "alternation group"),
+            ("(?=a)((a|aa))+$", "alternation group"),
+            ("(?=a)((?:a|aa))+", "alternation group"),
             (".*.*.*.*.*.*.*.*.*z", "variable quantifier count"),
             ("(?=a).*.*.*.*.*z", "fallback variable quantifier count"),
             ("a{1000}", "quantifier bound"),
@@ -173,6 +222,54 @@ mod tests {
             );
         }
 
+        // Valid Vanilla nested-directory patterns compile with the linear-time engine.
+        let nested_dirs = IdentifierPatternSource {
+            namespace: None,
+            path: Some(r"^textures/block/(?:[a-z0-9_-]+/)*stone\.png$".to_string()),
+        }
+        .compile()
+        .unwrap();
+        assert!(nested_dirs.path.as_ref().is_some_and(Pattern::is_linear));
+        assert!(nested_dirs.matches("minecraft", "textures/block/stone.png"));
+        assert!(nested_dirs.matches("minecraft", "textures/block/a/b_1/stone.png"));
+        assert!(!nested_dirs.matches("minecraft", "textures/block/a/dirt.png"));
+
+        // Case-insensitive negated-class nested directories stay linear-time with ASCII-only folding.
+        let ci_nested_dirs = IdentifierPatternSource {
+            namespace: None,
+            path: Some(r"(?i)^textures/(?:[^/]+/)*stone\.png$".to_string()),
+        }
+        .compile()
+        .unwrap();
+        assert!(ci_nested_dirs.path.as_ref().is_some_and(Pattern::is_linear));
+        assert!(ci_nested_dirs.matches("minecraft", "Textures/a/b/STONE.PNG"));
+        assert!(ci_nested_dirs.matches("minecraft", "Textures/\u{212a}/STONE.PNG"));
+        assert!(!ci_nested_dirs.matches("minecraft", "Textures/a/\u{017f}TONE.PNG"));
+
+        // ASCII `\xHH` escapes (`<= 0x7F`) keep linear-time eligibility even with 5+ variable quantifiers.
+        let ascii_hex_escape = IdentifierPatternSource {
+            namespace: None,
+            path: Some(r"(?i)^textures/a?b?c?d?e?stone\x2epng$".to_string()),
+        }
+        .compile()
+        .unwrap();
+        assert!(ascii_hex_escape.path.as_ref().is_some_and(Pattern::is_linear));
+        assert!(ascii_hex_escape.matches("minecraft", "Textures/stone.png"));
+        assert!(!ascii_hex_escape.matches("minecraft", "Textures/stonexpng"));
+
+        // Java `(?i)` folds ASCII only unless `(?u)` is also enabled (U+212A Kelvin sign != `k`).
+        let ascii_case_fold = IdentifierPatternSource {
+            namespace: None,
+            path: Some("(?i)^(?:\u{212a}|x)+$".to_string()),
+        }
+        .compile()
+        .unwrap();
+        assert!(ascii_case_fold.path.as_ref().is_some_and(Pattern::is_linear));
+        assert!(ascii_case_fold.matches("minecraft", "\u{212a}"));
+        assert!(ascii_case_fold.matches("minecraft", "X"));
+        assert!(!ascii_case_fold.matches("minecraft", "k"));
+        assert!(!ascii_case_fold.matches("minecraft", "K"));
+
         let too_long = "a".repeat(MAX_PATTERN_BYTES + 1);
         let err = IdentifierPatternSource {
             namespace: None,
@@ -188,8 +285,8 @@ mod tests {
         }
         .compile()
         .unwrap();
-        assert!(matches!(valid.namespace, Some(Pattern::LinearRegex(_))));
-        assert!(matches!(valid.path, Some(Pattern::LinearRegex(_))));
+        assert!(valid.namespace.as_ref().is_some_and(Pattern::is_linear));
+        assert!(valid.path.as_ref().is_some_and(Pattern::is_linear));
         assert!(valid.matches("minecraft", "recipes/oak_planks.json"));
         assert!(valid.matches("minecraft", "recipes/wood/oak_planks.json"));
         assert!(!valid.matches("minecraft", "textures/stone.png"));

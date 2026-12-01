@@ -9,7 +9,9 @@ const MAX_QUANTIFIER_BOUND: u32 = 256;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ValidationSummary {
     pub(super) linear_regex_eligible: bool,
+    pub(super) uses_case_insensitive: bool,
     pub(super) variable_quantifiers: usize,
+    pub(super) backtracking_rejection: Option<&'static str>,
 }
 
 enum Scope {
@@ -37,6 +39,8 @@ pub(super) fn validate(mut rest: &str) -> Result<ValidationSummary, String> {
     let mut comments = false;
     let mut variable_quantifiers = 0usize;
     let mut linear_regex_eligible = true;
+    let mut uses_case_insensitive = false;
+    let mut backtracking_rejection: Option<&'static str> = None;
     let mut last_closed_group: Option<ClosedGroupSummary> = None;
 
     while let Some(c) = take_char(&mut rest) {
@@ -115,6 +119,9 @@ pub(super) fn validate(mut rest: &str) -> Result<ValidationSummary, String> {
                             linear_regex_eligible = false;
                         }
                         let (set, clear) = flags.split_once('-').unwrap_or((flags, ""));
+                        if set.contains('i') {
+                            uses_case_insensitive = true;
+                        }
                         comments = (comments || set.contains('x')) && !clear.contains('x');
                         rest = &body[1..];
                         if body.starts_with(')') {
@@ -179,6 +186,7 @@ pub(super) fn validate(mut rest: &str) -> Result<ValidationSummary, String> {
                 record_quantifier(
                     &mut scopes,
                     &mut variable_quantifiers,
+                    &mut backtracking_rejection,
                     last_closed_group.take(),
                     true,
                     true,
@@ -191,6 +199,7 @@ pub(super) fn validate(mut rest: &str) -> Result<ValidationSummary, String> {
                 record_quantifier(
                     &mut scopes,
                     &mut variable_quantifiers,
+                    &mut backtracking_rejection,
                     last_closed_group.take(),
                     false,
                     true,
@@ -205,6 +214,7 @@ pub(super) fn validate(mut rest: &str) -> Result<ValidationSummary, String> {
                         record_quantifier(
                             &mut scopes,
                             &mut variable_quantifiers,
+                            &mut backtracking_rejection,
                             last_closed_group.take(),
                             can_repeat,
                             is_variable,
@@ -231,13 +241,16 @@ pub(super) fn validate(mut rest: &str) -> Result<ValidationSummary, String> {
     }
     Ok(ValidationSummary {
         linear_regex_eligible,
+        uses_case_insensitive,
         variable_quantifiers,
+        backtracking_rejection,
     })
 }
 
 fn record_quantifier(
     scopes: &mut [Scope],
     variable_quantifiers: &mut usize,
+    backtracking_rejection: &mut Option<&'static str>,
     closed_group: Option<ClosedGroupSummary>,
     can_repeat: bool,
     is_variable: bool,
@@ -245,10 +258,10 @@ fn record_quantifier(
     if can_repeat {
         if let Some(summary) = closed_group {
             if summary.has_repetition || summary.has_variable_length {
-                return Err("pack regex contains nested repetition quantifier".to_string());
-            }
-            if summary.has_alternation {
-                return Err("pack regex repeats an alternation group".to_string());
+                backtracking_rejection
+                    .get_or_insert("pack regex contains nested repetition quantifier");
+            } else if summary.has_alternation {
+                backtracking_rejection.get_or_insert("pack regex repeats an alternation group");
             }
         }
     }
@@ -385,9 +398,20 @@ fn skip_escape(rest: &mut &str, in_class: bool) -> Result<(bool, bool), String> 
         }
         Some('h' | 'H' | 'v' | 'V') => Ok((false, false)),
         Some('d' | 'D' | 'w' | 'W' | 's' | 'S') => Ok((false, true)),
-        Some('x') if rest.starts_with('{') => {
-            *rest = rest.split_once('}').map_or("", |(_, tail)| tail);
-            Ok((true, false))
+        Some('x') => {
+            if rest.starts_with('{') {
+                *rest = rest.split_once('}').map_or("", |(_, tail)| tail);
+                Ok((true, false))
+            } else if rest.len() >= 2
+                && rest.as_bytes()[0].is_ascii_hexdigit()
+                && rest.as_bytes()[1].is_ascii_hexdigit()
+            {
+                let byte = u8::from_str_radix(&rest[..2], 16).unwrap_or(0xFF);
+                *rest = &rest[2..];
+                Ok((true, byte <= 0x7F))
+            } else {
+                Ok((true, false))
+            }
         }
         Some('c') => {
             take_char(rest);

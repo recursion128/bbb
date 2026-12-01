@@ -518,92 +518,261 @@ pub fn codec_uuid(value: &NbtSummaryValue) -> Option<uuid::Uuid> {
     codec_int_array(value).map(uuid_from_words)
 }
 
-/// Projects a `JsonOps` value into the primitive NBT shape used when a
-/// persistent Vanilla codec is parsed from resource-pack JSON.
-///
-/// The conversion keeps integer and floating-point domains distinct and
-/// applies the same depth/collection bounds as network NBT. Codec owners still
-/// validate the resulting value; this helper only owns the shared ops bridge.
-pub fn json_value_to_nbt_summary(value: &serde_json::Value) -> Result<NbtSummaryValue> {
-    json_value_to_nbt_summary_at_depth(value, 0)
+/// Explicit structural bounds for the shared `JsonOps -> NbtOps` bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonToNbtLimits {
+    pub max_depth: usize,
+    pub max_list_items: usize,
+    pub max_compound_entries: usize,
 }
 
-fn json_value_to_nbt_summary_at_depth(
-    value: &serde_json::Value,
-    depth: usize,
+impl JsonToNbtLimits {
+    /// Network/resource-pack JSON boundary (`MAX_NBT_DEPTH`, `MAX_NBT_LIST_ITEMS`, `MAX_NBT_COMPOUND_ENTRIES`).
+    pub const NETWORK_NBT: Self = Self {
+        max_depth: MAX_NBT_DEPTH,
+        max_list_items: MAX_NBT_LIST_ITEMS,
+        max_compound_entries: MAX_NBT_COMPOUND_ENTRIES,
+    };
+
+    /// Datapack JSON boundary matching Vanilla's 512-level NBT stack limit.
+    pub const DATAPACK_JSON: Self = Self {
+        max_depth: VANILLA_DEFAULT_NBT_MAX_DEPTH,
+        max_list_items: usize::MAX,
+        max_compound_entries: usize::MAX,
+    };
+}
+
+/// Borrowed JSON number representation consumed by [`json_input_to_nbt_with_limits`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JsonToNbtNumber<'a> {
+    /// Raw RFC 8259 JSON number lexeme narrowed via `BigDecimal` (`json_number_to_nbtops`).
+    Lexeme(&'a str),
+    /// Parsed signed 64-bit integer narrowed to `Byte`/`Short`/`Int`/`Long`.
+    I64(i64),
+    /// Parsed unsigned 64-bit integer (`> i64::MAX` narrows via `f64` like DFU `JsonOps`).
+    U64(u64),
+    /// Parsed IEEE-754 float (never re-enters integer narrowing; narrows to `Float`/`Double`).
+    F64(f64),
+}
+
+/// Borrowed classification of one JSON node consumed by [`json_input_to_nbt_with_limits`].
+pub enum JsonToNbtNode<'a> {
+    Null,
+    Bool(bool),
+    Number(JsonToNbtNumber<'a>),
+    Utf8String(&'a str),
+    JavaString(&'a JavaString),
+    Array(usize),
+    Object(usize),
+}
+
+/// Input adapter for the single production `JsonOps.convertTo(NbtOps)` owner.
+pub trait JsonToNbtInput: Sized {
+    fn json_nbt_node(&self) -> JsonToNbtNode<'_>;
+    fn visit_json_nbt_array(&self, visit: impl FnMut(&Self) -> Result<()>) -> Result<()>;
+    fn visit_json_nbt_object(
+        &self,
+        visit: impl FnMut(std::borrow::Cow<'_, JavaString>, &Self) -> Result<()>,
+    ) -> Result<()>;
+}
+
+impl JsonToNbtInput for serde_json::Value {
+    fn json_nbt_node(&self) -> JsonToNbtNode<'_> {
+        match self {
+            serde_json::Value::Null => JsonToNbtNode::Null,
+            serde_json::Value::Bool(value) => JsonToNbtNode::Bool(*value),
+            serde_json::Value::Number(value) => {
+                if let Some(integer) = value.as_i64() {
+                    JsonToNbtNode::Number(JsonToNbtNumber::I64(integer))
+                } else if let Some(unsigned) = value.as_u64() {
+                    JsonToNbtNode::Number(JsonToNbtNumber::U64(unsigned))
+                } else {
+                    JsonToNbtNode::Number(JsonToNbtNumber::F64(value.as_f64().unwrap_or(f64::NAN)))
+                }
+            }
+            serde_json::Value::String(value) => JsonToNbtNode::Utf8String(value),
+            serde_json::Value::Array(values) => JsonToNbtNode::Array(values.len()),
+            serde_json::Value::Object(entries) => JsonToNbtNode::Object(entries.len()),
+        }
+    }
+
+    fn visit_json_nbt_array(&self, mut visit: impl FnMut(&Self) -> Result<()>) -> Result<()> {
+        if let serde_json::Value::Array(values) = self {
+            for value in values {
+                visit(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_json_nbt_object(
+        &self,
+        mut visit: impl FnMut(std::borrow::Cow<'_, JavaString>, &Self) -> Result<()>,
+    ) -> Result<()> {
+        if let serde_json::Value::Object(entries) = self {
+            for (name, value) in entries {
+                visit(std::borrow::Cow::Owned(JavaString::from(name.as_str())), value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Converts any JSON AST into the canonical `JsonOps.convertTo(NbtOps)` tree
+/// with caller-supplied structural bounds.
+///
+/// Matches DFU `JsonOps.convertTo(NbtOps)` / `JsonOps.getMap`: exact integers
+/// narrow to the smallest of `Byte`/`Short`/`Int`/`Long`, floating-point
+/// numbers choose `Float` when `f32` is exact else `Double`, booleans become
+/// `Byte`, `null` object members are omitted (duplicate keys keep the last
+/// non-null value), and top-level `null` or `null` array elements fail
+/// conversion.
+pub fn json_input_to_nbt_with_limits<T: JsonToNbtInput>(
+    value: &T,
+    limits: JsonToNbtLimits,
 ) -> Result<NbtSummaryValue> {
-    if depth > MAX_NBT_DEPTH {
+    convert_json_input_at_depth(value, 0, limits)?.ok_or_else(|| {
+        ProtocolError::InvalidData("null has no NBT value representation".to_string())
+    })
+}
+
+/// Projects a `serde_json::Value` through the canonical `JsonOps -> NbtOps`
+/// bridge with [`JsonToNbtLimits::NETWORK_NBT`].
+pub fn json_value_to_nbt_summary(value: &serde_json::Value) -> Result<NbtSummaryValue> {
+    json_input_to_nbt_with_limits(value, JsonToNbtLimits::NETWORK_NBT)
+}
+
+fn narrow_i64_to_nbt(value: i64) -> NbtSummaryValue {
+    if let Ok(value) = i8::try_from(value) {
+        NbtSummaryValue::Byte(value)
+    } else if let Ok(value) = i16::try_from(value) {
+        NbtSummaryValue::Short(value)
+    } else if let Ok(value) = i32::try_from(value) {
+        NbtSummaryValue::Int(value)
+    } else {
+        NbtSummaryValue::Long(value)
+    }
+}
+
+fn narrow_f64_to_nbt(value: f64) -> Result<NbtSummaryValue> {
+    if !value.is_finite() {
         return Err(ProtocolError::InvalidData(
-            "json-to-nbt value exceeded max depth".to_string(),
+            "JSON number has no finite JsonOps value".to_string(),
         ));
     }
-    Ok(match value {
-        serde_json::Value::Null => {
-            return Err(ProtocolError::InvalidData(
-                "null has no NBT value representation".to_string(),
-            ));
-        }
-        serde_json::Value::Bool(value) => NbtSummaryValue::Byte(i8::from(*value)),
-        serde_json::Value::Number(value) => {
-            if let Some(value) = value.as_i64() {
-                match i32::try_from(value) {
-                    Ok(value) => NbtSummaryValue::Int(value),
-                    Err(_) => NbtSummaryValue::Long(value),
-                }
-            } else if let Some(value) = value.as_u64() {
-                let value = i64::try_from(value).map_err(|_| {
-                    ProtocolError::InvalidData(
-                        "json integer exceeds the signed NBT domain".to_string(),
-                    )
-                })?;
-                match i32::try_from(value) {
-                    Ok(value) => NbtSummaryValue::Int(value),
-                    Err(_) => NbtSummaryValue::Long(value),
-                }
-            } else {
-                let value = value.as_f64().ok_or_else(|| {
-                    ProtocolError::InvalidData(
-                        "json number has no finite f64 representation".to_string(),
-                    )
-                })?;
-                NbtSummaryValue::Double(value.to_bits())
-            }
-        }
-        serde_json::Value::String(value) => NbtSummaryValue::string(value),
-        serde_json::Value::Array(values) => {
-            if values.len() > MAX_NBT_LIST_ITEMS {
-                return Err(ProtocolError::PacketTooLarge(
-                    values.len(),
-                    MAX_NBT_LIST_ITEMS,
-                ));
-            }
-            NbtSummaryValue::List(
-                values
-                    .iter()
-                    .map(|value| json_value_to_nbt_summary_at_depth(value, depth + 1))
-                    .collect::<Result<_>>()?,
-            )
-        }
-        serde_json::Value::Object(entries) => {
-            if entries.len() > MAX_NBT_COMPOUND_ENTRIES {
-                return Err(ProtocolError::PacketTooLarge(
-                    entries.len(),
-                    MAX_NBT_COMPOUND_ENTRIES,
-                ));
-            }
-            NbtSummaryValue::Compound(
-                entries
-                    .iter()
-                    .map(|(name, value)| {
-                        Ok(NbtSummaryEntry {
-                            name: name.clone().into(),
-                            value: json_value_to_nbt_summary_at_depth(value, depth + 1)?,
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-            )
-        }
+    let narrowed = value as f32;
+    // `FloatTag.valueOf` (`FloatTag.java:46-48`) / `DoubleTag.valueOf` (`DoubleTag.java:46-48`)
+    // canonicalize `-0.0` to `+0.0`.
+    Ok(if f64::from(narrowed) == value {
+        NbtSummaryValue::Float(canonical_float_tag_bits(narrowed))
+    } else {
+        NbtSummaryValue::Double(canonical_double_tag_bits(value))
     })
+}
+
+fn convert_json_input_at_depth<T: JsonToNbtInput>(
+    value: &T,
+    depth: usize,
+    limits: JsonToNbtLimits,
+) -> Result<Option<NbtSummaryValue>> {
+    if depth > limits.max_depth {
+        return Err(ProtocolError::InvalidData(format!(
+            "json-to-nbt value exceeded max depth {}",
+            limits.max_depth
+        )));
+    }
+    Ok(Some(match value.json_nbt_node() {
+        JsonToNbtNode::Null => return Ok(None),
+        JsonToNbtNode::Bool(value) => NbtSummaryValue::Byte(i8::from(value)),
+        JsonToNbtNode::Number(JsonToNbtNumber::Lexeme(lexeme)) => json_number_to_nbtops(lexeme)
+            .map_err(|_| {
+                ProtocolError::InvalidData(format!("JSON number {lexeme} has no JsonOps value"))
+            })?,
+        JsonToNbtNode::Number(JsonToNbtNumber::I64(value)) => narrow_i64_to_nbt(value),
+        JsonToNbtNode::Number(JsonToNbtNumber::U64(value)) => match i64::try_from(value) {
+            Ok(integer) => narrow_i64_to_nbt(integer),
+            Err(_) => narrow_f64_to_nbt(value as f64)?,
+        },
+        JsonToNbtNode::Number(JsonToNbtNumber::F64(value)) => narrow_f64_to_nbt(value)?,
+        JsonToNbtNode::Utf8String(value) => NbtSummaryValue::string(value),
+        JsonToNbtNode::JavaString(value) => NbtSummaryValue::String(value.clone()),
+        JsonToNbtNode::Array(len) => {
+            if len > limits.max_list_items {
+                return Err(ProtocolError::PacketTooLarge(len, limits.max_list_items));
+            }
+            let mut items = Vec::with_capacity(len.min(MAX_NBT_LIST_ITEMS));
+            value.visit_json_nbt_array(|item| {
+                let converted =
+                    convert_json_input_at_depth(item, depth + 1, limits)?.ok_or_else(|| {
+                        ProtocolError::InvalidData(
+                            "null array element has no NBT value representation".to_string(),
+                        )
+                    })?;
+                items.push(converted);
+                Ok(())
+            })?;
+            NbtSummaryValue::List(items)
+        }
+        JsonToNbtNode::Object(len) => {
+            if len > limits.max_compound_entries {
+                return Err(ProtocolError::PacketTooLarge(
+                    len,
+                    limits.max_compound_entries,
+                ));
+            }
+            let cap = len.min(MAX_NBT_COMPOUND_ENTRIES);
+            let fields = if len > 32 {
+                let mut slots: Vec<Option<NbtSummaryEntry>> = Vec::with_capacity(cap);
+                let mut index: std::collections::HashMap<JavaString, usize> =
+                    std::collections::HashMap::with_capacity(cap);
+                value.visit_json_nbt_object(|name, entry_value| {
+                    let Some(converted) =
+                        convert_json_input_at_depth(entry_value, depth + 1, limits)?
+                    else {
+                        if let Some(pos) = index.remove(name.as_ref()) {
+                            slots[pos] = None;
+                        }
+                        return Ok(());
+                    };
+                    if let Some(&pos) = index.get(name.as_ref()) {
+                        if let Some(entry) = slots[pos].as_mut() {
+                            entry.value = converted;
+                        }
+                    } else {
+                        let owned = name.into_owned();
+                        let pos = slots.len();
+                        index.insert(owned.clone(), pos);
+                        slots.push(Some(NbtSummaryEntry {
+                            name: owned,
+                            value: converted,
+                        }));
+                    }
+                    Ok(())
+                })?;
+                slots.into_iter().flatten().collect()
+            } else {
+                let mut fields: Vec<NbtSummaryEntry> = Vec::with_capacity(cap);
+                value.visit_json_nbt_object(|name, entry_value| {
+                    let Some(converted) =
+                        convert_json_input_at_depth(entry_value, depth + 1, limits)?
+                    else {
+                        fields.retain(|field| field.name != *name);
+                        return Ok(());
+                    };
+                    match fields.iter_mut().find(|field| field.name == *name) {
+                        Some(field) => field.value = converted,
+                        None => fields.push(NbtSummaryEntry {
+                            name: name.into_owned(),
+                            value: converted,
+                        }),
+                    }
+                    Ok(())
+                })?;
+                fields
+            };
+            NbtSummaryValue::Compound(fields)
+        }
+    }))
 }
 
 /// The `JsonOps` view of a value, for a component a JSON-only packet carries
@@ -2249,26 +2418,38 @@ mod tests {
     #[test]
     fn json_ops_bridge_preserves_numeric_domains_and_bounds_collections() {
         let value = serde_json::json!({
-            "integer": 42,
+            "byte": 42,
+            "short": 300,
+            "integer": 70_000,
             "long": 4_294_967_296_u64,
-            "fraction": 1.5,
+            "float": 1.5,
+            "double": 1.1,
             "enabled": true,
+            "omitted": null,
             "items": ["a", "b"]
         });
         assert_eq!(
             json_value_to_nbt_summary(&value).unwrap(),
             NbtSummaryValue::Compound(vec![
                 NbtSummaryEntry {
+                    name: "byte".into(),
+                    value: NbtSummaryValue::Byte(42),
+                },
+                NbtSummaryEntry {
+                    name: "double".into(),
+                    value: NbtSummaryValue::Double(1.1_f64.to_bits()),
+                },
+                NbtSummaryEntry {
                     name: "enabled".into(),
                     value: NbtSummaryValue::Byte(1),
                 },
                 NbtSummaryEntry {
-                    name: "fraction".into(),
-                    value: NbtSummaryValue::Double(1.5_f64.to_bits()),
+                    name: "float".into(),
+                    value: NbtSummaryValue::Float(1.5_f32.to_bits()),
                 },
                 NbtSummaryEntry {
                     name: "integer".into(),
-                    value: NbtSummaryValue::Int(42),
+                    value: NbtSummaryValue::Int(70_000),
                 },
                 NbtSummaryEntry {
                     name: "items".into(),
@@ -2281,9 +2462,25 @@ mod tests {
                     name: "long".into(),
                     value: NbtSummaryValue::Long(4_294_967_296),
                 },
+                NbtSummaryEntry {
+                    name: "short".into(),
+                    value: NbtSummaryValue::Short(300),
+                },
             ])
         );
         assert!(json_value_to_nbt_summary(&serde_json::Value::Null).is_err());
+        assert!(json_value_to_nbt_summary(&serde_json::json!([1, null, 2])).is_err());
+        let rounded_one: serde_json::Value =
+            serde_json::from_str("0.99999999999999999").expect("valid JSON float");
+        assert_eq!(
+            json_value_to_nbt_summary(&rounded_one).unwrap(),
+            NbtSummaryValue::Float(1.0_f32.to_bits())
+        );
+        let neg_zero: serde_json::Value = serde_json::from_str("-0.0").expect("valid JSON float");
+        assert_eq!(
+            json_value_to_nbt_summary(&neg_zero).unwrap(),
+            NbtSummaryValue::Float(0.0_f32.to_bits())
+        );
         assert!(matches!(
             json_value_to_nbt_summary(&serde_json::Value::Array(vec![
                 serde_json::Value::Null;
