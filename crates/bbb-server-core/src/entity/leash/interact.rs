@@ -428,12 +428,14 @@ fn interact_leash_inner(
         growth: _,
         spawn_egg,
     } = *env;
-    // ZombieHorse.java:57-60, CamelHusk.java:40-43.
+    // ZombieHorse.java:57-60, CamelHusk.java:40-43, AbstractNautilus.java:391-394.
     if let Some(target) = store.get_mut(target_id).filter(|target| {
         matches!(
             target.entity_type_id(),
             bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ZOMBIE_HORSE_ID
                 | bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_CAMEL_HUSK_ID
+                | bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_NAUTILUS_ID
+                | bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ZOMBIE_NAUTILUS_ID
         )
     }) {
         crate::entity::conversion::set_persistence_required(target);

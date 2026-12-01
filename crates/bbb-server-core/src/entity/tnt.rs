@@ -226,12 +226,13 @@ pub(crate) fn tick(
         // `:108-112`: discard, then explode server-side.
         entity.discard();
         queue_explosion(entity, store, level);
-    } else if {
+    } else {
         // `:114`: `updateFluidInteraction()` on the non-expiring fuse branch.
-        crate::entity::environment::update_fluid_interaction_in_level(entity, store, level)
+        if crate::entity::environment::update_fluid_interaction_in_level(entity, store, level)
             .is_none()
-    } {
-        return false;
+        {
+            return false;
+        }
     }
     // `PrimedTnt.tick` overrides `Entity.tick` outright and never calls
     // `super.tick()`, so `Entity.baseTick` -- and its `checkBelowWorld` -- do

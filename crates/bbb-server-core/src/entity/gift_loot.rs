@@ -36,17 +36,18 @@ pub(crate) fn chicken_ai_step(
 }
 
 /// The scute half of `Armadillo.customServerAiStep` (`Armadillo.java:145-152`):
-/// `shouldDropLoot` (`LivingEntity.java:561-563`) only holds the drop back, the
-/// countdown still resets.
+/// decrements `scuteTime` each tick, and sheds and resets only when
+/// `shouldDropLoot` (`LivingEntity.java:561-563`) passes (adult and `mobDrops`).
 pub(crate) fn armadillo_custom_server_ai_step(
     entity: &mut Entity,
     store: &mut EntityStore,
     level: &mut LevelCtx<'_, '_>,
 ) {
-    if entity.entity_type_id() != VANILLA_ENTITY_TYPE_ARMADILLO_ID || !entity.is_alive() {
+    if entity.entity_type_id() != VANILLA_ENTITY_TYPE_ARMADILLO_ID || !entity.is_alive_with_health()
+    {
         return;
     }
-    let drops = level.mob_drops();
+    let drops = !is_baby(entity) && level.mob_drops();
     count_down(
         entity,
         store,
@@ -89,10 +90,10 @@ fn count_down(
         return;
     };
     *time = time.saturating_sub(1);
-    if *time > 0 {
+    if *time > 0 || !drops {
         return;
     }
-    if drops && drop_gift(entity, store, level, table_id, entity.position(), true) {
+    if drop_gift(entity, store, level, table_id, entity.position(), true) {
         if !entity.is_silent() {
             let random = level.level_random();
             store.play_entity_sound(PendingEntitySound {

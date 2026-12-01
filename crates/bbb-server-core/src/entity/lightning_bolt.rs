@@ -183,12 +183,9 @@ pub(crate) fn tick(
             data.flashes -= 1;
             data.life = 1;
             data.seed = store.random().next_long();
-            if matches!(
-                store.difficulty(),
-                Some(Difficulty::Normal | Difficulty::Hard)
-            ) {
-                spawn_fire(entity, store, level, 0);
-            }
+            // `LightningBolt.tick` (`LightningBolt.java:131-136`): later flashes
+            // call `spawnFire(0)` directly without the initial-strike difficulty gate.
+            spawn_fire(entity, store, level, 0);
         }
     }
 

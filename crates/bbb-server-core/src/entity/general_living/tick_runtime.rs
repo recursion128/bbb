@@ -18,7 +18,7 @@ pub(crate) fn tick(
     entity.tick_creaking_animations();
     crate::entity::endermite::before_super(entity);
     crate::entity::strider::tick_sounds(entity, store);
-    if !crate::entity::strider::tick_environment(entity, level) {
+    if !crate::entity::strider::tick_environment_with_store(entity, Some(store), level) {
         return false;
     }
     tick_creeper_before_super(entity, store, level);

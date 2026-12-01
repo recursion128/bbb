@@ -47,6 +47,12 @@ pub enum EntityCommand {
         source: uuid::Uuid,
         target: uuid::Uuid,
     },
+    /// `Slime.remove` (`Slime.java:204-213`) over `ConversionType.SPLIT_ON_DEATH`
+    /// (`ConversionType.java:139-145`): copy the parent's team to every child.
+    SplitTeam {
+        source: uuid::Uuid,
+        targets: Vec<uuid::Uuid>,
+    },
     MovePlayerByShulker {
         player: uuid::Uuid,
         delta: bbb_protocol::packets::Vec3d,

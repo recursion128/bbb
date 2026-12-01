@@ -177,6 +177,22 @@ impl ServerWorld {
                         .remove_player_from_named_team(&source, &team);
                 }
             }
+            EntityCommand::SplitTeam { source, targets } => {
+                let source = source.to_string();
+                let team = self
+                    .scoreboard
+                    .board()
+                    .players_team(&source)
+                    .map(|team| team.name.clone());
+                if let Some(team) = team {
+                    for target in targets {
+                        self.scoreboard
+                            .add_player_to_team(&target.to_string(), &team);
+                    }
+                    self.scoreboard
+                        .remove_player_from_named_team(&source, &team);
+                }
+            }
             EntityCommand::StartExternalPlayerRide {
                 player_entity_id,
                 vehicle_id,

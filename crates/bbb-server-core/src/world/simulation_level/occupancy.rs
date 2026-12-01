@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 use crate::block_behavior::level::DetectorRailMinecarts;
 use crate::entity::store::EntityBodyReadView;
 use crate::entity::MinecartContainerData;

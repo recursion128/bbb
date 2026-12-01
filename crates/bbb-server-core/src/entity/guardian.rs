@@ -104,7 +104,7 @@ pub(crate) fn custom_server_ai_step(entity: &mut Entity, store: &mut EntityStore
         return;
     }
     // ElderGuardian.java:66-71.
-    if entity.tick_count() % 1200 == 0 {
+    if entity.tick_count().wrapping_add(entity.id()) % 1200 == 0 {
         store.queue_command(crate::entity::EntityCommand::MobSpell(
             crate::entity::ai::mob::ranged::PendingMobSpell::ElderGuardianPulse {
                 source: entity.uuid(),

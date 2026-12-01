@@ -62,19 +62,20 @@ pub(crate) fn tick(
         HitResult::Miss => (entity.position(), Vec3d::default()),
     };
     let orbs = crate::entity::award_experience(store, level.level_random(), location, amount);
-    // `ExperienceOrb(level, pos, roughly, value)` (`ExperienceOrb.java:59-65`):
-    // the orb leaves half its 0.5 size along the rough direction, moving away.
-    if rough.length_sqr() > 0.0 {
-        let offset = rough.normalize().scale(0.25);
-        for id in orbs {
-            if let Some(orb) = store.get_mut(id) {
+    // `ExperienceOrb(level, pos, roughly, value)` (`ExperienceOrb.java:59-68`):
+    // apply the directional offset, then run `unstuckIfPossible` at the final spawn position.
+    let offset = (rough.length_sqr() > 0.0).then(|| rough.normalize().scale(0.25));
+    for id in orbs {
+        if let Some(orb) = store.get_mut(id) {
+            if let Some(offset) = offset {
                 let movement = orb.delta_movement();
                 if rough.x * movement.x + rough.y * movement.y + rough.z * movement.z < 0.0 {
                     orb.set_delta_movement(movement.scale(-1.0));
                 }
                 orb.set_pos(location.plus(offset));
-                store.refile(id);
             }
+            let _ = crate::entity::experience_orb::unstuck_at_spawn(orb, level);
+            store.refile(id);
         }
     }
     entity.discard();

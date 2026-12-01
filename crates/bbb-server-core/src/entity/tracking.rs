@@ -145,25 +145,29 @@ fn encode_position_component(input: f64) -> i64 {
 ///
 /// `Entity.getAddEntityPacket` (`Entity.java:3612-3614`) uses the two-argument
 /// constructor, whose `data` is zero (`ClientboundAddEntityPacket.java:33-35`).
-/// `FallingBlockEntity` is the one override among the kinds this crate holds
-/// and passes `Block.getId(getBlockState())`
+/// `Warden` overrides it to pass `1` while emerging (`Warden.java:137-139`);
+/// `FallingBlockEntity` passes `Block.getId(getBlockState())`
 /// (`FallingBlockEntity.java:339-341`), which is the global block state id;
-/// `Projectile` is the other and passes its owner's entity id
+/// `Projectile` passes its owner's entity id
 /// (`Projectile.java:346-349`), resolved by [`projectile_owner_entity_id`].
 /// `FishingHook` narrows that to its own id when the owner is null
 /// (`FishingHook.java:544-547`), a branch `spawn_fishing_bobber` cannot reach
 /// because a hook is always cast by somebody.
 fn add_entity_data(
-    data: &EntityData,
+    entity: &Entity,
     viewers: &[TrackingViewer],
     entity_ids: &FxHashMap<uuid::Uuid, i32>,
 ) -> i32 {
+    let data = entity.data();
     if data.projectile_owner().is_some() {
         return projectile_owner_entity_id(data, viewers, entity_ids);
     }
     match data {
         EntityData::Player | EntityData::EnderDragonPart => 0,
-        EntityData::GeneralLiving(_) => 0,
+        EntityData::GeneralLiving(_) => i32::from(
+            entity.entity_type_id() == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_WARDEN_ID
+                && entity.pose_id() == bbb_protocol::entity_poses::VANILLA_ENTITY_POSE_EMERGING_ID,
+        ),
         EntityData::FallingBlock(falling) => falling.block_state_id(),
         EntityData::Item(_)
         | EntityData::ExperienceOrb(_)
@@ -843,7 +847,7 @@ impl ServerEntity {
     ) -> Vec<ClientboundPlayPacket> {
         self.send_pairing_data_with_data(
             entity,
-            add_entity_data(entity.data(), viewers, &FxHashMap::default()),
+            add_entity_data(entity, viewers, &FxHashMap::default()),
         )
     }
 

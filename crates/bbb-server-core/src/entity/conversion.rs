@@ -64,11 +64,34 @@ impl CommonMobConversionSnapshot {
     }
 
     pub(crate) fn apply(&self, target: &mut Entity) {
+        self.apply_with_tags(target, crate::registry_tags::RegistryTagSnapshot::builtin());
+    }
+
+    pub(crate) fn apply_with_tags(
+        &self,
+        target: &mut Entity,
+        registry_tags: &crate::registry_tags::RegistryTagSnapshot,
+    ) {
+        let target_resource_id = target.data().entity_resource_id();
         let living = target
             .living_mut()
             .expect("Mob conversion target is living");
+        // `ConversionType.convertCommon` (`ConversionType.java:94-99`): copy
+        // absorption first, then reapply each effect through target-aware
+        // immunity (`LivingEntity.java:993-1022`) and `onEffectStarted`
+        // (`AbsorptionMobEffect.java:22-25`).
         living.set_absorption_amount(self.absorption);
-        living.replace_active_effects(self.effects.iter().cloned());
+        if !crate::entity::living::mob_effects::fixed_add_effect_rejection(target_resource_id) {
+            for effect in self.effects.iter().cloned() {
+                if crate::entity::living::mob_effects::can_be_affected_with_registry_tags(
+                    registry_tags,
+                    target_resource_id,
+                    effect.resource_id(),
+                ) {
+                    living.add_active_effect(effect);
+                }
+            }
+        }
         let zombie_to_zombie = self
             .zombie_phenotype
             .is_some_and(|(baby, can_break_doors)| {
@@ -183,6 +206,14 @@ impl SingleMobConversionSnapshot {
     }
 
     pub(crate) fn apply(&self, target: &mut Entity) {
+        self.apply_with_tags(target, crate::registry_tags::RegistryTagSnapshot::builtin());
+    }
+
+    pub(crate) fn apply_with_tags(
+        &self,
+        target: &mut Entity,
+        registry_tags: &crate::registry_tags::RegistryTagSnapshot,
+    ) {
         target.set_rot(self.y_rot, self.x_rot);
         target.set_delta_movement(self.delta);
         target
@@ -209,7 +240,7 @@ impl SingleMobConversionSnapshot {
         living.y_body_rot = self.y_body_rot;
         target.on_ground = self.on_ground;
         target.set_sleeping_pos(self.sleeping_pos);
-        self.common.apply(target);
+        self.common.apply_with_tags(target, registry_tags);
     }
 }
 

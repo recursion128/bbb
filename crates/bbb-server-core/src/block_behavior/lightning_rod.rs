@@ -17,6 +17,9 @@ const POWERED: &str = "powered";
 const FACING: &str = "facing";
 const WATERLOGGED: &str = "waterlogged";
 
+/// `BlockTags.LIGHTNING_RODS`.
+pub const LIGHTNING_RODS_TAG: &str = "minecraft:lightning_rods";
+
 #[must_use]
 pub fn is_lightning_rod(block_state_id: i32) -> bool {
     block_type_of(block_state_id).and_then(tick_override)

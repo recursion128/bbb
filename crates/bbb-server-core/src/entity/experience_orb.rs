@@ -5,14 +5,8 @@
 //! worth its own module rather than a variant of [`super::item`]:
 //!
 //!
-//! # What this module deliberately does not model
+//! # What this module delegates elsewhere
 //!
-//! * **`moveTowardsClosestSpace`** (`:124-130`). An orb spawned inside a
-//!   block stays there rather than being nudged out.
-//! * **`unstuckIfPossible`** (`:78-84`) needs `Level.findFreePosition`,
-//!   which has no owner here.
-//! * **`applyEffectsFromBlocks`** (`:134`), the `InsideBlockEffectApplier`
-//!   half.
 //! * **`hurtServer`** (`:244-256`) is owned by [`super::damage`].
 
 use crate::world::simulation_level::LevelCtx;
@@ -100,7 +94,7 @@ pub const BLOCK_POS_BELOW_OFFSET: f32 = 0.999_999;
 /// between two orbs.
 pub const TAKE_XP_DELAY: i32 = 2;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct ExperienceOrbData {
     /// `:41`, the counter `:145-148` retires the orb on.
     age: i32,
@@ -115,11 +109,25 @@ pub struct ExperienceOrbData {
     /// `:44`. Transient in vanilla too -- it is not in `addAdditionalSaveData`
     /// -- so a reloaded orb picks a player again on its next tick.
     following_player: Option<uuid::Uuid>,
+    /// Transient flag set on newly spawned orbs until `unstuckIfPossible`
+    /// (`ExperienceOrb.java:66-68`) has run against the live level.
+    needs_spawn_unstuck: bool,
+}
+
+impl PartialEq for ExperienceOrbData {
+    fn eq(&self, other: &Self) -> bool {
+        self.age == other.age
+            && self.health == other.health
+            && self.count == other.count
+            && self.value == other.value
+            && self.following_player == other.following_player
+    }
 }
 
 impl ExperienceOrbData {
     pub(crate) fn restore_command_transients(&mut self, previous: &Self) {
         self.following_player = previous.following_player;
+        self.needs_spawn_unstuck = previous.needs_spawn_unstuck;
     }
 
     /// The field initialisers plus `setValue` (`ExperienceOrb.java:41-43`,
@@ -132,6 +140,7 @@ impl ExperienceOrbData {
             count: DEFAULT_COUNT,
             value,
             following_player: None,
+            needs_spawn_unstuck: true,
         }
     }
 
@@ -144,6 +153,7 @@ impl ExperienceOrbData {
             count,
             value,
             following_player: None,
+            needs_spawn_unstuck: false,
         }
     }
 
@@ -215,6 +225,130 @@ fn no_collision(level: &LevelCtx<'_, '_>, box_to_test: Aabb) -> Option<bool> {
     (!unavailable.get()).then_some(!colliding)
 }
 
+/// `ExperienceOrb(level, pos, roughly, value)` (`ExperienceOrb.java:63-68`, `:78-84`):
+/// if the orb's final spawn box collides with blocks, move it to the closest free
+/// position within `getBoundingBox().getSize()` via `CollisionGetter.findFreePosition`
+/// (`CollisionGetter.java:155-171`).
+pub(crate) fn unstuck_at_spawn(entity: &mut Entity, level: &LevelCtx<'_, '_>) -> bool {
+    let Some(clear) = no_collision(level, entity.bounding_box) else {
+        return false;
+    };
+    if !clear {
+        let bounds = entity.bounding_box;
+        let max_distance = ((bounds.max_x - bounds.min_x)
+            + (bounds.max_y - bounds.min_y)
+            + (bounds.max_z - bounds.min_z))
+            / 3.0;
+        let width = f64::from(entity.bb_width());
+        let height = f64::from(entity.bb_height());
+        let center = Vec3d {
+            x: entity.position().x,
+            y: entity.position().y + height * 0.5,
+            z: entity.position().z,
+        };
+        let Some(free_center) =
+            find_free_position(level, center, max_distance, width, height)
+        else {
+            return false;
+        };
+        if let Some(pos) = free_center {
+            entity.set_pos(Vec3d {
+                x: pos.x,
+                y: pos.y - height * 0.5,
+                z: pos.z,
+            });
+            entity.set_needs_sync(true);
+        }
+    }
+    data_mut(entity).needs_spawn_unstuck = false;
+    true
+}
+
+fn find_free_position(
+    level: &LevelCtx<'_, '_>,
+    center: Vec3d,
+    max_distance: f64,
+    width: f64,
+    height: f64,
+) -> Option<Option<Vec3d>> {
+    let allowed = Aabb::of_size(center, max_distance, max_distance, max_distance);
+    let search = allowed.inflate(width, height, width);
+    let unavailable = Cell::new(false);
+    let mut blocked = Vec::new();
+    let _ = visit_block_collisions_with_scratch(
+        search,
+        |pos| {
+            level.is_moving_piston_at(pos).unwrap_or_else(|| {
+                unavailable.set(true);
+                false
+            })
+        },
+        |pos, out| {
+            let start = out.len();
+            if level.push_block_collision_boxes_empty(pos, out).is_none() {
+                out.truncate(start);
+                unavailable.set(true);
+            }
+        },
+        |_, shape| {
+            if shape.intersects(search) {
+                blocked.push(shape.inflate(width * 0.5, height * 0.5, width * 0.5));
+            }
+            true
+        },
+    );
+    if unavailable.get() {
+        return None;
+    }
+    let cuts = |min: f64, max: f64, edges: &dyn Fn(&Aabb) -> [f64; 2]| {
+        let mut cuts = vec![min, max];
+        cuts.extend(
+            blocked
+                .iter()
+                .flat_map(edges)
+                .filter(|cut| *cut > min && *cut < max),
+        );
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        cuts
+    };
+    let xs = cuts(allowed.min_x, allowed.max_x, &|b| [b.min_x, b.max_x]);
+    let ys = cuts(allowed.min_y, allowed.max_y, &|b| [b.min_y, b.max_y]);
+    let zs = cuts(allowed.min_z, allowed.max_z, &|b| [b.min_z, b.max_z]);
+    let mut best: Option<(f64, Vec3d)> = None;
+    for x in xs.windows(2) {
+        for y in ys.windows(2) {
+            for z in zs.windows(2) {
+                let mid = Vec3d {
+                    x: (x[0] + x[1]) * 0.5,
+                    y: (y[0] + y[1]) * 0.5,
+                    z: (z[0] + z[1]) * 0.5,
+                };
+                if blocked.iter().any(|b| {
+                    b.min_x < mid.x
+                        && mid.x < b.max_x
+                        && b.min_y < mid.y
+                        && mid.y < b.max_y
+                        && b.min_z < mid.z
+                        && mid.z < b.max_z
+                }) {
+                    continue;
+                }
+                let point = Vec3d {
+                    x: center.x.clamp(x[0], x[1]),
+                    y: center.y.clamp(y[0], y[1]),
+                    z: center.z.clamp(z[0], z[1]),
+                };
+                let distance = point.distance_to_sqr(center);
+                if best.is_none_or(|(nearest, _)| distance < nearest) {
+                    best = Some((distance, point));
+                }
+            }
+        }
+    }
+    Some(best.map(|(_, point)| point))
+}
+
 ///
 /// The store is threaded in for the same reason [`super::item`]'s tick takes
 /// one: `scanForMerges` (`:179-185`) reads and writes *other* orbs.
@@ -223,6 +357,12 @@ pub(crate) fn tick(
     store: &mut EntityStore,
     level: &mut LevelCtx<'_, '_>,
 ) -> bool {
+    if data(entity).needs_spawn_unstuck {
+        if !unstuck_at_spawn(entity, level) {
+            return false;
+        }
+        store.refile_detached(entity);
+    }
     // `:103-105` is the client interpolation and the client-only first-tick
     // return; the server always takes the `else` at `:106`.
     // `:107`, `Entity.tick` over `baseTick`.
@@ -600,7 +740,8 @@ pub fn spawn_experience_orb(store: &mut EntityStore, position: Vec3d, value: i32
         EntityData::ExperienceOrb(ExperienceOrbData::new(value)),
         |entity| {
             entity.set_rot(y_rot, 0.0);
-            // `:65`. `:66-68` is `unstuckIfPossible`, which has no owner here.
+            // `:65`; `:66-68` (`unstuckIfPossible`) runs at spawn when a level is
+            // available or at the start of the orb's first live tick.
             entity.set_delta_movement(Vec3d {
                 x: delta_x,
                 y: delta_y,

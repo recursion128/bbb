@@ -291,7 +291,7 @@ impl TrackedEntity {
         if added.is_empty() {
             return;
         }
-        let data = add_entity_data(entity.data(), level.sessions, level.entity_ids);
+        let data = add_entity_data(entity, level.sessions, level.entity_ids);
         let mut packets = self.server_entity.send_pairing_data_with_data(entity, data);
         if !self.last_passengers.is_empty() {
             packets.push(ClientboundPlayPacket::SetPassengers(SetPassengers {

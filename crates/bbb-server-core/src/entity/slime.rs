@@ -111,6 +111,7 @@ pub(crate) fn split_on_removal(source: &Entity, store: &mut EntityStore) {
     };
     let width_offset = source.bb_width() / 2.0;
     let half_size = size / 2;
+    let mut children = Vec::with_capacity(count);
     for index in 0..count {
         let uuid = store.next_uuid();
         let data = GeneralLivingData::new(source.entity_type_id()).expect("slime entity type");
@@ -138,6 +139,15 @@ pub(crate) fn split_on_removal(source: &Entity, store: &mut EntityStore) {
                 },
             )
             .expect("fresh split child is admitted");
+        children.push(uuid);
+    }
+    if !children.is_empty() {
+        // `Slime.remove` (`Slime.java:204-213`) preserves the parent's scoreboard
+        // team on every split child via `ConversionType.SPLIT_ON_DEATH`.
+        store.queue_command(crate::entity::EntityCommand::SplitTeam {
+            source: source.uuid(),
+            targets: children,
+        });
     }
 }
 

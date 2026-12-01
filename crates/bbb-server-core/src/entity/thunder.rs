@@ -51,13 +51,17 @@ pub(crate) fn tick_thunder_after_roll(
         return None;
     }
     let effective_difficulty = difficulty_at(level, pos)?;
+    // `ServerLevel.tickThunder` (`ServerLevel.java:538-540`): exclude traps above `#minecraft:lightning_rods`.
     let is_trap = conditions.spawn_mobs
         && level.level_random().next_double() < f64::from(effective_difficulty) * 0.01
-        && !crate::block_behavior::lightning_rod::is_lightning_rod(level.block_state(BlockPos {
-            x: pos.x,
-            y: pos.y - 1,
-            z: pos.z,
-        }));
+        && !level.block_state_in_tag(
+            level.block_state(BlockPos {
+                x: pos.x,
+                y: pos.y - 1,
+                z: pos.z,
+            }),
+            crate::block_behavior::lightning_rod::LIGHTNING_RODS_TAG,
+        );
     let trap_horse_entity_id = if is_trap {
         spawn_trap_horse(store, pos)
     } else {

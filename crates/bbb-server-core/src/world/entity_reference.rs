@@ -19,6 +19,17 @@ impl ServerWorld {
         self.connection_of(uuid)
     }
 
+    /// `EntityGetter.getPlayerByUUID` (`EntityGetter.java:113-121`): resolves
+    /// the player only when they are currently in `dimension`.
+    pub(in crate::world) fn player_in_level(
+        &self,
+        dimension: &LevelId,
+        uuid: Uuid,
+    ) -> Option<ConnectionId> {
+        self.connection_of(uuid)
+            .filter(|&id| self.levels.player(id).is_some_and(|player| &player.dimension == dimension))
+    }
+
     /// The other arm, over `ServerLevel.getEntityInAnyDimension`
     /// (`ServerLevel.java:1378-1394`): the holder's own level answers first and
     /// every other level is walked after it. Vanilla walks `getAllLevels()` in

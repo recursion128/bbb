@@ -275,7 +275,11 @@ impl ServerWorld {
                 VANILLA_ENTITY_TYPE_ZOMBIE_VILLAGER_ID,
                 snapshot.position(),
             )?;
-            snapshot.apply(&mut tree);
+            let tags = runtime
+                .chunks
+                .registry_tags()
+                .unwrap_or_else(|| crate::registry_tags::RegistryTagSnapshot::builtin());
+            snapshot.apply_with_tags(&mut tree, tags);
             let _ = finalize_spawn(
                 runtime,
                 &mut tree,
@@ -335,7 +339,11 @@ impl ServerWorld {
                     VANILLA_ENTITY_TYPE_VILLAGER_ID,
                     snapshot.position(),
                 )?;
-                snapshot.apply(&mut tree);
+                let tags = runtime
+                    .chunks
+                    .registry_tags()
+                    .unwrap_or_else(|| crate::registry_tags::RegistryTagSnapshot::builtin());
+                snapshot.apply_with_tags(&mut tree, tags);
                 let source = runtime.entities.get(zombie_villager_id)?;
                 carry_villager_record(source, &mut tree, runtime.entities.item_resolver());
                 crate::entity::mob_death_loot::move_bound_gear_to_inventory(
@@ -359,8 +367,10 @@ impl ServerWorld {
                 );
                 Some((villager_id, cure.starter(), silent, pos))
             })??;
+        // `ZombieVillager.finishConversion` (`ZombieVillager.java:261-267`) uses
+        // `level.getPlayerByUUID`, crediting the starter only in the conversion level.
         if let Some((connection_id, player)) =
-            starter.and_then(|uuid| Some((self.player_reference(uuid)?, uuid)))
+            starter.and_then(|uuid| Some((self.player_in_level(dimension, uuid)?, uuid)))
         {
             let zombie = self.killed_entity_of_stored(dimension, zombie_villager_id);
             let villager = self.killed_entity_of_stored(dimension, villager_id);

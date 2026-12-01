@@ -87,7 +87,39 @@ impl StriderState {
     }
 }
 
-fn is_warm(entity: &Entity, level: &LevelCtx<'_, '_>) -> Option<bool> {
+fn on_warm_strider(
+    entity: &Entity,
+    store: Option<&super::EntityStore>,
+    level: &LevelCtx<'_, '_>,
+) -> bool {
+    let Some(store) = store else {
+        return false;
+    };
+    let Some(vehicle_id) = store.vehicle(entity.id()) else {
+        return false;
+    };
+    let Some(vehicle) = store
+        .get(vehicle_id)
+        .or_else(|| level.detached_entity(vehicle_id))
+    else {
+        return false;
+    };
+    matches!(
+        vehicle.data(),
+        EntityData::GeneralLiving(data)
+            if data.strider_state().is_some_and(|state| !state.suffocating())
+    )
+}
+
+fn is_warm(
+    entity: &Entity,
+    store: Option<&super::EntityStore>,
+    level: &LevelCtx<'_, '_>,
+) -> Option<bool> {
+    // `Strider.tick` (`Strider.java:295-303`): warm blocks, lava contact, or riding a warm strider.
+    if on_warm_strider(entity, store, level) {
+        return Some(true);
+    }
     for pos in [entity.block_position(), entity.on_pos_legacy()] {
         if block_state_tag_membership(
             level,
@@ -100,14 +132,23 @@ fn is_warm(entity: &Entity, level: &LevelCtx<'_, '_>) -> Option<bool> {
     fluid_contact(entity, level, FluidTag::Lava).known()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn tick_environment(entity: &mut Entity, level: &LevelCtx<'_, '_>) -> bool {
+    tick_environment_with_store(entity, None, level)
+}
+
+pub(crate) fn tick_environment_with_store(
+    entity: &mut Entity,
+    store: Option<&super::EntityStore>,
+    level: &LevelCtx<'_, '_>,
+) -> bool {
     let EntityData::GeneralLiving(data) = entity.data() else {
         return true;
     };
     if data.strider_state().is_none() || data.is_no_ai() {
         return true;
     }
-    let Some(warm) = is_warm(entity, level) else {
+    let Some(warm) = is_warm(entity, store, level) else {
         return false;
     };
     if entity.living().is_none_or(|living| {

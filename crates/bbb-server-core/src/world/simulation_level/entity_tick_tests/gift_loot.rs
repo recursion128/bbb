@@ -120,19 +120,31 @@ fn baby_and_jockey_chickens_hold_their_eggs() {
 }
 
 #[test]
-fn adult_and_baby_armadillos_shed_a_scute() {
-    for age in [0, -24000] {
-        let (mut world, id) = fixture(
-            VANILLA_ENTITY_TYPE_ARMADILLO_ID,
-            &[
-                ("scute_time", NbtSummaryValue::Int(1)),
-                ("Age", NbtSummaryValue::Int(age)),
-            ],
-        );
-        world.tick(Vec::new());
-        assert_eq!(items(&world), ["minecraft:armadillo_scute"], "age {age}");
-        assert!((6000..12000).contains(&int_field(&world, id, "scute_time")));
-    }
+fn adult_armadillos_shed_a_scute_and_babies_hold_the_timer() {
+    let (mut world, id) = fixture(
+        VANILLA_ENTITY_TYPE_ARMADILLO_ID,
+        &[
+            ("scute_time", NbtSummaryValue::Int(1)),
+            ("Age", NbtSummaryValue::Int(0)),
+        ],
+    );
+    world.tick(Vec::new());
+    assert_eq!(items(&world), ["minecraft:armadillo_scute"]);
+    assert!((6000..12000).contains(&int_field(&world, id, "scute_time")));
+
+    let (mut world, id) = fixture(
+        VANILLA_ENTITY_TYPE_ARMADILLO_ID,
+        &[
+            ("scute_time", NbtSummaryValue::Int(2)),
+            ("Age", NbtSummaryValue::Int(-24000)),
+        ],
+    );
+    world.tick(Vec::new());
+    assert!(items(&world).is_empty());
+    assert_eq!(int_field(&world, id, "scute_time"), 1);
+    world.tick(Vec::new());
+    assert!(items(&world).is_empty());
+    assert_eq!(int_field(&world, id, "scute_time"), 0);
 }
 
 #[test]
