@@ -935,6 +935,8 @@ impl ItemRuntimeWorldDefaults {
         world.set_brewing_ingredient_item_ids(self.brewing_ingredient_item_ids);
         world.set_enchantment_lapis_lazuli_item_ids(self.enchantment_lapis_lazuli_item_ids);
         world.set_cartography_additional_items(self.cartography_additional_items);
+        // Pre-`UpdateTags` fallback; synchronized `#minecraft:freeze_immune_wearables`
+        // takes precedence at runtime (`LivingEntity.java:3861-3873`).
         world.set_freeze_immune_wearable_item_ids(self.freeze_immune_wearable_item_ids);
         world.set_powder_snow_walkable_foot_item_ids(self.powder_snow_walkable_foot_item_ids);
         Ok(())

@@ -1,5 +1,5 @@
 use bbb_client_render::{CameraHurtEffect, CameraPose};
-use bbb_client_world::{BlockPos, TerrainFluidKind, TerrainFluidState, WorldStore};
+use bbb_client_world::{BlockPos, TerrainFluidState, WorldStore};
 use glam::Vec3;
 
 pub(crate) const VANILLA_DEFAULT_CAMERA_FOV_DEGREES: f32 = 70.0;
@@ -186,7 +186,7 @@ pub(crate) fn camera_fluid_in_camera(
     let mut block = world.block_view(pos);
     if let Some(water) = block
         .and_then(|block| block.fluid)
-        .filter(|fluid| fluid.kind == TerrainFluidKind::Water)
+        .filter(|fluid| world.fluid_is_in_water_tag(*fluid))
     {
         if f64::from(eye.y) < f64::from(pos.y) + camera_fluid_height_at(world, pos, water) {
             return CameraFluid::Water;
@@ -240,7 +240,7 @@ pub(crate) fn camera_fluid_in_camera(
         let Some(sample) = block else { continue };
         if let Some(lava) = sample
             .fluid
-            .filter(|fluid| fluid.kind == TerrainFluidKind::Lava)
+            .filter(|fluid| world.fluid_is_in_lava_tag(*fluid))
         {
             if f64::from(point.y) <= f64::from(pos.y) + camera_fluid_height_at(world, pos, lava) {
                 return CameraFluid::Lava;
@@ -332,5 +332,101 @@ mod tests {
         }
         let restored = state.frame(None, CameraFluid::None, 1.0);
         assert!((restored.world_degrees - VANILLA_DEFAULT_CAMERA_FOV_DEGREES).abs() < 0.05);
+    }
+
+    #[test]
+    fn camera_fluid_in_camera_honors_live_fluid_tags() {
+        let mut world = WorldStore::new();
+        let water_state_id = bbb_client_world::BlockStateRegistry::vanilla_26_1()
+            .find_by_name_and_properties(
+                "minecraft:water",
+                &std::collections::BTreeMap::from([("level".to_string(), "0".to_string())]),
+            )
+            .unwrap()
+            .id;
+        let air_state_id = bbb_client_world::vanilla_air_block_state_id();
+        let section_count = world.dimension().section_count();
+        let sections = (0..section_count)
+            .map(|_| {
+                std::sync::Arc::new(bbb_client_world::ChunkSection {
+                    non_empty_block_count: 0,
+                    fluid_count: 0,
+                    block_states: bbb_client_world::PalettedContainerData {
+                        domain: bbb_client_world::PaletteDomain::BlockStates,
+                        bits_per_entry: 0,
+                        palette_kind: bbb_client_world::PaletteKind::SingleValue,
+                        palette_global_ids: vec![air_state_id],
+                        packed_data: Vec::new(),
+                        entry_count: 4096,
+                    },
+                    biomes: bbb_client_world::PalettedContainerData {
+                        domain: bbb_client_world::PaletteDomain::Biomes,
+                        bits_per_entry: 0,
+                        palette_kind: bbb_client_world::PaletteKind::SingleValue,
+                        palette_global_ids: vec![0],
+                        packed_data: Vec::new(),
+                        entry_count: 64,
+                    },
+                })
+            })
+            .collect();
+        world.insert_decoded_chunk(bbb_client_world::ChunkColumn {
+            pos: bbb_client_world::ChunkPos { x: 0, z: 0 },
+            state: bbb_client_world::ChunkState::Decoded,
+            sections,
+            block_entities: std::sync::Arc::default(),
+            heightmaps: Vec::new(),
+            light: bbb_client_world::LightData::default(),
+        });
+        assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+            pos: bbb_protocol::packets::BlockPos { x: 0, y: 1, z: 0 },
+            block_state_id: water_state_id,
+        }));
+        let camera = CameraPose {
+            position: [0.5, 1.2, 0.5],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        };
+        assert_eq!(
+            camera_fluid_in_camera(&world, camera, [1280, 720], 70.0),
+            CameraFluid::Water
+        );
+
+        // Removing water from `#minecraft:water` clears underwater fog/FOV detection.
+        world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:fluid".to_string(),
+                tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:water".to_string(),
+                    entries: Vec::new(),
+                }],
+            }],
+        });
+        assert_eq!(
+            camera_fluid_in_camera(&world, camera, [1280, 720], 70.0),
+            CameraFluid::None
+        );
+
+        // Adding water source (holder id 2) to `#minecraft:lava` classifies it as Lava.
+        world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:fluid".to_string(),
+                tags: vec![
+                    bbb_protocol::packets::TagNetworkPayload {
+                        tag: "minecraft:water".to_string(),
+                        entries: Vec::new(),
+                    },
+                    bbb_protocol::packets::TagNetworkPayload {
+                        tag: "minecraft:lava".to_string(),
+                        entries: vec![2],
+                    },
+                ],
+            }],
+        });
+        assert_eq!(
+            camera_fluid_in_camera(&world, camera, [1280, 720], 70.0),
+            CameraFluid::Lava
+        );
     }
 }

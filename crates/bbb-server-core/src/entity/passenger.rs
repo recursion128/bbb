@@ -5,7 +5,7 @@ use bbb_protocol::packets::Vec3d;
 
 use crate::entity::portal::PortalTransitionRequest;
 use crate::entity::store::{EntityBodyReadView, EntityStore};
-use crate::entity::{Entity, EntityData};
+use crate::entity::{Entity, EntityData, EntityRegistryTagView};
 
 mod crystal_contact;
 pub use crystal_contact::PendingCrystalContactTick;
@@ -139,6 +139,7 @@ pub struct EntityTickContinuation {
     tasks: VecDeque<TickTask>,
     visited: BTreeSet<i32>,
     world_callbacks: bool,
+    registry_tags: EntityRegistryTagView,
 }
 
 /// One entity-root tick, either complete or paused at a Nether transition.
@@ -261,20 +262,21 @@ fn tick_root_with_callbacks(
                 Ok(outcome) => outcome,
                 Err(()) => return EntityTickOutcome::Refused,
             };
-        let solo_continuation = || {
+        let solo_continuation = |level: &LevelCtx<'_, '_>| {
             let mut visited = BTreeSet::new();
             visited.insert(id);
             EntityTickContinuation {
                 tasks: VecDeque::new(),
                 visited,
                 world_callbacks,
+                registry_tags: level.capture_registry_tags(),
             }
         };
         if let Some(contact) = contact {
             return EntityTickOutcome::CrystalContact(Box::new(PendingCrystalContactTick::new(
                 contact,
                 task,
-                solo_continuation(),
+                solo_continuation(level),
                 true,
             )));
         }
@@ -285,11 +287,11 @@ fn tick_root_with_callbacks(
             return EntityTickOutcome::Portal(PendingPortalEntityTick::new(
                 portal_request,
                 task,
-                solo_continuation(),
+                solo_continuation(level),
             ));
         }
         if store.get(id).is_some() && !store.passengers(id).is_empty() {
-            let mut continuation = solo_continuation();
+            let mut continuation = solo_continuation(level);
             finish_tick_member(store, task, &mut continuation);
             return tick_segment(store, level, continuation);
         }
@@ -303,6 +305,7 @@ fn tick_root_with_callbacks(
         }]),
         visited: BTreeSet::new(),
         world_callbacks,
+        registry_tags: level.capture_registry_tags(),
     };
     tick_segment(store, level, continuation)
 }
@@ -403,7 +406,7 @@ fn tick_tasks(
         if let Some(vehicle_id) = vehicle_id {
             if continuation.visited.contains(&id)
                 || store.valid_vehicle(id) != Some(vehicle_id)
-                || passenger_placement(store, vehicle_id, id).is_none()
+                || passenger_placement(store, vehicle_id, id, &continuation.registry_tags).is_none()
                 || store.get(id).is_none()
             {
                 store.stop_invalid_riding(id);
@@ -461,7 +464,9 @@ fn finish_tick_member(
     }
     if let Some(vehicle_id) = vehicle_id {
         if store.valid_vehicle(id) == Some(vehicle_id) {
-            let Some(placement) = passenger_placement(store, vehicle_id, id) else {
+            let Some(placement) =
+                passenger_placement(store, vehicle_id, id, &continuation.registry_tags)
+            else {
                 store.stop_invalid_riding(id);
                 return;
             };
@@ -485,6 +490,7 @@ fn passenger_placement(
     store: &EntityStore,
     vehicle_id: i32,
     passenger_id: i32,
+    registry_tags: &EntityRegistryTagView,
 ) -> Option<vehicle_geometry::PassengerPlacement> {
     let vehicle = store.get(vehicle_id)?;
     let passenger = store.get(passenger_id)?;
@@ -496,5 +502,6 @@ fn passenger_placement(
         passenger_index,
         passengers.len(),
         store.game_time(),
+        registry_tags,
     )
 }

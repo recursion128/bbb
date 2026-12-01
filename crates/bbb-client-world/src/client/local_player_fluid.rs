@@ -8,6 +8,52 @@ use crate::{BlockPos, BlockView, TerrainFluidKind, TerrainFluidState, WorldStore
 const FLUID_INTERACTION_BOX_DEFLATE: f64 = bbb_facts::fluid::FLUID_BOX_MARGIN;
 const BUBBLE_COLUMN_SAMPLE_VERTICAL_INFLATE: f64 = -0.4;
 const BUBBLE_COLUMN_SAMPLE_DEFLATE: f64 = 1.0e-6;
+const VANILLA_FLUID_FLOWING_WATER_ID: i32 = 1;
+const VANILLA_FLUID_WATER_ID: i32 = 2;
+const VANILLA_FLUID_FLOWING_LAVA_ID: i32 = 3;
+const VANILLA_FLUID_LAVA_ID: i32 = 4;
+
+fn terrain_fluid_holder_id(fluid: TerrainFluidState) -> i32 {
+    let is_source = fluid.amount == 8 && !fluid.falling;
+    match (fluid.kind, is_source) {
+        (TerrainFluidKind::Water, false) => VANILLA_FLUID_FLOWING_WATER_ID,
+        (TerrainFluidKind::Water, true) => VANILLA_FLUID_WATER_ID,
+        (TerrainFluidKind::Lava, false) => VANILLA_FLUID_FLOWING_LAVA_ID,
+        (TerrainFluidKind::Lava, true) => VANILLA_FLUID_LAVA_ID,
+    }
+}
+
+impl WorldStore {
+    /// Checks synchronized `minecraft:fluid` tag membership (`FluidState.is(tag)`),
+    /// falling back to the fluid's built-in family only when the server has not
+    /// synchronized `tag`.
+    pub fn fluid_is_in_tag(&self, fluid: TerrainFluidState, tag: &str) -> bool {
+        if self
+            .registries()
+            .holder_ids_for_tag("minecraft:fluid", tag)
+            .is_some()
+        {
+            return self.registries().holder_is_in_tag(
+                "minecraft:fluid",
+                tag,
+                terrain_fluid_holder_id(fluid),
+            );
+        }
+        match tag {
+            "minecraft:water" => fluid.kind == TerrainFluidKind::Water,
+            "minecraft:lava" => fluid.kind == TerrainFluidKind::Lava,
+            _ => false,
+        }
+    }
+
+    pub fn fluid_is_in_water_tag(&self, fluid: TerrainFluidState) -> bool {
+        self.fluid_is_in_tag(fluid, "minecraft:water")
+    }
+
+    pub fn fluid_is_in_lava_tag(&self, fluid: TerrainFluidState) -> bool {
+        self.fluid_is_in_tag(fluid, "minecraft:lava")
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct EntityFluidContactState {
@@ -152,7 +198,7 @@ fn eye_in_water_in_bounds(world: &WorldStore, bounds: WorldCollisionBox, eye: [f
         .min(block_floor(eye[1]));
     (min_y..=max_y).any(|y| {
         contact_fluid_at(world, BlockPos { x, y, z }, bounds.min[1])
-            .is_some_and(|(fluid, top)| fluid.kind == TerrainFluidKind::Water && eye[1] <= top)
+            .is_some_and(|(fluid, top)| world.fluid_is_in_water_tag(fluid) && eye[1] <= top)
     })
 }
 
@@ -275,10 +321,17 @@ fn fluid_contact_in_bounds(
             let Some((fluid, height)) = world.fluid_state_and_height_at(pos) else {
                 return Some(None);
             };
-            Some(Some((
-                crate::fluid::to_facts_fluid_kind(fluid.kind),
-                height,
-            )))
+            // Vanilla `EntityFluidInteraction.getTrackerFor`
+            // (`EntityFluidInteraction.java:121-130`) classifies fluids by
+            // live `FluidTags.WATER` and `FluidTags.LAVA` membership.
+            let tagged_kind = if world.fluid_is_in_water_tag(fluid) {
+                bbb_facts::fluid::FluidKind::Water
+            } else if world.fluid_is_in_lava_tag(fluid) {
+                bbb_facts::fluid::FluidKind::Lava
+            } else {
+                return Some(None);
+            };
+            Some(Some((tagged_kind, height)))
         },
         |[x, y, z], _| {
             let pos = BlockPos { x, y, z };

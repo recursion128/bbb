@@ -743,7 +743,7 @@ impl WorldStore {
             .collect::<rustc_hash::FxHashMap<_, _>>();
         let mut abstract_arrow_collision_batch = self
             .entities
-            .abstract_arrow_collision_batch(&spectator_player_uuids);
+            .abstract_arrow_collision_batch(&spectator_player_uuids, &self.registries);
         abstract_arrow_collision_batch.update_item_hurt_clients(|entity_id| {
             self.item_entity_accepts_projectile_hurt_client(entity_id)
         });
@@ -793,6 +793,7 @@ impl WorldStore {
                 &client_movement_world_fact_position_by_id,
                 &client_movement_collision_free_by_id,
                 &spectator_player_uuids,
+                &self.registries,
                 lava_current_scale,
                 game_time,
             )

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bbb_protocol::packets::Vec3d;
 
 use super::vehicle_geometry;
-use crate::entity::{store::EntityStore, Entity};
+use crate::entity::{store::EntityStore, Entity, EntityRegistryTagView};
 
 #[derive(Debug, Clone)]
 struct Identity {
@@ -25,6 +25,7 @@ pub struct TeleportTree {
     player_snaps: Vec<ExternalPlayerSnap>,
     apply_order: Vec<i32>,
     next_step: usize,
+    registry_tags: EntityRegistryTagView,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +60,15 @@ impl TeleportTree {
     pub fn capture_with_players(
         body: &Entity,
         store: &EntityStore,
+        player: impl FnMut(i32) -> Option<ExternalPlayerTeleportBody>,
+    ) -> Option<Self> {
+        Self::capture_with_players_and_tags(body, store, EntityRegistryTagView::Builtin26_1, player)
+    }
+
+    pub fn capture_with_players_and_tags(
+        body: &Entity,
+        store: &EntityStore,
+        registry_tags: EntityRegistryTagView,
         mut player: impl FnMut(i32) -> Option<ExternalPlayerTeleportBody>,
     ) -> Option<Self> {
         store.checked_same_vehicle(body, body.id())?;
@@ -83,6 +93,7 @@ impl TeleportTree {
             player_snaps: Vec::new(),
             apply_order: Vec::new(),
             next_step: 0,
+            registry_tags,
         };
         let mut pending = vec![body.id()];
         while let Some(id) = pending.pop() {
@@ -106,6 +117,7 @@ impl TeleportTree {
                         body.scale,
                         body.pose_id,
                         0,
+                        &tree.registry_tags,
                     )?;
                     tree.external.insert(*child, body);
                 } else {
@@ -115,6 +127,7 @@ impl TeleportTree {
                         index,
                         children.len(),
                         0,
+                        &tree.registry_tags,
                     )?;
                 }
             }
@@ -183,6 +196,7 @@ impl TeleportTree {
                             player.scale,
                             player.pose_id,
                             game_time,
+                            &self.registry_tags,
                         )?,
                     });
                     continue;
@@ -193,6 +207,7 @@ impl TeleportTree {
                     index,
                     children.len(),
                     game_time,
+                    &self.registry_tags,
                 )?;
                 if placement.apply_snap(self.entities.get_mut(child)?) {
                     self.rotated.insert(*child);

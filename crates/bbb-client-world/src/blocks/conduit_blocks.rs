@@ -10,7 +10,7 @@
 use crate::chunks::BlockFamily;
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockPos, ChunkColumn, TerrainFluidKind, WorldStore};
+use crate::{BlockPos, ChunkColumn, WorldStore};
 
 /// Vanilla `ConduitBlockEntity.ROTATION_SPEED`.
 const CONDUIT_ROTATION_SPEED: f32 = -0.0375;
@@ -246,9 +246,11 @@ impl WorldStore {
     }
 
     fn is_water_at(&self, pos: BlockPos) -> bool {
+        // Vanilla `LevelReader.isWaterAt` (`LevelReader.java:137-139`) checks
+        // live `FluidTags.WATER` membership.
         self.block_view(pos)
             .and_then(|probe| probe.fluid)
-            .is_some_and(|fluid| fluid.kind == TerrainFluidKind::Water)
+            .is_some_and(|fluid| self.fluid_is_in_water_tag(fluid))
     }
 }
 
@@ -457,5 +459,31 @@ mod tests {
             world.conduit_model_source_states(0.25)[0].active_rotation_radians,
             0.0
         );
+    }
+
+    #[test]
+    fn shape_refresh_honors_live_water_fluid_tag() {
+        let mut world = world_with_air_chunk();
+        let pos = BlockPos { x: 5, y: 5, z: 5 };
+        fill_activating_water(&mut world, pos);
+        fill_full_conduit_frame(&mut world, pos);
+        set_conduit(&mut world, pos);
+        world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:fluid".to_string(),
+                tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:water".to_string(),
+                    entries: Vec::new(),
+                }],
+            }],
+        });
+        world.apply_world_time(PlayTime {
+            game_time: 40,
+            clock_updates: Vec::new(),
+        });
+
+        world.advance_conduit_ticks(1);
+
+        assert!(!world.conduit_block_states()[0].is_active);
     }
 }

@@ -37,7 +37,7 @@ use super::schema::{
     vanilla_entity_metadata_type_accepts_projectile_hurt_client,
     vanilla_entity_metadata_type_block_effect_tick_policy,
     vanilla_entity_metadata_type_client_movement_policy, vanilla_entity_metadata_type_is_living,
-    vanilla_entity_metadata_type_is_pickable,
+    vanilla_entity_metadata_type_is_pickable, vanilla_entity_metadata_type_is_projectile,
     vanilla_entity_metadata_wither_skull_dangerous_accessor_for_entity_type,
     VanillaEntityClientMovementPolicy,
 };
@@ -647,6 +647,7 @@ impl EntityStore {
         world_fact_position_by_id: &HashMap<i32, EntityVec3, S2>,
         collision_free_by_id: &HashMap<i32, bool, S3>,
         spectator_player_uuids: &HashSet<uuid::Uuid, S4>,
+        registries: &crate::RegistrySet,
         lava_current_scale: f64,
         game_time: i64,
     ) -> Vec<EntityClientMovementCollisionInput> {
@@ -663,7 +664,7 @@ impl EntityStore {
                 })
         };
         let fishing_hook_targets = if fishing_hook_needs_targets {
-            self.projectile_targets(spectator_player_uuids)
+            self.projectile_targets(spectator_player_uuids, registries)
         } else {
             Default::default()
         };
@@ -943,6 +944,7 @@ impl EntityStore {
     fn projectile_targets<S: BuildHasher>(
         &self,
         spectator_player_uuids: &HashSet<uuid::Uuid, S>,
+        registries: &crate::RegistrySet,
     ) -> Vec<EntityProjectileTarget> {
         let mut targets = Vec::new();
         // Dragon parts follow every tracked entity, in their dragon's order.
@@ -1016,11 +1018,22 @@ impl EntityStore {
                 bounds,
                 alive,
                 pickable,
-                deflects_projectiles: vanilla_entity_type_deflects_projectiles(
+                // Vanilla `Entity.deflection` (`Entity.java:3419-3421`) and
+                // `Projectile.onHit` (`Projectile.java:295-297`) query live
+                // `#minecraft:deflects_projectiles` and `#minecraft:redirectable_projectile`.
+                deflects_projectiles: entity_type_is_in_tag(
+                    registries,
                     identity.entity_type_id,
+                    "minecraft:deflects_projectiles",
+                    vanilla_entity_type_deflects_projectiles,
                 ),
-                redirectable_projectile: vanilla_entity_type_is_redirectable_projectile(
+                redirectable_projectile: vanilla_entity_metadata_type_is_projectile(
                     identity.entity_type_id,
+                ) && entity_type_is_in_tag(
+                    registries,
+                    identity.entity_type_id,
+                    "minecraft:redirectable_projectile",
+                    vanilla_entity_type_is_redirectable_projectile,
                 ),
                 hurt_client: vanilla_entity_metadata_type_accepts_projectile_hurt_client(
                     identity.entity_type_id,
@@ -1074,6 +1087,7 @@ impl EntityStore {
     pub(crate) fn abstract_arrow_collision_batch<S: BuildHasher>(
         &self,
         spectator_player_uuids: &HashSet<uuid::Uuid, S>,
+        registries: &crate::RegistrySet,
     ) -> EntityAbstractArrowCollisionBatch {
         let outside_owner_by_id =
             self.projectile_outside_owner_collision_by_id(spectator_player_uuids);
@@ -1141,7 +1155,7 @@ impl EntityStore {
             });
         }
         let targets = if !sources.is_empty() {
-            self.projectile_targets(spectator_player_uuids)
+            self.projectile_targets(spectator_player_uuids, registries)
         } else {
             Default::default()
         };
@@ -2132,6 +2146,21 @@ impl EntityStore {
             target_transform.delta_movement,
         ))
     }
+}
+
+fn entity_type_is_in_tag(
+    registries: &crate::RegistrySet,
+    entity_type_id: i32,
+    tag: &str,
+    fallback: fn(i32) -> bool,
+) -> bool {
+    if registries
+        .holder_ids_for_tag("minecraft:entity_type", tag)
+        .is_some()
+    {
+        return registries.holder_is_in_tag("minecraft:entity_type", tag, entity_type_id);
+    }
+    fallback(entity_type_id)
 }
 
 #[cfg(test)]

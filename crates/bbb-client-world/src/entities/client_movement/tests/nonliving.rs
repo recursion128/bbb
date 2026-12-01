@@ -92,6 +92,7 @@ fn item_entity_applies_client_gravity_drag_and_retained_generation_isolation() {
                 &HashMap::new(),
                 &HashMap::new(),
                 &HashSet::new(),
+                &store.registries,
                 0.0023333333333333335,
                 0,
             )
@@ -165,6 +166,7 @@ fn experience_orb_skips_first_client_tick_then_follows_nearby_player() {
                 &HashMap::new(),
                 &HashMap::new(),
                 &HashSet::new(),
+                &store.registries,
                 0.0023333333333333335,
                 0,
             )
@@ -367,6 +369,7 @@ fn same_id_readd_regenerates_exact_world_fact_family_markers() {
             &HashMap::new(),
             &HashMap::new(),
             &HashSet::new(),
+            &store.registries,
             0.0023333333333333335,
             0,
         )
@@ -428,6 +431,7 @@ fn item_water_and_experience_orb_lava_inputs_match_vanilla_float_paths() {
         &HashMap::new(),
         &HashMap::new(),
         &HashSet::new(),
+        &store.registries,
         0.0023333333333333335,
         0,
     );

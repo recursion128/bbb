@@ -79,12 +79,26 @@ impl WorldStore {
             full_face_sturdy,
             collision_full_face,
             fire_flammable: block_name_is_fire_flammable(block_name),
-            triggers_dried_ghast_ambient_sound: block_name_triggers_dried_ghast_ambient_sound(
-                block_name,
+            triggers_dried_ghast_ambient_sound: self.block_view_is_in_tag(
+                &block,
+                "minecraft:triggers_ambient_dried_ghast_block_sounds",
+                block_name_triggers_dried_ghast_ambient_sound,
             ),
-            enchantment_power_provider: block_name_is_enchantment_power_provider(block_name),
-            enchantment_power_transmitter: block_name_is_enchantment_power_transmitter(block_name),
-            impermeable: block_name_is_impermeable(block_name),
+            enchantment_power_provider: self.block_view_is_in_tag(
+                &block,
+                "minecraft:enchantment_power_provider",
+                block_name_is_enchantment_power_provider,
+            ),
+            enchantment_power_transmitter: self.block_view_is_in_tag(
+                &block,
+                "minecraft:enchantment_power_transmitter",
+                block_name_is_enchantment_power_transmitter,
+            ),
+            impermeable: self.block_view_is_in_tag(
+                &block,
+                "minecraft:impermeable",
+                block_name_is_impermeable,
+            ),
             collision_bounds: shape.and_then(BlockCollisionShape::environment_animate_bounds),
         })
     }

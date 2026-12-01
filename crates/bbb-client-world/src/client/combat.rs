@@ -138,8 +138,13 @@ impl WorldStore {
             return false;
         };
 
-        if vanilla_entity_type_is_redirectable_projectile(target_type_id)
-            && vanilla_entity_metadata_type_is_projectile(target_type_id)
+        // Vanilla `Player.deflectProjectile` (`Player.java:1019-1028`) queries
+        // live `#minecraft:redirectable_projectile` on the target entity holder.
+        if self.entity_type_is_in_tag(
+            target_type_id,
+            "minecraft:redirectable_projectile",
+            vanilla_entity_type_is_redirectable_projectile,
+        ) && vanilla_entity_metadata_type_is_projectile(target_type_id)
         {
             let look = calculate_view_vector(player_pose.x_rot, player_pose.y_rot);
             let _ = self
@@ -673,5 +678,39 @@ mod tests {
             (actual - expected).abs() <= 1.0e-12,
             "expected {expected}, got {actual}"
         );
+    }
+
+    #[test]
+    fn projectile_redirection_honors_live_entity_type_tag() {
+        let mut store = local_player_world(1);
+        store.set_local_player_pose(crate::LocalPlayerPoseState {
+            position: ProtocolVec3d::default(),
+            y_rot: 90.0,
+            x_rot: 0.0,
+            ..crate::LocalPlayerPoseState::default()
+        });
+        add_target(
+            &mut store,
+            2,
+            bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_FIREBALL_ID,
+            ProtocolVec3d {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+        );
+
+        // Removing fireball from `#minecraft:redirectable_projectile` suppresses melee redirect.
+        store.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:entity_type".to_string(),
+                tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:redirectable_projectile".to_string(),
+                    entries: Vec::new(),
+                }],
+            }],
+        });
+        assert!(!store.apply_local_player_attack_prediction(2, false));
+        assert_f64_near(store.entities.transform(2).unwrap().delta_movement.z, 1.0);
     }
 }

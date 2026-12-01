@@ -314,11 +314,39 @@ impl WorldStore {
             });
     }
 
+    /// Checks synchronized `#minecraft:<tag>` entity-type membership, falling
+    /// back to the generated Vanilla predicate only when the server has not
+    /// sent that tag.
+    pub(crate) fn entity_type_is_in_tag(
+        &self,
+        entity_type_id: i32,
+        tag: &str,
+        fallback: fn(i32) -> bool,
+    ) -> bool {
+        if self
+            .registries()
+            .holder_ids_for_tag("minecraft:entity_type", tag)
+            .is_some()
+        {
+            return self
+                .registries()
+                .holder_is_in_tag("minecraft:entity_type", tag, entity_type_id);
+        }
+        fallback(entity_type_id)
+    }
+
     pub(super) fn remote_entity_can_walk_on_powder_snow(&self, entity_id: i32) -> bool {
         let Some(entity_type_id) = self.entity_type_id(entity_id) else {
             return false;
         };
-        if vanilla_entity_type_is_powder_snow_walkable(entity_type_id) {
+        // Vanilla `PowderSnowBlock.canEntityWalkOnPowderSnow`
+        // (`PowderSnowBlock.java:139-145`): live `#minecraft:powder_snow_walkable_mobs`
+        // tag first, then leather boots in the feet slot.
+        if self.entity_type_is_in_tag(
+            entity_type_id,
+            "minecraft:powder_snow_walkable_mobs",
+            vanilla_entity_type_is_powder_snow_walkable,
+        ) {
             return true;
         }
         vanilla_living_entity_type(entity_type_id)

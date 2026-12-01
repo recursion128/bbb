@@ -472,7 +472,14 @@ impl InventoryState {
             .map(|row| (&row.item, row.local_selected_bundle_item_index))
     }
 
+    /// Vanilla `LivingEntity.canFreeze` (`LivingEntity.java:3861-3873`) checks
+    /// synchronized `#minecraft:freeze_immune_wearables` on armor slots; the
+    /// resource-loaded item set serves only as the pre-`UpdateTags` fallback.
     pub(crate) fn local_player_has_freeze_immune_wearable(&self, ctx: InventoryCtx<'_>) -> bool {
+        let has_live_tag = ctx
+            .registries
+            .holder_ids_for_tag("minecraft:item", "minecraft:freeze_immune_wearables")
+            .is_some();
         [
             VANILLA_PLAYER_INVENTORY_FEET_SLOT,
             VANILLA_PLAYER_INVENTORY_LEGS_SLOT,
@@ -484,7 +491,17 @@ impl InventoryState {
         .filter_map(|slot| self.local_player_inventory_item(slot))
         .filter(|item| item.count > 0)
         .filter_map(|item| item.item_id)
-        .any(|item_id| ctx.items.freeze_immune_wearable_item_ids.contains(&item_id))
+        .any(|item_id| {
+            if has_live_tag {
+                ctx.registries.holder_is_in_tag(
+                    "minecraft:item",
+                    "minecraft:freeze_immune_wearables",
+                    item_id,
+                )
+            } else {
+                ctx.items.freeze_immune_wearable_item_ids.contains(&item_id)
+            }
+        })
     }
 
     pub(crate) fn local_player_can_walk_on_powder_snow(&self, ctx: InventoryCtx<'_>) -> bool {

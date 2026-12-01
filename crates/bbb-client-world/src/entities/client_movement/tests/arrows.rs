@@ -809,7 +809,7 @@ fn abstract_arrow_runtime_round_trip_rebinds_deflector_and_preserves_private_sta
 
     let breeze_incarnation = store
         .entities
-        .projectile_targets(&HashSet::new())
+        .projectile_targets(&HashSet::new(), &store.registries)
         .into_iter()
         .find(|target| target.entity_id == 80)
         .unwrap()
@@ -833,7 +833,7 @@ fn abstract_arrow_runtime_round_trip_rebinds_deflector_and_preserves_private_sta
     assert_eq!(restored.probe_entity(81).unwrap(), arrow);
     let restored_breeze_incarnation = restored
         .entities
-        .projectile_targets(&HashSet::new())
+        .projectile_targets(&HashSet::new(), &restored.registries)
         .into_iter()
         .find(|target| target.entity_id == 80)
         .unwrap()
@@ -1024,4 +1024,41 @@ fn silent_returning_trident_suppresses_sound_but_advances_return_counter() {
             .trident_return_ticks,
         1
     );
+}
+
+#[test]
+fn projectile_targets_honor_live_deflection_and_redirection_tags() {
+    let mut store = WorldStore::new();
+    store.apply_add_entity(projectile(
+        101,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_FIREBALL_ID,
+        ProtocolVec3d::default(),
+    ));
+    store.apply_add_entity(projectile(
+        102,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID,
+        ProtocolVec3d::default(),
+    ));
+    store.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:entity_type".to_string(),
+            tags: vec![
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:redirectable_projectile".to_string(),
+                    entries: Vec::new(),
+                },
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:deflects_projectiles".to_string(),
+                    entries: vec![bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID],
+                },
+            ],
+        }],
+    });
+    let targets = store
+        .entities
+        .projectile_targets(&HashSet::new(), &store.registries);
+    let fireball = targets.iter().find(|t| t.entity_id == 101).unwrap();
+    let cow = targets.iter().find(|t| t.entity_id == 102).unwrap();
+    assert!(!fireball.redirectable_projectile);
+    assert!(cow.deflects_projectiles);
 }

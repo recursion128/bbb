@@ -48,11 +48,14 @@ pub(super) fn column_contains_ambient_desert_sand_trigger(
             },
         );
         for offset in (pos.y.saturating_sub(4)..=pos.y.saturating_add(5)).rev() {
-            let current_name = block_name_at(world, BlockPos { y: offset, ..pos });
+            let current_pos = BlockPos { y: offset, ..pos };
+            let current_name = block_name_at(world, current_pos);
             if above_name.as_deref().is_some_and(block_name_is_air)
-                && current_name
-                    .as_deref()
-                    .is_some_and(block_name_triggers_ambient_desert_sand_block_sounds)
+                && world.block_at_matches_block_tag(
+                    current_pos,
+                    "minecraft:triggers_ambient_desert_sand_block_sounds",
+                    block_name_triggers_ambient_desert_sand_block_sounds,
+                )
             {
                 return true;
             }
@@ -70,15 +73,14 @@ pub(super) fn column_contains_ambient_desert_sand_trigger(
     )
     .as_deref()
     .is_some_and(block_name_is_air)
-        && block_name_at(
-            world,
+        && world.block_at_matches_block_tag(
             BlockPos {
                 y: surface_y,
                 ..pos
             },
+            "minecraft:triggers_ambient_desert_sand_block_sounds",
+            block_name_triggers_ambient_desert_sand_block_sounds,
         )
-        .as_deref()
-        .is_some_and(block_name_triggers_ambient_desert_sand_block_sounds)
 }
 
 pub(super) fn supports_ambient_desert_dry_vegetation_sound(
@@ -94,9 +96,11 @@ pub(super) fn supports_ambient_desert_dry_vegetation_sound(
         ..below
     };
     [below, below_below].into_iter().all(|support| {
-        block_name_at(world, support)
-            .as_deref()
-            .is_some_and(block_name_triggers_ambient_desert_dry_vegetation_block_sounds)
+        world.block_at_matches_block_tag(
+            support,
+            "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds",
+            block_name_triggers_ambient_desert_dry_vegetation_block_sounds,
+        )
     })
 }
 
@@ -271,4 +275,73 @@ pub(super) fn neighbor_has_sturdy_opposite_face(
         .is_some_and(|sample| {
             sample.full_face_sturdy[OPPOSITE_EFFECT_DIRECTION_INDICES[direction_index]]
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desert_dry_vegetation_sound_support_honors_live_block_tag() {
+        let mut world = WorldStore::new();
+        let stone = bbb_client_world::BlockStateRegistry::vanilla_26_1()
+            .find_by_name_and_properties("minecraft:stone", &std::collections::BTreeMap::new())
+            .unwrap()
+            .id;
+        let stone_block_id =
+            bbb_protocol::block_state_types::vanilla_block_state_block_type_id(stone).unwrap();
+        let air = bbb_client_world::vanilla_air_block_state_id();
+        let sections = (0..world.dimension().section_count())
+            .map(|_| {
+                std::sync::Arc::new(bbb_client_world::ChunkSection {
+                    non_empty_block_count: 0,
+                    fluid_count: 0,
+                    block_states: bbb_client_world::PalettedContainerData {
+                        domain: bbb_client_world::PaletteDomain::BlockStates,
+                        bits_per_entry: 0,
+                        palette_kind: bbb_client_world::PaletteKind::SingleValue,
+                        palette_global_ids: vec![air],
+                        packed_data: Vec::new(),
+                        entry_count: 4096,
+                    },
+                    biomes: bbb_client_world::PalettedContainerData {
+                        domain: bbb_client_world::PaletteDomain::Biomes,
+                        bits_per_entry: 0,
+                        palette_kind: bbb_client_world::PaletteKind::SingleValue,
+                        palette_global_ids: vec![0],
+                        packed_data: Vec::new(),
+                        entry_count: 64,
+                    },
+                })
+            })
+            .collect();
+        world.insert_decoded_chunk(bbb_client_world::ChunkColumn {
+            pos: bbb_client_world::ChunkPos { x: 0, z: 0 },
+            state: bbb_client_world::ChunkState::Decoded,
+            sections,
+            block_entities: std::sync::Arc::default(),
+            heightmaps: Vec::new(),
+            light: bbb_client_world::LightData::default(),
+        });
+        for y in 0..=1 {
+            assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 0 },
+                block_state_id: stone,
+            }));
+        }
+        let pos = BlockPos { x: 0, y: 2, z: 0 };
+        assert!(!supports_ambient_desert_dry_vegetation_sound(&world, pos));
+
+        world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:block".to_string(),
+                tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds"
+                        .to_string(),
+                    entries: vec![stone_block_id],
+                }],
+            }],
+        });
+        assert!(supports_ambient_desert_dry_vegetation_sound(&world, pos));
+    }
 }

@@ -299,18 +299,26 @@ impl WorldStore {
             );
             self.entities
                 .advance_deferred_boat_paddles(vehicle_id, paddle_left, paddle_right)?;
-            // Vanilla `AbstractBoat.positionRider` (`AbstractBoat.java:618-620`)
-            // adds `deltaRotation` to passenger yaw and clamps within ±105° of boat yaw.
-            if let Some(pose) = self.local_player.pose.as_mut() {
-                pose.y_rot += movement.delta_rotation;
-                if let Some(old_pose) = self.local_player_old_pose.as_mut() {
-                    old_pose.y_rot += movement.delta_rotation;
+            // Vanilla `AbstractBoat.positionRider` (`AbstractBoat.java:615-627`)
+            // adds `deltaRotation` to passenger yaw and clamps within ±105° of
+            // boat yaw unless the rider is in `#minecraft:can_turn_in_boats`.
+            let can_turn_in_boats = self.entity_type_is_in_tag(
+                VANILLA_ENTITY_TYPE_PLAYER_ID,
+                "minecraft:can_turn_in_boats",
+                |id| id == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_BREEZE_ID,
+            );
+            if !can_turn_in_boats {
+                if let Some(pose) = self.local_player.pose.as_mut() {
+                    pose.y_rot += movement.delta_rotation;
+                    if let Some(old_pose) = self.local_player_old_pose.as_mut() {
+                        old_pose.y_rot += movement.delta_rotation;
+                    }
+                    clamp_local_player_boat_yaw(
+                        pose,
+                        self.local_player_old_pose.as_mut(),
+                        next_transform.y_rot,
+                    );
                 }
-                clamp_local_player_boat_yaw(
-                    pose,
-                    self.local_player_old_pose.as_mut(),
-                    next_transform.y_rot,
-                );
             }
             if let Some(reports) = per_tick_reports.as_deref_mut() {
                 reports.push(self.vehicle_move_report(vehicle_id)?);
@@ -814,8 +822,13 @@ impl WorldStore {
                     outcome.horizontal_collision,
                     &mut next_transform,
                 );
-                if vanilla_entity_type_can_float_while_ridden(entity_type_id)
-                    && fluid_contact.water_height > 0.4
+                // Vanilla `LivingEntity.travelInWater` (`LivingEntity.java:2512-2515`)
+                // queries live `#minecraft:can_float_while_ridden` on the mount holder.
+                if self.entity_type_is_in_tag(
+                    entity_type_id,
+                    "minecraft:can_float_while_ridden",
+                    vanilla_entity_type_can_float_while_ridden,
+                ) && fluid_contact.water_height > 0.4
                 {
                     next_transform.delta_movement.y += f64::from(0.04_f32);
                 }

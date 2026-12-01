@@ -2208,3 +2208,81 @@ fn local_player_ledge_edge_samples_supporting_block_for_friction_speed_and_jump(
         1.0e-5,
     );
 }
+
+#[test]
+fn freezing_immunity_uses_live_wearable_and_entity_type_tags() {
+    let mut world = flat_collision_world();
+    attach_local_player_entity(&mut world, 123);
+    assert!(apply_ticks_frozen(&mut world, 123, 5));
+    set_test_block(&mut world, 0, 1, 0, POWDER_SNOW_BLOCK_STATE_ID);
+    world.set_freeze_immune_wearable_item_ids(BTreeSet::from([FREEZE_IMMUNE_WEARABLE_ITEM_ID]));
+    let iron_boots_id = bbb_protocol::item_types::VANILLA_ITEM_IRON_BOOTS_ID;
+    world.apply_set_player_inventory(ProtocolSetPlayerInventory {
+        slot: VANILLA_PLAYER_INVENTORY_FEET_SLOT,
+        item: item_stack(iron_boots_id, 1),
+    });
+
+    // Live `#minecraft:freeze_immune_wearables` overrides the resource-loaded fallback set.
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:item".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:freeze_immune_wearables".to_string(),
+                entries: vec![iron_boots_id],
+            }],
+        }],
+    });
+    advance_effects_tick_at(&mut world, vec3(0.5, 1.2, 0.5));
+    assert_eq!(world.entities.ticks_frozen(123), Some(5));
+
+    // Live `#minecraft:freeze_immune_entity_types` overrides built-in entity-type immunity.
+    world.apply_set_player_inventory(ProtocolSetPlayerInventory {
+        slot: VANILLA_PLAYER_INVENTORY_FEET_SLOT,
+        item: item_stack(iron_boots_id, 0),
+    });
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:entity_type".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:freeze_immune_entity_types".to_string(),
+                entries: vec![bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID],
+            }],
+        }],
+    });
+    advance_effects_tick_at(&mut world, vec3(0.5, 1.2, 0.5));
+    assert_eq!(world.entities.ticks_frozen(123), Some(5));
+}
+
+#[test]
+fn fluid_contact_honors_live_fluid_tags() {
+    let water = crate::registries::BlockStateRegistry::vanilla_26_1()
+        .find_by_name_and_properties(
+            "minecraft:water",
+            &BTreeMap::from([("level".to_string(), "0".to_string())]),
+        )
+        .unwrap()
+        .id;
+    let mut world = flat_collision_world();
+    set_test_block(&mut world, 0, 1, 0, water);
+    set_test_block(&mut world, 0, 2, 0, water);
+    let pose = LocalPlayerPoseState {
+        position: vec3(0.5, 1.0, 0.5),
+        ..LocalPlayerPoseState::default()
+    };
+    let before = local_player_fluid_contact(&world, pose);
+    assert!(before.in_water());
+    assert!(before.eye_in_water);
+
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:fluid".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:water".to_string(),
+                entries: Vec::new(),
+            }],
+        }],
+    });
+    let after = local_player_fluid_contact(&world, pose);
+    assert!(!after.in_water());
+    assert!(!after.eye_in_water);
+}

@@ -159,6 +159,7 @@ impl EntityStore {
     pub fn move_external_player_controlled_boat<F>(
         &mut self,
         request: ExternalPlayerBoatMoveRequest,
+        registry_tags: &crate::entity::EntityRegistryTagView,
         resolve_collision: F,
     ) -> ExternalPlayerBoatMoveOutcome
     where
@@ -312,11 +313,12 @@ impl EntityStore {
             )
             .expect("committed controller relation");
         let placement = self
-            .external_player_vehicle_placement_with_rider(
+            .external_player_vehicle_placement_with_rider_and_tags(
                 request.player_entity_id,
                 y_rot,
                 request.player_scale,
                 request.player_pose_id,
+                registry_tags,
             )
             .expect("committed controller placement");
         let client_delta = subtract(target_position, old_position);

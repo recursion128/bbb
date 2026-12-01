@@ -100,6 +100,27 @@ impl<'a> EntityBlockEffectWorld<'a> {
         !self.chunks.is_empty()
     }
 
+    /// Checks synchronized `#minecraft:<tag>` entity-type membership, falling
+    /// back to the generated Vanilla predicate only when the server has not
+    /// sent that tag (`Entity.java:3794-3796`).
+    pub(crate) fn entity_type_is_in_tag(
+        &self,
+        entity_type_id: i32,
+        tag: &str,
+        fallback: fn(i32) -> bool,
+    ) -> bool {
+        if self
+            .registries
+            .holder_ids_for_tag("minecraft:entity_type", tag)
+            .is_some()
+        {
+            return self
+                .registries
+                .holder_is_in_tag("minecraft:entity_type", tag, entity_type_id);
+        }
+        fallback(entity_type_id)
+    }
+
     pub(crate) fn block_state_id_at(&self, pos: BlockPos) -> Option<i32> {
         if !self.dimension.contains_y(pos.y) {
             return None;

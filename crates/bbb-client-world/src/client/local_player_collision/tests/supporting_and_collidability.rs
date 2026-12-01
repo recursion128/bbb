@@ -655,3 +655,148 @@ fn living_pushability_rejects_entities_on_climbable_blocks() {
         [0.5, 0.0, 0.5],
     ));
 }
+
+#[test]
+fn remote_powder_snow_walkability_uses_live_entity_type_tag() {
+    let mut world = empty_world();
+    let cow_id = 41;
+    let fox_id = 42;
+    add_collision_test_entity(
+        &mut world,
+        cow_id,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID,
+        [0.5, 0.0, 0.5],
+    );
+    add_collision_test_entity(
+        &mut world,
+        fox_id,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_FOX_ID,
+        [1.5, 0.0, 0.5],
+    );
+    assert!(!world.remote_entity_can_walk_on_powder_snow(cow_id));
+    assert!(world.remote_entity_can_walk_on_powder_snow(fox_id));
+
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:entity_type".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:powder_snow_walkable_mobs".to_string(),
+                entries: vec![bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID],
+            }],
+        }],
+    });
+    assert!(world.remote_entity_can_walk_on_powder_snow(cow_id));
+    assert!(!world.remote_entity_can_walk_on_powder_snow(fox_id));
+}
+
+#[test]
+fn living_pushability_uses_live_climbable_and_glide_through_tags() {
+    let mut world = empty_world();
+    let cow_id = 43;
+    let cow_type = bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID;
+    add_collision_test_entity(&mut world, cow_id, cow_type, [0.5, 0.0, 0.5]);
+    let stone = vanilla_block_state_id("minecraft:stone", []);
+    let stone_block_id =
+        bbb_protocol::block_state_types::vanilla_block_state_block_type_id(stone).unwrap();
+    set_block(&mut world, BlockPos { x: 0, y: 0, z: 0 }, stone);
+    assert!(world.debug_entity_is_pushable(cow_id, cow_type, [0.5, 0.0, 0.5]));
+
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:climbable".to_string(),
+                entries: vec![stone_block_id],
+            }],
+        }],
+    });
+    assert!(!world.debug_entity_is_pushable(cow_id, cow_type, [0.5, 0.0, 0.5]));
+
+    // During fall-flying, `#minecraft:can_glide_through` overrides `#minecraft:climbable`.
+    let accessors = vanilla_entity_metadata_entity_accessors().unwrap();
+    assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+        id: cow_id,
+        values: vec![bbb_protocol::packets::EntityDataValue {
+            data_id: accessors.shared_flags_data_id,
+            serializer_id:
+                bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+            value: bbb_protocol::packets::EntityDataValueKind::Byte(accessors.fall_flying_mask),
+        }],
+    }));
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:climbable".to_string(),
+                    entries: vec![stone_block_id],
+                },
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:can_glide_through".to_string(),
+                    entries: vec![stone_block_id],
+                },
+            ],
+        }],
+    });
+    assert!(world.debug_entity_is_pushable(cow_id, cow_type, [0.5, 0.0, 0.5]));
+}
+
+#[test]
+fn environment_animate_block_sample_and_tag_helper_use_live_block_tags() {
+    let mut world = empty_world();
+    let stone = vanilla_block_state_id("minecraft:stone", []);
+    let stone_block_id =
+        bbb_protocol::block_state_types::vanilla_block_state_block_type_id(stone).unwrap();
+    let pos = BlockPos { x: 0, y: 0, z: 0 };
+    set_block(&mut world, pos, stone);
+
+    let before = world.environment_animate_block_sample(pos).unwrap();
+    assert!(!before.enchantment_power_provider);
+    assert!(!before.enchantment_power_transmitter);
+    assert!(!before.triggers_dried_ghast_ambient_sound);
+    assert!(!before.impermeable);
+    assert!(!world.block_at_matches_block_tag(
+        pos,
+        "minecraft:triggers_ambient_desert_sand_block_sounds",
+        crate::terrain::block_name_triggers_ambient_desert_sand_block_sounds,
+    ));
+
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:enchantment_power_provider".to_string(),
+                    entries: vec![stone_block_id],
+                },
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:enchantment_power_transmitter".to_string(),
+                    entries: vec![stone_block_id],
+                },
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:triggers_ambient_dried_ghast_block_sounds".to_string(),
+                    entries: vec![stone_block_id],
+                },
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:impermeable".to_string(),
+                    entries: vec![stone_block_id],
+                },
+                bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:triggers_ambient_desert_sand_block_sounds".to_string(),
+                    entries: vec![stone_block_id],
+                },
+            ],
+        }],
+    });
+
+    let after = world.environment_animate_block_sample(pos).unwrap();
+    assert!(after.enchantment_power_provider);
+    assert!(after.enchantment_power_transmitter);
+    assert!(after.triggers_dried_ghast_ambient_sound);
+    assert!(after.impermeable);
+    assert!(world.block_at_matches_block_tag(
+        pos,
+        "minecraft:triggers_ambient_desert_sand_block_sounds",
+        crate::terrain::block_name_triggers_ambient_desert_sand_block_sounds,
+    ));
+}

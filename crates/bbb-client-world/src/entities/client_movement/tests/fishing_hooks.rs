@@ -292,7 +292,9 @@ fn fishing_hook_projectile_targets_include_dragon_parts_but_not_parent() {
         ProtocolVec3d::default(),
     ));
 
-    let targets = store.entities.projectile_targets(&HashSet::new());
+    let targets = store
+        .entities
+        .projectile_targets(&HashSet::new(), &store.registries);
     let parent = targets
         .iter()
         .find(|target| target.entity_id == 100)
@@ -316,7 +318,7 @@ fn entity_incarnation_changes_on_same_identity_readd_and_is_snapshot_isolated() 
     store.apply_add_entity(breeze.clone());
     let first = store
         .entities
-        .projectile_targets(&HashSet::new())
+        .projectile_targets(&HashSet::new(), &store.registries)
         .into_iter()
         .find(|target| target.entity_id == 109)
         .unwrap()
@@ -326,14 +328,14 @@ fn entity_incarnation_changes_on_same_identity_readd_and_is_snapshot_isolated() 
     store.apply_add_entity(breeze);
     let replacement = store
         .entities
-        .projectile_targets(&HashSet::new())
+        .projectile_targets(&HashSet::new(), &store.registries)
         .into_iter()
         .find(|target| target.entity_id == 109)
         .unwrap()
         .incarnation;
     let retained = generation_a
         .entities
-        .projectile_targets(&HashSet::new())
+        .projectile_targets(&HashSet::new(), &generation_a.registries)
         .into_iter()
         .find(|target| target.entity_id == 109)
         .unwrap()

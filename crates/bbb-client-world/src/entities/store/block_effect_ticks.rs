@@ -165,7 +165,11 @@ impl EntityStore {
                     identity.entity_type_id,
                     &content_registry,
                 ),
-                freeze_immune: vanilla_entity_type_is_freeze_immune(identity.entity_type_id),
+                freeze_immune: block_effect_world.entity_type_is_in_tag(
+                    identity.entity_type_id,
+                    "minecraft:freeze_immune_entity_types",
+                    vanilla_entity_type_is_freeze_immune,
+                ),
                 ticks_frozen,
                 delta_movement: transform.delta_movement,
                 stuck_speed_multiplier: state.0,
@@ -334,7 +338,11 @@ impl EntityStore {
                 .contains_key(&bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_WEAVING_ID),
             fire_immune: vanilla_entity_type_is_fire_immune(identity.entity_type_id),
             freeze_immune: step.extra_freeze_immune
-                || vanilla_entity_type_is_freeze_immune(identity.entity_type_id),
+                || block_effect_world.entity_type_is_in_tag(
+                    identity.entity_type_id,
+                    "minecraft:freeze_immune_entity_types",
+                    vanilla_entity_type_is_freeze_immune,
+                ),
             ticks_frozen,
             delta_movement: step.delta_movement,
             stuck_speed_multiplier: block_effects.stuck_speed_multiplier,

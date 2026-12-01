@@ -11,10 +11,11 @@ use bbb_protocol::entity_types::{
     VANILLA_ENTITY_TYPE_BREEZE_ID, VANILLA_ENTITY_TYPE_CAMEL_HUSK_ID, VANILLA_ENTITY_TYPE_CAMEL_ID,
     VANILLA_ENTITY_TYPE_CAT_ID, VANILLA_ENTITY_TYPE_CAVE_SPIDER_ID, VANILLA_ENTITY_TYPE_DONKEY_ID,
     VANILLA_ENTITY_TYPE_FROG_ID, VANILLA_ENTITY_TYPE_GOAT_ID, VANILLA_ENTITY_TYPE_HAPPY_GHAST_ID,
-    VANILLA_ENTITY_TYPE_HORSE_ID, VANILLA_ENTITY_TYPE_LLAMA_ID, VANILLA_ENTITY_TYPE_MAGMA_CUBE_ID,
-    VANILLA_ENTITY_TYPE_MULE_ID, VANILLA_ENTITY_TYPE_NAUTILUS_ID, VANILLA_ENTITY_TYPE_OCELOT_ID,
-    VANILLA_ENTITY_TYPE_PLAYER_ID, VANILLA_ENTITY_TYPE_SKELETON_HORSE_ID,
-    VANILLA_ENTITY_TYPE_SLIME_ID, VANILLA_ENTITY_TYPE_SPIDER_ID, VANILLA_ENTITY_TYPE_STRIDER_ID,
+    VANILLA_ENTITY_TYPE_HORSE_ID,
+    VANILLA_ENTITY_TYPE_LLAMA_ID, VANILLA_ENTITY_TYPE_MAGMA_CUBE_ID, VANILLA_ENTITY_TYPE_MULE_ID,
+    VANILLA_ENTITY_TYPE_NAUTILUS_ID, VANILLA_ENTITY_TYPE_OCELOT_ID, VANILLA_ENTITY_TYPE_PLAYER_ID,
+    VANILLA_ENTITY_TYPE_SKELETON_HORSE_ID, VANILLA_ENTITY_TYPE_SLIME_ID,
+    VANILLA_ENTITY_TYPE_SPIDER_ID, VANILLA_ENTITY_TYPE_STRIDER_ID,
     VANILLA_ENTITY_TYPE_TRADER_LLAMA_ID, VANILLA_ENTITY_TYPE_VILLAGER_ID,
     VANILLA_ENTITY_TYPE_WANDERING_TRADER_ID, VANILLA_ENTITY_TYPE_WARDEN_ID,
     VANILLA_ENTITY_TYPE_ZOMBIE_HORSE_ID, VANILLA_ENTITY_TYPE_ZOMBIE_NAUTILUS_ID,
@@ -23,7 +24,7 @@ use bbb_protocol::packets::Vec3d;
 
 use crate::entity::environment::FluidTag;
 use crate::entity::general_living::is_base_animal_entity_type;
-use crate::entity::{Entity, EntityData};
+use crate::entity::{Entity, EntityData, EntityRegistryTagView};
 
 #[derive(Clone, Copy)]
 enum VehicleGeometry {
@@ -135,6 +136,7 @@ pub(super) fn placement(
     passenger_index: usize,
     passenger_count: usize,
     game_time: i64,
+    registry_tags: &EntityRegistryTagView,
 ) -> Option<PassengerPlacement> {
     let geometry = geometry(vehicle)?;
     if !geometry.representable(passenger_index, passenger_count) {
@@ -158,7 +160,7 @@ pub(super) fn placement(
         ),
     };
     let boat_rotation = matches!(geometry, VehicleGeometry::Boat { .. })
-        .then(|| boat_rotation(vehicle, passenger, passenger_count))
+        .then(|| boat_rotation(vehicle, passenger, passenger_count, registry_tags))
         .flatten();
     Some(PassengerPlacement {
         position: Vec3d {
@@ -235,6 +237,7 @@ pub(crate) fn external_player_placement(
     player_scale: f32,
     player_pose_id: i32,
     game_time: i64,
+    registry_tags: &EntityRegistryTagView,
 ) -> Option<ExternalPlayerVehiclePlacement> {
     if !player_yaw.is_finite() {
         return None;
@@ -261,7 +264,15 @@ pub(crate) fn external_player_placement(
         player_yaw,
     );
     let y_rot = match geometry {
-        VehicleGeometry::Boat { .. } => rotated_boat_yaw(vehicle, player_yaw)?,
+        VehicleGeometry::Boat { .. }
+            if !registry_tags.contains(
+                "minecraft:entity_type",
+                "minecraft:can_turn_in_boats",
+                "minecraft:player",
+            ) =>
+        {
+            rotated_boat_yaw(vehicle, player_yaw)?
+        }
         _ => player_yaw,
     };
     Some(ExternalPlayerVehiclePlacement {
@@ -698,9 +709,14 @@ fn boat_rotation(
     vehicle: &Entity,
     passenger: &Entity,
     passenger_count: usize,
+    registry_tags: &EntityRegistryTagView,
 ) -> Option<BoatRotation> {
     // `AbstractBoat.java:615-627`; `AbstractBoat.java:661-668`.
-    if passenger.entity_type_id() == VANILLA_ENTITY_TYPE_BREEZE_ID {
+    if registry_tags.contains(
+        "minecraft:entity_type",
+        "minecraft:can_turn_in_boats",
+        passenger.data().entity_resource_id(),
+    ) {
         return None;
     }
     let max_passengers = match vehicle.data() {
@@ -733,5 +749,90 @@ fn rotate_y(point: [f32; 3], yaw: f32) -> Vec3d {
         x: x * cos + z * sin,
         y: f64::from(point[1]),
         z: z * cos - x * sin,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{EntityIdCounter, EntityStore};
+    use crate::registry_tags::RegistryTagSnapshot;
+    use bbb_protocol::entity_types::{
+        VANILLA_ENTITY_TYPE_OAK_BOAT_ID, VANILLA_ENTITY_TYPE_PIG_ID,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn boat_rider_rotation_honors_live_can_turn_in_boats_tag() {
+        let mut store = EntityStore::new(0x424f_4154, EntityIdCounter::new());
+        let pos = Vec3d {
+            x: 0.5,
+            y: 64.0,
+            z: 0.5,
+        };
+        let boat_id =
+            crate::entity::spawn_boat(&mut store, VANILLA_ENTITY_TYPE_OAK_BOAT_ID, pos, 0.0)
+                .unwrap();
+        let pig_id = store
+            .spawn_general_living(VANILLA_ENTITY_TYPE_PIG_ID, pos)
+            .unwrap();
+        let breeze_id = store
+            .spawn_general_living(VANILLA_ENTITY_TYPE_BREEZE_ID, pos)
+            .unwrap();
+        store.get_mut(pig_id).unwrap().set_rot(170.0, 0.0);
+        store.get_mut(breeze_id).unwrap().set_rot(170.0, 0.0);
+
+        let boat = store.get(boat_id).unwrap();
+        let pig = store.get(pig_id).unwrap();
+        let breeze = store.get(breeze_id).unwrap();
+
+        // Default Vanilla 26.1 tag: Breeze turns freely, player and pig clamp to ±105°.
+        let default_player = external_player_placement(
+            boat,
+            0,
+            1,
+            170.0,
+            1.0,
+            VANILLA_ENTITY_POSE_STANDING_ID,
+            0,
+            &EntityRegistryTagView::Builtin26_1,
+        )
+        .unwrap();
+        assert!((default_player.y_rot - 105.0).abs() < 1.0e-4);
+        assert!(placement(boat, breeze, 0, 1, 0, &EntityRegistryTagView::Builtin26_1)
+            .unwrap()
+            .boat_rotation
+            .is_none());
+        assert!(placement(boat, pig, 0, 1, 0, &EntityRegistryTagView::Builtin26_1)
+            .unwrap()
+            .boat_rotation
+            .is_some());
+
+        // Custom datapack tag: player and pig can turn freely, breeze is clamped.
+        let custom_tags = EntityRegistryTagView::Frozen(Arc::new(RegistryTagSnapshot::new([(
+            "minecraft:entity_type".to_owned(),
+            "minecraft:can_turn_in_boats".to_owned(),
+            vec!["minecraft:player".to_owned(), "minecraft:pig".to_owned()],
+        )])));
+        let free_player = external_player_placement(
+            boat,
+            0,
+            1,
+            170.0,
+            1.0,
+            VANILLA_ENTITY_POSE_STANDING_ID,
+            0,
+            &custom_tags,
+        )
+        .unwrap();
+        assert!((free_player.y_rot - 170.0).abs() < 1.0e-4);
+        assert!(placement(boat, pig, 0, 1, 0, &custom_tags)
+            .unwrap()
+            .boat_rotation
+            .is_none());
+        assert!(placement(boat, breeze, 0, 1, 0, &custom_tags)
+            .unwrap()
+            .boat_rotation
+            .is_some());
     }
 }

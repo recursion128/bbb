@@ -461,6 +461,21 @@ pub fn block_name_triggers_ambient_desert_dry_vegetation_block_sounds(name: &str
     VANILLA_TRIGGERS_AMBIENT_DESERT_DRY_VEGETATION_BLOCK_SOUNDS.contains(&name)
 }
 
+impl crate::WorldStore {
+    /// Checks whether the loaded block at `pos` belongs to synchronized block
+    /// tag `tag`, falling back to `fallback` only before the server sends that
+    /// tag (`UpdateTags`).
+    pub fn block_at_matches_block_tag(
+        &self,
+        pos: crate::BlockPos,
+        tag: &str,
+        fallback: fn(&str) -> bool,
+    ) -> bool {
+        self.block_view(pos)
+            .is_some_and(|block| self.block_view_is_in_tag(&block, tag, fallback))
+    }
+}
+
 pub(crate) fn block_name_is_impermeable(name: &str) -> bool {
     VANILLA_IMPERMEABLE_BLOCKS.contains(&name)
 }

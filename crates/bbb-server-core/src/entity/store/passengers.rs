@@ -407,6 +407,23 @@ impl EntityStore {
         player_scale: f32,
         player_pose_id: i32,
     ) -> Option<crate::entity::passenger::ExternalPlayerVehiclePlacement> {
+        self.external_player_vehicle_placement_with_rider_and_tags(
+            player_entity_id,
+            player_yaw,
+            player_scale,
+            player_pose_id,
+            &crate::entity::EntityRegistryTagView::Builtin26_1,
+        )
+    }
+
+    pub fn external_player_vehicle_placement_with_rider_and_tags(
+        &self,
+        player_entity_id: i32,
+        player_yaw: f32,
+        player_scale: f32,
+        player_pose_id: i32,
+        registry_tags: &crate::entity::EntityRegistryTagView,
+    ) -> Option<crate::entity::passenger::ExternalPlayerVehiclePlacement> {
         let vehicle_id = self.geometry_valid_external_player_vehicle(player_entity_id)?;
         let passengers = self.passengers(vehicle_id);
         let passenger_index = passengers.iter().position(|id| *id == player_entity_id)?;
@@ -418,6 +435,7 @@ impl EntityStore {
             player_scale,
             player_pose_id,
             self.game_time,
+            registry_tags,
         )
     }
 

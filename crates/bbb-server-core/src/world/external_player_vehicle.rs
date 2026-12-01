@@ -209,14 +209,19 @@ impl ServerWorld {
         }
         let player_scale = self.levels.player_at(connection_id).pose_scale();
         let player_pose_id = self.levels.player_at(connection_id).pose_id;
-        let Some(placement) = self
-            .level_by_id(&dimension)
+        let level = self.level_by_id(&dimension);
+        let registry_tags = level.chunks.registry_tags_shared().map_or(
+            crate::entity::EntityRegistryTagView::Builtin26_1,
+            crate::entity::EntityRegistryTagView::Frozen,
+        );
+        let Some(placement) = level
             .entities
-            .external_player_vehicle_placement_with_rider(
+            .external_player_vehicle_placement_with_rider_and_tags(
                 player_entity_id,
                 player_y_rot,
                 player_scale,
                 player_pose_id,
+                &registry_tags,
             )
         else {
             self.level_mut_by_id(&dimension)
@@ -290,14 +295,19 @@ impl ServerWorld {
         }
         let player_scale = self.levels.player_at(connection_id).pose_scale();
         let player_pose_id = self.levels.player_at(connection_id).pose_id;
-        let Some(placement) = self
-            .level_by_id(dimension)
+        let level = self.level_by_id(dimension);
+        let registry_tags = level.chunks.registry_tags_shared().map_or(
+            crate::entity::EntityRegistryTagView::Builtin26_1,
+            crate::entity::EntityRegistryTagView::Frozen,
+        );
+        let Some(placement) = level
             .entities
-            .external_player_vehicle_placement_with_rider(
+            .external_player_vehicle_placement_with_rider_and_tags(
                 player_entity_id,
                 rotation.map_or(player_y_rot, |(y_rot, _)| y_rot),
                 player_scale,
                 player_pose_id,
+                &registry_tags,
             )
         else {
             self.level_mut_by_id(dimension)
@@ -462,7 +472,11 @@ impl ServerWorld {
             let ServerLevel {
                 entities, chunks, ..
             } = self.level_mut_by_id(&dimension);
-            entities.move_external_player_controlled_boat(request, |probe| {
+            let registry_tags = chunks.registry_tags_shared().map_or(
+                crate::entity::EntityRegistryTagView::Builtin26_1,
+                crate::entity::EntityRegistryTagView::Frozen,
+            );
+            entities.move_external_player_controlled_boat(request, &registry_tags, |probe| {
                 resolve_vehicle_collision(chunks, &collision, probe)
             })
         };
@@ -635,6 +649,11 @@ impl ServerWorld {
         {
             return Some(());
         }
+        let level = self.level_by_id(dimension);
+        let registry_tags = level.chunks.registry_tags_shared().map_or(
+            crate::entity::EntityRegistryTagView::Builtin26_1,
+            crate::entity::EntityRegistryTagView::Frozen,
+        );
         let updates = self
             .levels
             .player_entries()
@@ -644,11 +663,12 @@ impl ServerWorld {
                 (entities.external_player_root_vehicle(player.entity_id())
                     == Some(ticked_entity_id))
                 .then(|| {
-                    let placement = entities.external_player_vehicle_placement_with_rider(
+                    let placement = entities.external_player_vehicle_placement_with_rider_and_tags(
                         player.entity_id(),
                         player.rotation().y_rot,
                         player.pose_scale(),
                         player.pose_id,
+                        &registry_tags,
                     )?;
                     let direct_vehicle = entities.external_player_vehicle(player.entity_id())?;
                     let stat = entities.get(direct_vehicle).and_then(riding_stat);
@@ -910,13 +930,19 @@ impl ServerWorld {
         connection_id: ConnectionId,
     ) -> Option<ExternalPlayerVehiclePlacement> {
         let player = self.levels.player_at(connection_id);
-        self.level_by_id(&player.dimension)
+        let level = self.level_by_id(&player.dimension);
+        let registry_tags = level.chunks.registry_tags_shared().map_or(
+            crate::entity::EntityRegistryTagView::Builtin26_1,
+            crate::entity::EntityRegistryTagView::Frozen,
+        );
+        level
             .entities
-            .external_player_vehicle_placement_with_rider(
+            .external_player_vehicle_placement_with_rider_and_tags(
                 player.entity_id(),
                 player.rotation().y_rot,
                 player.pose_scale(),
                 player.pose_id,
+                &registry_tags,
             )
     }
 

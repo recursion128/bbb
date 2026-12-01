@@ -317,13 +317,24 @@ impl WorldStore {
         let Some(block) = self.block_view(pos) else {
             return false;
         };
+        // Vanilla `LivingEntity.onClimbable` (`LivingEntity.java:1694-1704`):
+        // check `#minecraft:can_glide_through` first during fall flight, then
+        // `#minecraft:climbable`, then trapdoor-above-ladder.
+        if self.entities.is_fall_flying(entity_id).unwrap_or(false)
+            && self.block_view_is_in_tag(
+                &block,
+                "minecraft:can_glide_through",
+                debug_can_glide_through_block_name,
+            )
+        {
+            return false;
+        }
+        if self.block_view_is_in_tag(&block, "minecraft:climbable", debug_climbable_block_name) {
+            return true;
+        }
         let Some(block_name) = block.block_name else {
             return false;
         };
-        if debug_climbable_block_name(block_name) {
-            return !(self.entities.is_fall_flying(entity_id).unwrap_or(false)
-                && debug_can_glide_through_block_name(block_name));
-        }
         if !block_name_is_trapdoor(block_name)
             || block.block_properties.get("open").map(String::as_str) != Some("true")
         {

@@ -624,9 +624,15 @@ impl WorldStore {
         )?;
         let no_ai = mob_flags & mob_accessors.no_ai_mask != 0;
         let first_passenger_type_id = self.entities.entity_type_id(first_passenger_id)?;
+        // Vanilla `Mob.getControllingPassenger` (`Mob.java:216-218`,
+        // `Entity.java:2603-2605`) queries live `#minecraft:non_controlling_rider`.
         (!no_ai
             && vanilla_entity_metadata_type_is_mob(first_passenger_type_id)
-            && !vanilla_entity_type_is_non_controlling_rider(first_passenger_type_id))
+            && !self.entity_type_is_in_tag(
+                first_passenger_type_id,
+                "minecraft:non_controlling_rider",
+                vanilla_entity_type_is_non_controlling_rider,
+            ))
         .then_some(first_passenger_id)
     }
 
@@ -728,5 +734,259 @@ impl WorldStore {
             .entities
             .with_transform_mut(local_player_id, |transform| transform.set_old_pos_and_rot());
         true
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+    use crate::{
+        ChunkColumn, ChunkPos, ChunkSection, ChunkState, LightData, LocalPlayerInputState,
+        LocalPlayerPoseState, PaletteDomain, PaletteKind, PalettedContainerData,
+    };
+    use bbb_protocol::entity_types::{
+        VANILLA_ENTITY_TYPE_HORSE_ID, VANILLA_ENTITY_TYPE_OAK_BOAT_ID, VANILLA_ENTITY_TYPE_PIG_ID,
+    };
+    use bbb_protocol::packets::{
+        AddEntity as ProtocolAddEntity, RegistryTags, SetPassengers as ProtocolSetPassengers,
+        TagNetworkPayload, UpdateTags as ProtocolUpdateTags, Vec3d as ProtocolVec3d,
+    };
+    use uuid::Uuid;
+
+    fn add_entity(store: &mut WorldStore, id: i32, entity_type_id: i32, pos: [f64; 3]) {
+        store.apply_add_entity(ProtocolAddEntity {
+            id,
+            uuid: Uuid::from_u128(id as u128),
+            entity_type_id,
+            position: ProtocolVec3d {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+            },
+            delta_movement: ProtocolVec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+    }
+
+    fn world_with_air_chunk() -> WorldStore {
+        let mut world = WorldStore::new();
+        let air = crate::vanilla_air_block_state_id();
+        let sections = (0..world.dimension.section_count())
+            .map(|_| {
+                std::sync::Arc::new(ChunkSection {
+                    non_empty_block_count: 0,
+                    fluid_count: 0,
+                    block_states: PalettedContainerData {
+                        domain: PaletteDomain::BlockStates,
+                        bits_per_entry: 0,
+                        palette_kind: PaletteKind::SingleValue,
+                        palette_global_ids: vec![air],
+                        packed_data: Vec::new(),
+                        entry_count: 4096,
+                    },
+                    biomes: PalettedContainerData {
+                        domain: PaletteDomain::Biomes,
+                        bits_per_entry: 0,
+                        palette_kind: PaletteKind::SingleValue,
+                        palette_global_ids: vec![0],
+                        packed_data: Vec::new(),
+                        entry_count: 64,
+                    },
+                })
+            })
+            .collect();
+        world.insert_decoded_chunk(ChunkColumn {
+            pos: ChunkPos { x: 0, z: 0 },
+            state: ChunkState::Decoded,
+            sections,
+            block_entities: std::sync::Arc::default(),
+            heightmaps: Vec::new(),
+            light: LightData::default(),
+        });
+        world
+    }
+
+    #[test]
+    fn boat_rider_rotation_honors_live_can_turn_in_boats_tag() {
+        let make_world = |player_can_turn: bool| {
+            let mut world = world_with_air_chunk();
+            world.local_player_id = Some(1);
+            add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [0.5, 2.0, 0.5]);
+            add_entity(
+                &mut world,
+                2,
+                VANILLA_ENTITY_TYPE_OAK_BOAT_ID,
+                [0.5, 2.0, 0.5],
+            );
+            assert!(world.apply_set_passengers(ProtocolSetPassengers {
+                vehicle_id: 2,
+                passenger_ids: vec![1],
+            }));
+            world.set_local_player_pose(LocalPlayerPoseState {
+                position: ProtocolVec3d {
+                    x: 0.5,
+                    y: 2.0,
+                    z: 0.5,
+                },
+                y_rot: 170.0,
+                ..LocalPlayerPoseState::default()
+            });
+            if player_can_turn {
+                world.apply_update_tags(ProtocolUpdateTags {
+                    registries: vec![RegistryTags {
+                        registry: "minecraft:entity_type".to_string(),
+                        tags: vec![TagNetworkPayload {
+                            tag: "minecraft:can_turn_in_boats".to_string(),
+                            entries: vec![VANILLA_ENTITY_TYPE_PLAYER_ID],
+                        }],
+                    }],
+                });
+            }
+            world
+                .advance_local_boat_vehicle_input(
+                    LocalPlayerInputState {
+                        focused: true,
+                        right: true,
+                        ..LocalPlayerInputState::default()
+                    },
+                    1,
+                )
+                .unwrap();
+            world.local_player_pose().unwrap().y_rot
+        };
+
+        let clamped_yaw = make_world(false);
+        let free_yaw = make_world(true);
+        assert!(
+            clamped_yaw <= 107.0,
+            "default boat rider yaw should be clamped near ±105°, got {clamped_yaw}"
+        );
+        assert!(
+            (free_yaw - 170.0).abs() < 1.0e-4,
+            "tagged `#minecraft:can_turn_in_boats` rider yaw should stay at 170°, got {free_yaw}"
+        );
+    }
+
+    #[test]
+    fn ridden_horse_buoyancy_honors_live_can_float_while_ridden_tag() {
+        let water = crate::registries::BlockStateRegistry::vanilla_26_1()
+            .find_by_name_and_properties(
+                "minecraft:water",
+                &std::collections::BTreeMap::from([("level".to_string(), "0".to_string())]),
+            )
+            .unwrap()
+            .id;
+        let run_tick = |allow_float: bool| {
+            let mut world = world_with_air_chunk();
+            world.set_test_equippable_defaults([(
+                bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID,
+                crate::item_profiles::test_equippable(ProtocolEquipmentSlot::Saddle),
+            )]);
+            for y in 1..=3 {
+                assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                    pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 0 },
+                    block_state_id: water,
+                }));
+            }
+            world.local_player_id = Some(1);
+            add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [0.5, 1.0, 0.5]);
+            add_entity(&mut world, 2, VANILLA_ENTITY_TYPE_HORSE_ID, [0.5, 1.0, 0.5]);
+            assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+                entity_id: 2,
+                slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                    slot: ProtocolEquipmentSlot::Saddle,
+                    item: bbb_protocol::packets::ItemStackSummary {
+                        count: 1,
+                        item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID),
+                        ..bbb_protocol::packets::ItemStackSummary::empty()
+                    },
+                }],
+            }));
+            assert!(world.apply_set_passengers(ProtocolSetPassengers {
+                vehicle_id: 2,
+                passenger_ids: vec![1],
+            }));
+            world.set_local_player_pose(LocalPlayerPoseState {
+                position: ProtocolVec3d {
+                    x: 0.5,
+                    y: 1.0,
+                    z: 0.5,
+                },
+                ..LocalPlayerPoseState::default()
+            });
+            world.apply_update_tags(ProtocolUpdateTags {
+                registries: vec![RegistryTags {
+                    registry: "minecraft:entity_type".to_string(),
+                    tags: vec![TagNetworkPayload {
+                        tag: "minecraft:can_float_while_ridden".to_string(),
+                        entries: if allow_float {
+                            vec![VANILLA_ENTITY_TYPE_HORSE_ID]
+                        } else {
+                            Vec::new()
+                        },
+                    }],
+                }],
+            });
+            world
+                .advance_local_abstract_horse_vehicle_input(LocalPlayerInputState::default(), 1)
+                .unwrap();
+            world.entities.transform(2).unwrap().delta_movement.y
+        };
+
+        let floating_y = run_tick(true);
+        let non_floating_y = run_tick(false);
+        assert!(
+            ((floating_y - non_floating_y) - f64::from(0.04_f32)).abs() < 1.0e-6,
+            "expected +0.04 float delta difference, got floating={floating_y} vs non_floating={non_floating_y}"
+        );
+    }
+
+    #[test]
+    fn controlling_passenger_honors_live_non_controlling_rider_tag() {
+        let mut world = WorldStore::new();
+        world.set_test_equippable_defaults([(
+            bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID,
+            crate::item_profiles::test_equippable(ProtocolEquipmentSlot::Saddle),
+        )]);
+        world.local_player_id = Some(1);
+        add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [0.0; 3]);
+        add_entity(&mut world, 2, VANILLA_ENTITY_TYPE_HORSE_ID, [0.0; 3]);
+        add_entity(&mut world, 3, VANILLA_ENTITY_TYPE_PIG_ID, [0.0; 3]);
+        assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+            entity_id: 2,
+            slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                slot: ProtocolEquipmentSlot::Saddle,
+                item: bbb_protocol::packets::ItemStackSummary {
+                    count: 1,
+                    item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID),
+                    ..bbb_protocol::packets::ItemStackSummary::empty()
+                },
+            }],
+        }));
+        assert!(world.apply_set_passengers(ProtocolSetPassengers {
+            vehicle_id: 3,
+            passenger_ids: vec![2],
+        }));
+        assert!(world.apply_set_passengers(ProtocolSetPassengers {
+            vehicle_id: 2,
+            passenger_ids: vec![1],
+        }));
+        assert_eq!(world.entity_controlling_passenger(3), Some(2));
+        assert!(world.entity_is_locally_authoritative(3));
+
+        world.apply_update_tags(ProtocolUpdateTags {
+            registries: vec![RegistryTags {
+                registry: "minecraft:entity_type".to_string(),
+                tags: vec![TagNetworkPayload {
+                    tag: "minecraft:non_controlling_rider".to_string(),
+                    entries: vec![VANILLA_ENTITY_TYPE_HORSE_ID],
+                }],
+            }],
+        });
+        assert_eq!(world.entity_controlling_passenger(3), None);
+        assert!(!world.entity_is_locally_authoritative(3));
     }
 }

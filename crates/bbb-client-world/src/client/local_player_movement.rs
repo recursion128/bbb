@@ -1666,7 +1666,7 @@ fn local_player_should_swim_with_contact(
     fluid_contact.eye_in_water
         && world
             .fluid_state_and_height_at(feet_pos)
-            .is_some_and(|(fluid, _)| fluid.kind == crate::TerrainFluidKind::Water)
+            .is_some_and(|(fluid, _)| world.fluid_is_in_water_tag(fluid))
 }
 
 fn local_player_with_body_pose(
