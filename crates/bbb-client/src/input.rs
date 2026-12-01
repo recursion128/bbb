@@ -93,7 +93,10 @@ mod mouse;
 mod movement;
 mod pause_screen;
 mod screen;
-pub(crate) use screen::{Screen, Screens};
+pub(crate) use screen::{
+    server_reconfig_layout, Screen, Screens, ServerReconfigScreenState,
+    SERVER_RECONFIG_BUTTON_HEIGHT, SERVER_RECONFIG_BUTTON_WIDTH,
+};
 pub(crate) mod social;
 pub(crate) mod spectator_menu;
 mod stats_screen;
@@ -609,6 +612,14 @@ struct ChatCommandCompletionCache {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChatEntryState {
     edit: text_field::TextField,
+    previous_output_edit: text_field::TextField,
+    previous_output_focused: bool,
+    command_block_dragging: Option<command_block::CommandBlockTextFieldTarget>,
+    command_block_last_click: Option<(
+        command_block::CommandBlockTextFieldTarget,
+        MouseButton,
+        bbb_client_clock::Instant,
+    )>,
     suggestion_cursor: usize,
     command_completion: Option<ChatCommandCompletionCache>,
     last_suggestion_request_text: Option<bbb_protocol::JavaString>,
@@ -977,7 +988,7 @@ impl ClientInputState {
             ) => true,
             Some(Screen::TestBlock(editor)) => editor.message_is_editable(),
             Some(Screen::Book(book)) => book.input.is_some(),
-            Some(Screen::CommandEntry(_)) => self.command_entry_is_active(),
+            Some(Screen::CommandEntry(entry)) => !entry.previous_output_focused,
             Some(Screen::DebugOptions(_)) => self.debug_options_screen_search_is_focused(),
             Some(Screen::Creative(state)) => world
                 .creative_inventory_snapshot()
@@ -992,6 +1003,7 @@ impl ClientInputState {
                 | Screen::Pause(_)
                 | Screen::GameModeSwitcher(_)
                 | Screen::Disconnected(_)
+                | Screen::ServerReconfig(_)
                 | Screen::Death(_)
                 | Screen::GameEvent(_)
                 | Screen::Advancements(_)

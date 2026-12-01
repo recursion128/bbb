@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use bbb_client_clock::Instant;
 use crate::control::NetCounters;
 use bbb_client_net::NetCommand;
 use bbb_client_world::{
@@ -40,6 +43,8 @@ const BOOK_SIGN_TITLE_X: i32 = 36;
 const BOOK_SIGN_TITLE_Y: i32 = 50;
 const BOOK_SIGN_TITLE_WIDTH: u32 = 114;
 const BOOK_SIGN_TITLE_HEIGHT: i32 = 20;
+/// Vanilla `MouseHandler.onButton` (`MouseHandler.java:103`) double-click threshold.
+const BOOK_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BookInputMode {
@@ -62,6 +67,7 @@ pub(crate) struct BookInputState {
     pub(crate) dragging: bool,
     pub(crate) display_start: usize,
     pub(crate) focused_at: u64,
+    pub(crate) last_click: Option<(MouseButton, Instant)>,
     pub(super) ime_preedit: Option<super::ime_preedit::ImePreeditState>,
 }
 
@@ -134,6 +140,7 @@ impl BookScreen {
             dragging: false,
             display_start: 0,
             focused_at: text_field::clock_millis(),
+            last_click: None,
             ime_preedit: None,
         });
         true
@@ -240,27 +247,64 @@ impl BookScreen {
             return;
         }
         self.edit_title(measurer, |field, layout| {
-            let start = field.display_start();
-            let visible = &field.value()[start..];
-            let end = layout
-                .glyphs
-                .plain_utf16_head_len(visible, layout.inner_width)
-                .unwrap_or(0);
-            let width =
-                bbb_client_render::hud_formatted_utf16_width(&visible[..end], layout.glyphs);
-            // BookSignScreen draws the title centred in the box.
-            let text_x = (surface_size.width as i32 - layout.inner_width) / 2 - 3
-                + (layout.inner_width - width) / 2;
-            let column = layout
-                .glyphs
-                .plain_utf16_head_len(
-                    visible,
-                    ((cursor_position.x.floor() as i32) - text_x).min(layout.inner_width),
-                )
-                .unwrap_or(0);
-            field.move_cursor(start + column, selecting, Some(layout));
+            let position = sign_title_clicked_position(field, layout, cursor_position, surface_size);
+            field.move_cursor(position, selecting, Some(layout));
         });
     }
+
+    /// Vanilla `MultiLineEditBox.onClick` (`MultiLineEditBox.java:86-93`) and
+    /// `EditBox.selectWord` (`EditBox.java:373-388`).
+    fn select_word_at_point(
+        &mut self,
+        cursor_position: Option<PhysicalPosition<f64>>,
+        surface_size: PhysicalSize<u32>,
+        measurer: &impl CommandSuggestionTextMeasurer,
+    ) {
+        if self
+            .edit_page(measurer, |field, _font| {
+                field.select_word_at_cursor();
+            })
+            .is_some()
+        {
+            return;
+        }
+        let Some(cursor_position) = cursor_position else {
+            return;
+        };
+        self.edit_title(measurer, |field, layout| {
+            let position = sign_title_clicked_position(field, layout, cursor_position, surface_size);
+            let start = field.word_position(position, -1);
+            let end = field.word_position(position, 1);
+            field.move_cursor(start, false, Some(layout));
+            field.move_cursor(end, true, Some(layout));
+        });
+    }
+}
+
+fn sign_title_clicked_position(
+    field: &TextField,
+    layout: &TextFieldLayout<'_>,
+    cursor_position: PhysicalPosition<f64>,
+    surface_size: PhysicalSize<u32>,
+) -> usize {
+    let start = field.display_start();
+    let visible = &field.value()[start..];
+    let end = layout
+        .glyphs
+        .plain_utf16_head_len(visible, layout.inner_width)
+        .unwrap_or(0);
+    let width = bbb_client_render::hud_formatted_utf16_width(&visible[..end], layout.glyphs);
+    // BookSignScreen draws the title centred in the box.
+    let text_x =
+        (surface_size.width as i32 - layout.inner_width) / 2 - 3 + (layout.inner_width - width) / 2;
+    let column = layout
+        .glyphs
+        .plain_utf16_head_len(
+            visible,
+            ((cursor_position.x.floor() as i32) - text_x).min(layout.inner_width),
+        )
+        .unwrap_or(0);
+    start + column
 }
 
 impl ClientInputState {
@@ -396,6 +440,7 @@ impl ClientInputState {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn handle_book_screen_mouse_input(
         &mut self,
         counters: &mut NetCounters,
@@ -407,6 +452,33 @@ impl ClientInputState {
         surface_size: PhysicalSize<u32>,
         measurer: &impl CommandSuggestionTextMeasurer,
     ) -> bool {
+        self.handle_book_screen_mouse_input_at(
+            counters,
+            world,
+            net_commands,
+            button,
+            state,
+            cursor_position,
+            surface_size,
+            measurer,
+            bbb_client_clock::now(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_book_screen_mouse_input_at(
+        &mut self,
+        counters: &mut NetCounters,
+        world: &mut WorldStore,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+        button: MouseButton,
+        state: ElementState,
+        cursor_position: Option<PhysicalPosition<f64>>,
+        surface_size: PhysicalSize<u32>,
+        measurer: &impl CommandSuggestionTextMeasurer,
+        now: Instant,
+    ) -> bool {
+        let shift_down = self.shift_down();
         let Some(screen) = self.screen.book_mut() else {
             return false;
         };
@@ -457,12 +529,36 @@ impl ClientInputState {
                 );
             }
             Some(BookClickTarget::EditText) | Some(BookClickTarget::SignTitle) => {
-                screen.seek_cursor_to_point(cursor_position, surface_size, false, measurer);
+                // Vanilla `MouseHandler.onButton` (`MouseHandler.java:101-108`)
+                // and `MultiLineEditBox.onClick` (`MultiLineEditBox.java:86-93`).
+                let double_click = screen
+                    .input
+                    .as_ref()
+                    .and_then(|input| input.last_click)
+                    .is_some_and(|(prev_button, prev_at)| {
+                        prev_button == button
+                            && now.saturating_duration_since(prev_at) < BOOK_DOUBLE_CLICK_WINDOW
+                    });
+                if double_click {
+                    screen.select_word_at_point(cursor_position, surface_size, measurer);
+                } else {
+                    screen.seek_cursor_to_point(
+                        cursor_position,
+                        surface_size,
+                        shift_down,
+                        measurer,
+                    );
+                }
                 if let Some(input) = &mut screen.input {
                     input.dragging = true;
+                    input.last_click = Some((button, now));
                 }
             }
-            None => {}
+            None => {
+                if let Some(input) = &mut screen.input {
+                    input.last_click = None;
+                }
+            }
         }
         true
     }

@@ -167,6 +167,10 @@ impl Default for ChatEntryState {
     fn default() -> Self {
         Self {
             edit: text_field::TextField::new(CHAT_ENTRY_MAX_LENGTH),
+            previous_output_edit: text_field::TextField::new(MAX_COMMAND_BLOCK_COMMAND_UTF16_UNITS),
+            previous_output_focused: false,
+            command_block_dragging: None,
+            command_block_last_click: None,
             suggestion_cursor: 0,
             command_completion: None,
             last_suggestion_request_text: None,
@@ -330,6 +334,10 @@ pub(super) fn open_chat_entry_with_measurer(
     edit.set_value(&value, Some(&layout));
     let entry = ChatEntryState {
         edit,
+        previous_output_edit: text_field::TextField::new(MAX_COMMAND_BLOCK_COMMAND_UTF16_UNITS),
+        previous_output_focused: false,
+        command_block_dragging: None,
+        command_block_last_click: None,
         suggestion_cursor: value.len(),
         command_completion: None,
         last_suggestion_request_text: None,
@@ -424,6 +432,13 @@ pub(super) fn handle_chat_entry_key(
             }
         }
         KeyCode::Tab => {
+            if let Some(entry) = input.screen.chat_entry_mut() {
+                if entry.previous_output_focused {
+                    entry.previous_output_focused = false;
+                    entry.edit.focus();
+                    return;
+                }
+            }
             let shift_down = input.shift_down();
             let revealed_list = input
                 .screen
@@ -450,7 +465,7 @@ pub(super) fn handle_chat_entry_key(
         KeyCode::ArrowUp => {
             let mut used_suggestions = false;
             if let Some(entry) = input.screen.chat_entry_mut() {
-                if entry.suggestion_list.is_some() {
+                if !entry.previous_output_focused && entry.suggestion_list.is_some() {
                     cycle_chat_suggestion(entry, -1);
                     if let Some(list) = entry.suggestion_list.as_mut() {
                         list.tab_cycles = false;
@@ -466,7 +481,7 @@ pub(super) fn handle_chat_entry_key(
         KeyCode::ArrowDown => {
             let mut used_suggestions = false;
             if let Some(entry) = input.screen.chat_entry_mut() {
-                if entry.suggestion_list.is_some() {
+                if !entry.previous_output_focused && entry.suggestion_list.is_some() {
                     cycle_chat_suggestion(entry, 1);
                     if let Some(list) = entry.suggestion_list.as_mut() {
                         list.tab_cycles = false;
@@ -483,6 +498,24 @@ pub(super) fn handle_chat_entry_key(
     }
 }
 
+/// Vanilla `EditBox.keyPressed` (`EditBox.java:266-338`) when `isEditable` is `false`.
+fn handle_read_only_edit_key(
+    field: &mut TextField,
+    code: KeyCode,
+    modifiers: text_field::TextFieldModifiers,
+    clipboard: &mut Option<&mut dyn DebugClipboard>,
+) -> bool {
+    match code {
+        KeyCode::Backspace | KeyCode::Delete => true,
+        KeyCode::KeyV if modifiers.shortcut => true,
+        KeyCode::KeyX if modifiers.shortcut => {
+            let _ = field.key(KeyCode::KeyC, modifiers, clipboard, None);
+            true
+        }
+        _ => field.key(code, modifiers, clipboard, None).is_some(),
+    }
+}
+
 fn handle_chat_edit_key(
     input: &mut ClientInputState,
     counters: &mut NetCounters,
@@ -496,6 +529,15 @@ fn handle_chat_edit_key(
     let Some(entry) = input.screen.chat_entry_mut() else {
         return false;
     };
+    entry.sync_previous_output_edit();
+    if entry.previous_output_focused {
+        return handle_read_only_edit_key(
+            &mut entry.previous_output_edit,
+            code,
+            modifiers,
+            clipboard,
+        );
+    }
     let layout = entry.edit_layout(layout);
     let edited = match &mut entry.owner {
         CommandEntryKind::Chat(screen) if code == KeyCode::Backspace && screen.is_draft => {
@@ -1120,7 +1162,8 @@ pub(super) fn chat_suggestion_hud_state_with_rect(
             syntax,
             cursor: entry.edit.cursor(),
             selection: entry.edit.selection(),
-            cursor_visible: entry.edit.caret_visible(text_field::clock_millis()),
+            cursor_visible: !entry.previous_output_focused
+                && entry.edit.caret_visible(text_field::clock_millis()),
             suffix: None,
             rect: empty_rect,
             entries: Vec::new(),
@@ -1205,7 +1248,8 @@ pub(super) fn chat_suggestion_hud_state_with_rect(
         syntax,
         cursor: entry.edit.cursor(),
         selection: entry.edit.selection(),
-        cursor_visible: entry.edit.caret_visible(text_field::clock_millis()),
+        cursor_visible: !entry.previous_output_focused
+            && entry.edit.caret_visible(text_field::clock_millis()),
         suffix,
         rect: rect_override.unwrap_or(empty_rect),
         entries,
@@ -1350,6 +1394,9 @@ pub(super) fn insert_chat_entry_text(
     text: &str,
     layout: &TextFieldLayout<'_>,
 ) -> bool {
+    if entry.previous_output_focused {
+        return false;
+    }
     let layout = entry.edit_layout(layout);
     entry.edit.type_text(text, layout)
 }

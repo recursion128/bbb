@@ -207,7 +207,6 @@ pub(crate) fn advance_simulation(
     let input_screen_was_open = input.blocks_world_input();
     let cursor_screen_was_open =
         input.current_screen().is_some() || world.level_load().screen_is_up();
-    let level_generation_before_drain = world.client_level_generation();
     let mut remote_disconnect = None;
     let drained = if let Some(rx) = net_events.as_mut() {
         let audio_events_for_drain = audio_events
@@ -233,9 +232,6 @@ pub(crate) fn advance_simulation(
     } else {
         0
     };
-    if world.client_level_generation() != level_generation_before_drain {
-        particles.clear();
-    }
     let receiver_closed = net_events
         .as_ref()
         .is_some_and(|events| events.is_closed() && events.is_empty());
@@ -434,6 +430,7 @@ pub(crate) fn advance_simulation(
         }
     }
     input.advance_dialog_waiting_ticks(advanced_ticks);
+    input.advance_server_reconfig_ticks(advanced_ticks);
     push_simulation_profile_section(
         &mut profiling_sections,
         &["tick", "gui"],
@@ -799,7 +796,12 @@ pub(crate) fn advance_simulation(
     let sound_profile_started_at = profiling_enabled.then(Instant::now);
     if let Some(audio_events) = audio_events.as_deref_mut() {
         audio_events.tick_entity_sound_positions(
-            audio_listener_state_from_world(world),
+            audio_listener_state_from_frame_camera(
+                world,
+                entity_partial_tick,
+                input.camera_type(),
+                *camera_eye_height_ticks,
+            ),
             &|entity_id| audio_entity_position_from_world(world, entity_id),
             &world.tickable_entity_sounds(),
         );

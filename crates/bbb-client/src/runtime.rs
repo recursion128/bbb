@@ -215,8 +215,8 @@ use screen_projection::release_input_if_screen_opened;
 use screen_projection::{
     hud_chat_restrictions_screen, hud_command_block_editor_screen, hud_command_suggestions,
     hud_game_event_screen, hud_jigsaw_block_editor_screen, hud_pause_screen,
-    hud_sign_editor_screen, hud_structure_block_editor_screen, hud_test_block_editor_screen,
-    hud_test_instance_block_editor_screen,
+    hud_server_reconfig_screen, hud_sign_editor_screen, hud_structure_block_editor_screen,
+    hud_test_block_editor_screen, hud_test_instance_block_editor_screen,
 };
 #[cfg(test)]
 use screen_projection::{hud_command_suggestion_tooltip_runs, jigsaw_priority_tooltip_key};
@@ -773,6 +773,30 @@ fn audio_entity_position_from_world(world: &WorldStore, entity_id: i32) -> Optio
         .map(|entity| [entity.position.x, entity.position.y, entity.position.z])
 }
 
+/// Vanilla `Minecraft.runTick` (`Minecraft.java:1281`), `SoundEngine.updateSource`
+/// (`SoundEngine.java:491-496`), and `SubtitleOverlay.extractRenderState`
+/// (`SubtitleOverlay.java:43-47`) drive both 3D audio and subtitles from the
+/// resolved main camera position and orientation.
+pub(crate) fn audio_listener_state_from_frame_camera(
+    world: &WorldStore,
+    partial_ticks: f32,
+    camera_type: crate::camera_pose::CameraType,
+    eye_height_ticks: crate::camera_pose::CameraEyeHeightTickState,
+) -> Option<AudioListenerState> {
+    let camera = crate::camera_pose::frame_camera_from_world_at_partial_tick(
+        world,
+        partial_ticks,
+        camera_type,
+        eye_height_ticks,
+    )?;
+    Some(AudioListenerState {
+        position: camera.eye,
+        y_rot: camera.pose.y_rot,
+        x_rot: camera.pose.x_rot,
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn audio_listener_state_from_world(world: &WorldStore) -> Option<AudioListenerState> {
     let camera = world.local_player().camera;
     if let Some(camera_id) = camera.entity_id {
@@ -804,3 +828,60 @@ pub(crate) fn audio_listener_state_from_world(world: &WorldStore) -> Option<Audi
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod audio_listener_camera_tests {
+    use super::*;
+    use crate::camera_pose::{CameraEyeHeightTickState, CameraType};
+    use bbb_client_world::LocalPlayerPoseState;
+
+    #[test]
+    fn audio_listener_follows_third_person_back_and_front_camera_pose() {
+        let mut world = WorldStore::new();
+        world.set_local_player_pose(LocalPlayerPoseState {
+            position: bbb_protocol::packets::Vec3d {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            y_rot: 0.0,
+            x_rot: 20.0,
+            ..LocalPlayerPoseState::default()
+        });
+        let mut eye_height_ticks = CameraEyeHeightTickState::default();
+        eye_height_ticks.advance_for_world(20, &world);
+
+        let first = audio_listener_state_from_frame_camera(
+            &world,
+            1.0,
+            CameraType::FirstPerson,
+            eye_height_ticks,
+        )
+        .expect("first-person listener");
+        let back = audio_listener_state_from_frame_camera(
+            &world,
+            1.0,
+            CameraType::ThirdPersonBack,
+            eye_height_ticks,
+        )
+        .expect("third-person back listener");
+        let front = audio_listener_state_from_frame_camera(
+            &world,
+            1.0,
+            CameraType::ThirdPersonFront,
+            eye_height_ticks,
+        )
+        .expect("third-person front listener");
+
+        assert_eq!(first.y_rot, 0.0);
+        assert_eq!(first.x_rot, 20.0);
+        // Facing +Z with pitch +20 deg: ThirdPersonBack moves behind (-Z), same orientation.
+        assert!(back.position[2] < first.position[2] - 2.0);
+        assert_eq!(back.y_rot, 0.0);
+        assert_eq!(back.x_rot, 20.0);
+        // ThirdPersonFront moves in front (+Z) and mirrors yaw (+180) and pitch (-20).
+        assert!(front.position[2] > first.position[2] + 2.0);
+        assert_eq!(front.y_rot, 180.0);
+        assert_eq!(front.x_rot, -20.0);
+    }
+}

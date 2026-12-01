@@ -1096,15 +1096,23 @@ fn extract_active_screens(
                 (false, false, false)
             }
         }
+        Some(Screen::ServerReconfig(state)) => {
+            screens.hud_inventory_screen = Some(super::hud_server_reconfig_screen(
+                state,
+                item_runtime,
+                basics.gui_surface_size,
+                renderer.hud_font_book_ref().glyphs(None),
+            ));
+            (true, false, true)
+        }
         Some(Screen::GameModeSwitcher(_)) | None => (false, false, false),
     };
     screens.hud_screen_present = hud_screen_present;
     screens.hud_ingame_ui_present = hud_ingame_ui_present;
     screens.hud_screen_blur = hud_screen_blur;
-    screens.hud_level_loading_screen = screens
-        .hud_disconnected_screen
-        .is_none()
-        .then(|| {
+    screens.hud_level_loading_screen = (screens.hud_disconnected_screen.is_none()
+        && input.server_reconfig_screen().is_none())
+    .then(|| {
             super::hud_level_loading_screen(
                 world,
                 terrain_textures,

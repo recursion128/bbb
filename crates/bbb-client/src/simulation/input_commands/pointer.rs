@@ -103,6 +103,15 @@ impl SimulationInputRuntime {
                         input: ScreenNarrationInput::MouseAction,
                     });
             }
+            Some(Screen::ServerReconfig(_)) => {
+                self.request_cursor_capture(false, context.platform);
+                context.input.handle_server_reconfig_mouse_input(
+                    button,
+                    state,
+                    self.cursor_position,
+                    self.gui_surface_size(),
+                );
+            }
             Some(Screen::ChatRestrictions(_)) => {
                 self.request_cursor_capture(false, context.platform);
                 if matches!((button, state), (MouseButton::Left, ElementState::Pressed)) {
@@ -439,7 +448,7 @@ impl SimulationInputRuntime {
                             .input
                             .note_chat_input_click_at(revision, button, now);
                     }
-                } else if context.input.handle_command_block_editor_mouse_input(
+                } else if context.input.handle_command_block_editor_mouse_input_at(
                     context.world,
                     context.net_counters,
                     context.net_commands,
@@ -448,6 +457,7 @@ impl SimulationInputRuntime {
                     self.cursor_position,
                     self.gui_surface_size(),
                     &self.text_measurements,
+                    now,
                 ) {
                 } else if matches!((button, state), (MouseButton::Left, ElementState::Pressed))
                     && self.apply_chat_hit_target(chat_target, context)
@@ -506,7 +516,7 @@ impl SimulationInputRuntime {
                     && self.apply_book_hit_target(book_target, context)
                 {
                 } else {
-                    context.input.handle_book_screen_mouse_input(
+                    context.input.handle_book_screen_mouse_input_at(
                         context.net_counters,
                         context.world,
                         context.net_commands,
@@ -515,6 +525,7 @@ impl SimulationInputRuntime {
                         self.cursor_position,
                         self.gui_surface_size(),
                         &self.text_measurements,
+                        bbb_client_clock::now(),
                     );
                 }
             }
@@ -885,6 +896,7 @@ impl SimulationInputRuntime {
                 | Screen::Sign(_)
                 | Screen::Book(_)
                 | Screen::Disconnected(_)
+                | Screen::ServerReconfig(_)
                 | Screen::ChatRestrictions(_)
                 | Screen::Pause(_)
                 | Screen::GameModeSwitcher(_)

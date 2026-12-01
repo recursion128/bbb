@@ -445,6 +445,30 @@ pub(super) fn hud_ascii_approx_char_width(ch: char) -> u32 {
     }
 }
 
+/// Vanilla `AbstractContainerScreen.showTooltipWithItemInHand`
+/// (`AbstractContainerScreen.java:206-208`) and
+/// `ClientBundleTooltip.showTooltipWithItemInHand` (`ClientBundleTooltip.java:54-56`).
+fn item_shows_tooltip_with_item_in_hand(
+    world: &WorldStore,
+    stack: &bbb_protocol::packets::ItemStackSummary,
+) -> bool {
+    if !is_bundle_item_stack(stack) {
+        return false;
+    }
+    let effective = world.effective_item_stack(stack);
+    if effective.component_patch.tooltip_hide_tooltip
+        || effective
+            .component_patch
+            .tooltip_hidden_component_type_ids
+            .contains(
+                &bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_BUNDLE_CONTENTS_TYPE_ID,
+            )
+    {
+        return false;
+    }
+    effective_bundle_contents(effective.as_ref()).is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hud_inventory_tooltip_with_inspector(
     world: &WorldStore,
@@ -461,6 +485,14 @@ pub(super) fn hud_inventory_tooltip_with_inspector(
         .iter()
         .find(|layout| layout.slot_id == slot_id)?;
     let slot = world.inventory().container_slot(container, slot_id)?;
+    // Vanilla `AbstractContainerScreen.extractTooltip` (`AbstractContainerScreen.java:195-208`):
+    // hide ordinary slot tooltips while carrying a stack unless the hovered
+    // item's tooltip image component explicitly opts in.
+    if !item_stack_is_empty(&world.inventory().cursor_item)
+        && !item_shows_tooltip_with_item_in_hand(world, slot.item)
+    {
+        return None;
+    }
     let tooltip = hud_item_tooltip_with_inspector(
         world,
         item_runtime,
@@ -1080,5 +1112,170 @@ fn fallback_enchantment_name_tooltip_line(
             [170.0 / 255.0, 170.0 / 255.0, 170.0 / 255.0, 1.0]
         },
         runs,
+    }
+}
+
+#[cfg(test)]
+mod carried_tooltip_tests {
+    use super::*;
+    use crate::input::InventorySlotLayout;
+    use bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_BUNDLE_CONTENTS_TYPE_ID;
+    use bbb_protocol::item_types::vanilla_item_type_for_resource_id;
+    use bbb_protocol::packets::{
+        ContainerSetContent, DataComponentPatchSummary, ItemStackSummary, SetCursorItem,
+    };
+
+    #[test]
+    fn carried_item_hides_ordinary_slot_tooltip_but_keeps_bundle_tooltip() {
+        let root = std::env::temp_dir().join(format!(
+            "bbb-carried-tooltip-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let lang = root
+            .join("sources")
+            .join(bbb_client_assets::MC_VERSION)
+            .join("assets")
+            .join("minecraft")
+            .join("lang")
+            .join("en_us.json");
+        std::fs::create_dir_all(lang.parent().unwrap()).unwrap();
+        std::fs::write(
+            &lang,
+            r#"{"block.minecraft.stone":"Stone","item.minecraft.bundle":"Bundle"}"#,
+        )
+        .unwrap();
+        let item_runtime =
+            NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap())
+                .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut world = WorldStore::new();
+        let stone_id = vanilla_item_type_for_resource_id("minecraft:stone")
+            .unwrap()
+            .id;
+        let bundle_id = vanilla_item_type_for_resource_id("minecraft:bundle")
+            .unwrap()
+            .id;
+        let diamond_id = vanilla_item_type_for_resource_id("minecraft:diamond")
+            .unwrap()
+            .id;
+
+        world.open_local_inventory();
+        let mut items = vec![ItemStackSummary::empty(); 46];
+        items[9] = ItemStackSummary {
+            item_id: Some(stone_id),
+            count: 1,
+            component_patch: DataComponentPatchSummary::default().into(),
+        };
+        items[10] = ItemStackSummary {
+            item_id: Some(bundle_id),
+            count: 1,
+            component_patch: DataComponentPatchSummary::default().into(),
+        };
+        items[11] = ItemStackSummary {
+            item_id: Some(bundle_id),
+            count: 1,
+            component_patch: DataComponentPatchSummary {
+                tooltip_hidden_component_type_ids: vec![
+                    VANILLA_DATA_COMPONENT_BUNDLE_CONTENTS_TYPE_ID,
+                ],
+                ..DataComponentPatchSummary::default()
+            }
+            .into(),
+        };
+        world.apply_container_set_content(ContainerSetContent {
+            container_id: 0,
+            state_id: 1,
+            items,
+            carried_item: ItemStackSummary::empty(),
+        });
+
+        let layout_slots = vec![
+            InventorySlotLayout {
+                slot_id: 9,
+                x: 8,
+                y: 84,
+            },
+            InventorySlotLayout {
+                slot_id: 10,
+                x: 26,
+                y: 84,
+            },
+            InventorySlotLayout {
+                slot_id: 11,
+                x: 44,
+                y: 84,
+            },
+        ];
+        let container = &world.inventory().inventory_menu;
+
+        // With empty cursor, ordinary and bundle slots both show tooltips.
+        assert!(hud_inventory_tooltip_with_inspector(
+            &world,
+            Some(&item_runtime),
+            Some(9),
+            &layout_slots,
+            container,
+            false,
+            false,
+            false,
+        )
+        .is_some());
+        assert!(hud_inventory_tooltip_with_inspector(
+            &world,
+            Some(&item_runtime),
+            Some(10),
+            &layout_slots,
+            container,
+            false,
+            false,
+            false,
+        )
+        .is_some());
+
+        // Carrying an item hides ordinary slot tooltips (and bundles whose bundle_contents
+        // component is hidden), while keeping visible bundle tooltips.
+        world.apply_set_cursor_item(SetCursorItem {
+            item: ItemStackSummary {
+                item_id: Some(diamond_id),
+                count: 1,
+                component_patch: DataComponentPatchSummary::default().into(),
+            },
+        });
+        let container = &world.inventory().inventory_menu;
+        assert!(hud_inventory_tooltip_with_inspector(
+            &world,
+            Some(&item_runtime),
+            Some(9),
+            &layout_slots,
+            container,
+            false,
+            false,
+            false,
+        )
+        .is_none());
+        assert!(hud_inventory_tooltip_with_inspector(
+            &world,
+            Some(&item_runtime),
+            Some(10),
+            &layout_slots,
+            container,
+            false,
+            false,
+            false,
+        )
+        .is_some());
+        assert!(hud_inventory_tooltip_with_inspector(
+            &world,
+            Some(&item_runtime),
+            Some(11),
+            &layout_slots,
+            container,
+            false,
+            false,
+            false,
+        )
+        .is_none());
     }
 }

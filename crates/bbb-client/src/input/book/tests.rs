@@ -1110,3 +1110,98 @@ fn held_book_page_button_clicks_queue_book_page_turn_sound() {
         vec![bbb_client_world::LocalInteractionSoundAction::BookPageTurn]
     );
 }
+
+#[test]
+fn book_page_and_sign_title_support_shift_click_and_double_click_selection() {
+    let mut counters = NetCounters::default();
+    let mut input = ClientInputState::new(true);
+    let mut world = writable_book_world(vec!["hello world".to_string()], vec![None]);
+    assert!(open_editor(
+        &mut input,
+        &mut world,
+        InteractionHand::MainHand,
+        false
+    ));
+    sync(&mut input);
+
+    let surface_size = PhysicalSize::new(640, 360);
+    let layout = bbb_client_render::hud_book_layout(surface_size);
+    let text_origin_x = f64::from(layout.origin_x + BOOK_EDIT_TEXT_X);
+    let text_origin_y = f64::from(layout.origin_y + BOOK_EDIT_TEXT_Y + 2);
+    let t0 = Instant::now();
+
+    // Click at start of "hello" (index 0).
+    assert!(input.handle_book_screen_mouse_input_at(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(text_origin_x, text_origin_y)),
+        surface_size,
+        &FallbackTextMeasurer,
+        t0,
+    ));
+    assert!(input.handle_book_screen_mouse_input_at(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Released,
+        Some(PhysicalPosition::new(text_origin_x, text_origin_y)),
+        surface_size,
+        &FallbackTextMeasurer,
+        t0 + Duration::from_millis(10),
+    ));
+    let state = input.book_input_state().unwrap();
+    assert_eq!((state.cursor, state.selection), (0, 0));
+
+    // Shift-click past "hello" (5 chars * 6 px = 30 px) after >250ms: must extend selection.
+    let after_hello_x = text_origin_x + 30.0;
+    input.set_shift_key(KeyCode::ShiftLeft, true);
+    assert!(input.handle_book_screen_mouse_input_at(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(after_hello_x, text_origin_y)),
+        surface_size,
+        &FallbackTextMeasurer,
+        t0 + Duration::from_millis(400),
+    ));
+    input.set_shift_key(KeyCode::ShiftLeft, false);
+    let state = input.book_input_state().unwrap();
+    assert_eq!(state.selection, 0);
+    assert_eq!(state.cursor, 5);
+
+    // Double-click inside "world" (starts at 6*6=36px, click at 48px) within 250ms selects "world".
+    let inside_world_x = text_origin_x + 48.0;
+    let t_double = t0 + Duration::from_millis(800);
+    assert!(input.handle_book_screen_mouse_input_at(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(inside_world_x, text_origin_y)),
+        surface_size,
+        &FallbackTextMeasurer,
+        t_double,
+    ));
+    assert!(input.handle_book_screen_mouse_input_at(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(inside_world_x, text_origin_y)),
+        surface_size,
+        &FallbackTextMeasurer,
+        t_double + Duration::from_millis(50),
+    ));
+    let state = input.book_input_state().unwrap();
+    let sel_start = state.cursor.min(state.selection);
+    let sel_end = state.cursor.max(state.selection);
+    assert_eq!(&"hello world"[sel_start..sel_end], "world");
+}

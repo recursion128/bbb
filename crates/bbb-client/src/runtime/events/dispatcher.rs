@@ -332,6 +332,9 @@ fn dispatch_single_net_event(
     }
     apply_control_projection_event(&event, counters);
 
+    let is_bundle = matches!(&event, NetEvent::PlayBundle(_));
+    let level_generation_before = world.client_level_generation();
+
     match event {
         NetEvent::PlayBundle(events) => {
             for bundled in events {
@@ -386,6 +389,7 @@ fn dispatch_single_net_event(
             world.apply_clear_dialog();
         }
         NetEvent::Play(packet) => {
+            let is_login = matches!(&packet, PlayClientbound::Login(_));
             let transferring = matches!(&packet, PlayClientbound::Transfer(_));
             let player_rotation = matches!(&packet, PlayClientbound::PlayerRotation(_));
             {
@@ -401,6 +405,9 @@ fn dispatch_single_net_event(
                 // Other connection-owned leftovers (resource-pack replies)
                 // are already handled by the event stream.
                 let _ = world.apply_play_packet(packet, level_event_sound_random, &mut effects);
+            }
+            if is_login {
+                input.close_server_reconfig_screen(counters, net_commands);
             }
             if player_rotation {
                 match world.local_player_pose() {
@@ -434,6 +441,14 @@ fn dispatch_single_net_event(
                 },
             );
             world.clear_client_level();
+            if let Some(p) = particles.as_mut() {
+                p.engine.clear();
+            }
+            // Vanilla `ClientPacketListener.handleConfigurationStart`
+            // (`ClientPacketListener.java:943-949`) passes a fresh
+            // `ServerReconfigScreen` to `Minecraft.clearClientLevel`
+            // (`Minecraft.java:2224-2248`), replacing every open screen.
+            input.open_server_reconfig_screen(world, counters, net_commands);
             // Vanilla routes play reconfiguration through
             // `Minecraft.clearClientLevel`, whose engine update stops the
             // current sound generation.  Keep this on the explicit
@@ -562,6 +577,7 @@ fn dispatch_single_net_event(
             }
         }
         NetEvent::Connected => {
+            input.close_server_reconfig_screen(counters, net_commands);
             let keep_resource_packs = world.last_transfer().is_some();
             world.begin_connection_session(keep_resource_packs);
             if let Some(store) = server_list.as_deref() {
@@ -574,6 +590,16 @@ fn dispatch_single_net_event(
         | NetEvent::InboundMetrics(_)
         | NetEvent::UnsupportedPacket { .. } => {
             // Runtime/control projection events have no canonical world mutation here.
+        }
+    }
+
+    // Vanilla `ClientPacketListener.handleRespawn` (`ClientPacketListener.java:1258-1280`)
+    // replaces `Minecraft.level` and clears `ParticleEngine` (`ParticleEngine.java:129-133`)
+    // at the level-replacement packet itself, so particles spawned by later packets in the
+    // same drain survive.
+    if !is_bundle && world.client_level_generation() != level_generation_before {
+        if let Some(p) = particles.as_mut() {
+            p.engine.clear();
         }
     }
 }
@@ -1893,5 +1919,230 @@ mod terminal_tests {
             "https://example.invalid"
         );
         assert!(input.current_dialog().is_some());
+    }
+
+    fn test_login_packet(dimension: &str) -> bbb_protocol::packets::PlayLogin {
+        bbb_protocol::packets::PlayLogin {
+            player_id: 7,
+            hardcore: false,
+            levels: vec![
+                "minecraft:overworld".to_string(),
+                "minecraft:the_nether".to_string(),
+            ],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 6,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+                dimension_type_id: if dimension == "minecraft:the_nether" {
+                    1
+                } else {
+                    0
+                },
+                dimension: dimension.to_string(),
+                seed: 0,
+                game_type: 0,
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            enforces_secure_chat: false,
+        }
+    }
+
+    #[test]
+    fn dimension_change_clears_old_particles_and_preserves_destination_particles_in_same_drain() {
+        let mut world = WorldStore::new();
+        let mut input = crate::input::ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let mut random = LevelEventSoundRandomState::with_seed(1);
+        let mut particle_runtime = crate::particle_runtime::NativeParticleRuntime::for_tests();
+        let mut particles = bbb_client_world::particles::ParticleEngine::default();
+
+        let login = test_login_packet("minecraft:overworld");
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.try_send(NetEvent::Play(PlayClientbound::Login(login.clone())))
+            .unwrap();
+        drain_net_events_with_sinks_and_debug(
+            &mut input,
+            &mut rx,
+            &mut world,
+            &mut counters,
+            &None,
+            NetEventDispatchSinks {
+                particles: Some(ParticleTarget {
+                    runtime: &mut particle_runtime,
+                    engine: &mut particles,
+                }),
+                ..NetEventDispatchSinks::default()
+            },
+            &mut random,
+        );
+
+        // Spawn and activate a pre-transition particle in the origin dimension.
+        let smoke = ParticleKind::from_protocol_id(
+            bbb_protocol::particle_types::VANILLA_PARTICLE_TYPE_SMOKE_ID,
+        )
+        .expect("smoke particle kind");
+        particles.spawn(bbb_client_world::particles::ParticleSpawn::new(
+            smoke,
+            [1.0, 64.0, 1.0],
+            [0.0; 3],
+        ));
+        particles.advance(
+            1,
+            &world,
+            bbb_client_world::particles::ParticleTickContext::default(),
+        );
+        assert_eq!(particles.len(), 1);
+        assert_eq!(particles.pending_len(), 0);
+
+        // Enqueue a dimension change followed immediately by a destination particle in the same drain.
+        let mut nether_spawn = login.common_spawn_info;
+        nether_spawn.dimension_type_id = 1;
+        nether_spawn.dimension = "minecraft:the_nether".to_string();
+        tx.try_send(NetEvent::Play(PlayClientbound::Respawn(
+            bbb_protocol::packets::Respawn {
+                common_spawn_info: nether_spawn,
+                data_to_keep: 0,
+            },
+        )))
+        .unwrap();
+        tx.try_send(NetEvent::Play(PlayClientbound::LevelParticles(
+            bbb_protocol::packets::LevelParticles {
+                override_limiter: true,
+                always_show: true,
+                position: ProtocolVec3d {
+                    x: 12.0,
+                    y: 70.0,
+                    z: -4.0,
+                },
+                offset: ProtocolVec3d {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                max_speed: 0.0,
+                count: 1,
+                particle: bbb_protocol::packets::ParticlePayload {
+                    particle_type_id: bbb_protocol::particle_types::VANILLA_PARTICLE_TYPE_PORTAL_ID,
+                    raw_options: Vec::new(),
+                },
+            },
+        )))
+        .unwrap();
+
+        drain_net_events_with_sinks_and_debug(
+            &mut input,
+            &mut rx,
+            &mut world,
+            &mut counters,
+            &None,
+            NetEventDispatchSinks {
+                particles: Some(ParticleTarget {
+                    runtime: &mut particle_runtime,
+                    engine: &mut particles,
+                }),
+                ..NetEventDispatchSinks::default()
+            },
+            &mut random,
+        );
+
+        assert_eq!(
+            particles.len(),
+            0,
+            "old overworld particle must be cleared on Respawn"
+        );
+        assert_eq!(
+            particles.pending_len(),
+            1,
+            "destination particle sent after Respawn in the same drain must survive"
+        );
+    }
+
+    #[test]
+    fn start_configuration_replaces_chat_with_server_reconfig_and_login_closes_it() {
+        let mut world = WorldStore::new();
+        let mut input = crate::input::ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(8);
+        let commands = Some(cmd_tx);
+        let (tx, mut rx) = mpsc::channel(8);
+
+        tx.try_send(NetEvent::Play(PlayClientbound::Login(test_login_packet(
+            "minecraft:overworld",
+        ))))
+        .unwrap();
+        drain_net_events_with_input(&mut input, &mut rx, &mut world, &mut counters, &commands);
+
+        // Open chat, then start reconfiguration: chat must be cleared and replaced by ServerReconfig.
+        input.set_screen_for_test(crate::input::Screen::CommandEntry(Default::default()));
+        assert!(input.command_entry_is_active());
+
+        tx.try_send(NetEvent::StartConfiguration).unwrap();
+        drain_net_events_with_input(&mut input, &mut rx, &mut world, &mut counters, &commands);
+
+        assert!(!input.command_entry_is_active());
+        let reconfig = input
+            .server_reconfig_screen()
+            .expect("ServerReconfigScreen must open on StartConfiguration");
+        assert_eq!(reconfig.ticks, 0);
+        assert!(!reconfig.disconnect_enabled());
+
+        // Escape must not close ServerReconfigScreen, and Disconnect stays disabled before 600 ticks.
+        input.handle_server_reconfig_key(winit::keyboard::KeyCode::Escape, true);
+        assert!(input.server_reconfig_screen().is_some());
+
+        let surface = winit::dpi::PhysicalSize::new(854, 480);
+        let (_, _, bx, by) = crate::input::server_reconfig_layout(surface);
+        let click_pos = Some(winit::dpi::PhysicalPosition::new(
+            f64::from(bx + 10),
+            f64::from(by + 10),
+        ));
+        input.advance_server_reconfig_ticks(599);
+        assert!(!input.server_reconfig_screen().unwrap().disconnect_enabled());
+        input.handle_server_reconfig_mouse_input(
+            winit::event::MouseButton::Left,
+            winit::event::ElementState::Pressed,
+            click_pos,
+            surface,
+        );
+        assert!(!input.server_reconfig_disconnect_requested());
+
+        // At 600 ticks, Disconnect enables and HUD projects title + enabled button.
+        input.advance_server_reconfig_ticks(1);
+        let reconfig = *input.server_reconfig_screen().unwrap();
+        assert!(reconfig.disconnect_enabled());
+        let glyphs = bbb_client_render::HudFontGlyphMap::new();
+        let hud = crate::runtime::hud_server_reconfig_screen(&reconfig, None, surface, &glyphs);
+        assert_eq!(hud.text_labels[0].text, "Reconfiguring...");
+        assert_eq!(hud.text_labels[1].text, "Disconnect");
+        assert!(matches!(
+            hud.background_layers[0].texture,
+            bbb_client_render::HudInventoryBackgroundTexture::Sprite(
+                "widget/button" | "widget/button_highlighted"
+            )
+        ));
+
+        input.handle_server_reconfig_mouse_input(
+            winit::event::MouseButton::Left,
+            winit::event::ElementState::Pressed,
+            click_pos,
+            surface,
+        );
+        assert!(input.server_reconfig_disconnect_requested());
+
+        // Resuming Play via Login closes ServerReconfigScreen.
+        tx.try_send(NetEvent::Play(PlayClientbound::Login(test_login_packet(
+            "minecraft:overworld",
+        ))))
+        .unwrap();
+        drain_net_events_with_input(&mut input, &mut rx, &mut world, &mut counters, &commands);
+        assert!(input.server_reconfig_screen().is_none());
     }
 }

@@ -353,6 +353,7 @@ pub(super) fn sanitize_hud_command_block_editor_screen(
         sanitize_hud_text_preserving_empty(screen.previous_output_label, 256);
     screen.previous_output =
         sanitize_hud_text_preserving_empty_utf16(screen.previous_output, 32_500);
+    screen.previous_output_field = sanitize_hud_text_field(screen.previous_output_field, 32_500);
     screen.mode = sanitize_hud_text_preserving_empty(screen.mode, 256);
     screen.conditional = sanitize_hud_text_preserving_empty(screen.conditional, 256);
     screen.automatic = sanitize_hud_text_preserving_empty(screen.automatic, 256);

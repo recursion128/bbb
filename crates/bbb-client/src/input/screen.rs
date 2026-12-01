@@ -5,6 +5,11 @@ use bbb_client_net::NetCommand;
 use bbb_client_world::{ScreenRequest, WorldStore};
 use bbb_protocol::packets::SeenAdvancements;
 use tokio::sync::mpsc;
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    event::{ElementState, MouseButton},
+    keyboard::KeyCode,
+};
 
 use super::{
     advancements_screen::AdvancementsScreen,
@@ -17,8 +22,8 @@ use super::{
     jigsaw_block::JigsawBlockEditorInputState,
     maybe_queue_command_suggestion_request,
     pause_screen::DebugPauseScreenState,
-    queue_seen_advancements_command, queue_sign_editor_removed, release_active_input,
-    sign_editor_input_state,
+    physical_position_floor_i32, queue_seen_advancements_command, queue_sign_editor_removed,
+    release_active_input, sign_editor_input_state,
     social::SocialInteractionsRuntime,
     stats_screen::StatsScreen,
     structure_block::StructureBlockEditorInputState,
@@ -28,6 +33,55 @@ use super::{
     CommandEntryKind, DebugGameModeSwitcherState, DebugOptionsScreenState, SignEditorInputState,
 };
 use crate::control::NetCounters;
+
+/// Vanilla `ServerReconfigScreen.DISCONNECT_TIME` (`ServerReconfigScreen.java:14`).
+pub(crate) const SERVER_RECONFIG_DISCONNECT_TIME_TICKS: u32 = 600;
+pub(crate) const SERVER_RECONFIG_BUTTON_WIDTH: u32 = 150;
+pub(crate) const SERVER_RECONFIG_BUTTON_HEIGHT: u32 = 20;
+
+/// Vanilla `ServerReconfigScreen` (`ServerReconfigScreen.java:13-60`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ServerReconfigScreenState {
+    pub(crate) ticks: u32,
+    pub(crate) hovered: bool,
+    pub(crate) focused: bool,
+    pub(crate) disconnect_requested: bool,
+}
+
+impl ServerReconfigScreenState {
+    pub(crate) fn disconnect_enabled(&self) -> bool {
+        self.ticks >= SERVER_RECONFIG_DISCONNECT_TIME_TICKS && !self.disconnect_requested
+    }
+}
+
+/// Centered title + Disconnect button coordinates matching
+/// `ServerReconfigScreen.init` / `repositionElements` (`ServerReconfigScreen.java:31-45`).
+pub(crate) fn server_reconfig_layout(
+    surface_size: PhysicalSize<u32>,
+) -> (i32, i32, i32, i32) {
+    let width = i32::try_from(surface_size.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(surface_size.height).unwrap_or(i32::MAX);
+    // Vertical LinearLayout with padding(10): StringWidget (9 + 20) + Button (20 + 20) = 69.
+    let top_y = (height - 69) / 2;
+    let title_y = top_y + 10;
+    let button_x = (width - SERVER_RECONFIG_BUTTON_WIDTH as i32) / 2;
+    let button_y = top_y + 39;
+    (width / 2, title_y, button_x, button_y)
+}
+
+fn server_reconfig_disconnect_button_contains(
+    cursor: Option<PhysicalPosition<f64>>,
+    surface_size: PhysicalSize<u32>,
+) -> bool {
+    let Some((x, y)) = cursor.and_then(physical_position_floor_i32) else {
+        return false;
+    };
+    let (_, _, bx, by) = server_reconfig_layout(surface_size);
+    x >= bx
+        && x < bx.saturating_add(SERVER_RECONFIG_BUTTON_WIDTH as i32)
+        && y >= by
+        && y < by.saturating_add(SERVER_RECONFIG_BUTTON_HEIGHT as i32)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 // Several active editor/dialog variants hold inline text-field state on the single UI screen stack.
@@ -46,6 +100,8 @@ pub(crate) enum Screen {
     /// `GameModeSwitcherScreen` (F3+F4).
     GameModeSwitcher(DebugGameModeSwitcherState),
     Disconnected(DisconnectedScreenRuntime),
+    /// `ServerReconfigScreen` shown during Play -> Configuration reconfiguration.
+    ServerReconfig(ServerReconfigScreenState),
     CommandEntry(ChatEntryState),
     /// Opened over the chat screen it returns to.
     ChatRestrictions(ChatRestrictionsScreenState),
@@ -443,6 +499,109 @@ impl ClientInputState {
             |screen| matches!(screen, Screen::CommandEntry(entry) if matches_kind(&entry.owner)),
         );
     }
+    pub(crate) fn server_reconfig_screen(&self) -> Option<&ServerReconfigScreenState> {
+        self.screen.server_reconfig()
+    }
+
+    pub(crate) fn server_reconfig_disconnect_requested(&self) -> bool {
+        self.screen
+            .server_reconfig()
+            .is_some_and(|screen| screen.disconnect_requested)
+    }
+
+    /// Vanilla `ClientPacketListener.handleConfigurationStart` (`ClientPacketListener.java:943-949`)
+    /// and `Minecraft.clearClientLevel` (`Minecraft.java:2224-2248`): replace every open screen
+    /// (including chat) with `ServerReconfigScreen`.
+    pub(crate) fn open_server_reconfig_screen(
+        &mut self,
+        world: &mut WorldStore,
+        counters: &mut NetCounters,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+    ) {
+        release_active_input(self, world, counters, net_commands);
+        self.set_screen(
+            Screen::ServerReconfig(ServerReconfigScreenState::default()),
+            counters,
+            net_commands,
+        );
+    }
+
+    pub(crate) fn close_server_reconfig_screen(
+        &mut self,
+        counters: &mut NetCounters,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+    ) {
+        if matches!(self.screen.current(), Some(Screen::ServerReconfig(_))) {
+            self.close_screens(counters, net_commands);
+        }
+        self.screen
+            .remove_if(|screen| matches!(screen, Screen::ServerReconfig(_)));
+    }
+
+    /// Vanilla `ServerReconfigScreen.tick` (`ServerReconfigScreen.java:48-53`).
+    pub(crate) fn advance_server_reconfig_ticks(&mut self, ticks: u32) {
+        if ticks == 0 {
+            return;
+        }
+        for screen in self.screen.iter_mut() {
+            if let Screen::ServerReconfig(state) = screen {
+                state.ticks = state.ticks.saturating_add(ticks);
+            }
+        }
+    }
+
+    pub(crate) fn handle_server_reconfig_cursor_moved(
+        &mut self,
+        cursor: Option<PhysicalPosition<f64>>,
+        surface_size: PhysicalSize<u32>,
+    ) {
+        if let Some(screen) = self.screen.server_reconfig_mut() {
+            screen.hovered = server_reconfig_disconnect_button_contains(cursor, surface_size);
+        }
+    }
+
+    pub(crate) fn handle_server_reconfig_mouse_input(
+        &mut self,
+        button: MouseButton,
+        state: ElementState,
+        cursor: Option<PhysicalPosition<f64>>,
+        surface_size: PhysicalSize<u32>,
+    ) -> bool {
+        let Some(screen) = self.screen.server_reconfig_mut() else {
+            return false;
+        };
+        screen.hovered = server_reconfig_disconnect_button_contains(cursor, surface_size);
+        if matches!((button, state), (MouseButton::Left, ElementState::Pressed))
+            && screen.hovered
+            && screen.disconnect_enabled()
+        {
+            screen.disconnect_requested = true;
+        }
+        true
+    }
+
+    pub(crate) fn handle_server_reconfig_key(&mut self, code: KeyCode, just_pressed: bool) {
+        if !just_pressed {
+            return;
+        }
+        let Some(screen) = self.screen.server_reconfig_mut() else {
+            return;
+        };
+        match code {
+            // `ServerReconfigScreen.shouldCloseOnEsc` returns `false`.
+            KeyCode::Escape => {}
+            KeyCode::Tab => {
+                screen.focused = screen.disconnect_enabled();
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+                if screen.focused && screen.disconnect_enabled() =>
+            {
+                screen.disconnect_requested = true;
+            }
+            _ => {}
+        }
+    }
+
     /// `Minecraft.setScreen`: the screen it replaces runs `Screen.removed`.
     pub(crate) fn set_screen(
         &mut self,
@@ -566,6 +725,7 @@ screen_variants! {
     DebugOptions(DebugOptionsScreenState) => debug_options, debug_options_mut;
     GameModeSwitcher(DebugGameModeSwitcherState) => game_mode_switcher, game_mode_switcher_mut;
     Disconnected(DisconnectedScreenRuntime) => disconnected, disconnected_mut;
+    ServerReconfig(ServerReconfigScreenState) => server_reconfig, server_reconfig_mut;
     CommandEntry(ChatEntryState) => chat_entry, chat_entry_mut;
     ChatRestrictions(ChatRestrictionsScreenState) => chat_restrictions;
     Sign(SignEditorInputState) => sign_editor, sign_editor_mut;

@@ -1503,6 +1503,7 @@ mod tests {
             command_label: "Console Command".to_string(),
             previous_output_label: "Previous Output".to_string(),
             previous_output: "-".to_string(),
+            previous_output_field: HudTextField::default(),
             mode: "Repeat".to_string(),
             conditional: "Unconditional".to_string(),
             automatic: "Always Active".to_string(),

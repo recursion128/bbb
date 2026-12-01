@@ -2050,6 +2050,7 @@ pub struct HudCommandBlockEditorScreen {
     pub command_label: String,
     pub previous_output_label: String,
     pub previous_output: String,
+    pub previous_output_field: HudTextField,
     pub mode: String,
     pub conditional: String,
     pub automatic: String,

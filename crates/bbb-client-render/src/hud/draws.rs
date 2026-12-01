@@ -1307,6 +1307,7 @@ impl Renderer {
                 &mut commands,
                 &self.hud_white_pixel,
                 self.gui_sprite("widget/text_field"),
+                self.gui_sprite("widget/text_field_highlighted"),
                 HudDebugOptionsButtonSprites::widget(&self.pack.gui_sprites),
                 self.pack.hud_font_atlas.as_ref(),
                 &self.pack.hud_font_glyphs,
@@ -1397,11 +1398,20 @@ impl Renderer {
         // completion popup after the rest of the screen, so keep suggestions
         // above the immutable screen surface.
         if let Some(suggestions) = &self.hud_command_suggestions {
+            let command_field_sprite = if self
+                .hud_command_block_editor_screen
+                .as_ref()
+                .is_some_and(|screen| screen.previous_output_field.focused)
+            {
+                self.gui_sprite("widget/text_field")
+            } else {
+                self.gui_sprite("widget/text_field_highlighted")
+            };
             push_hud_command_suggestions(
                 &mut vertices,
                 &mut commands,
                 &self.hud_white_pixel,
-                self.gui_sprite("widget/text_field_highlighted"),
+                command_field_sprite,
                 self.gui_sprite("tooltip/background"),
                 self.gui_sprite("tooltip/frame"),
                 self.pack.hud_font_atlas.as_ref(),

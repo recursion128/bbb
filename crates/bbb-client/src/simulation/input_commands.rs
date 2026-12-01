@@ -650,7 +650,9 @@ impl SimulationInputRuntime {
                 context.level_random,
                 context.audio_events,
             );
-            if context.input.pause_screen_disconnect_requested() {
+            if context.input.pause_screen_disconnect_requested()
+                || context.input.server_reconfig_disconnect_requested()
+            {
                 self.request_local_disconnect(context.net_commands);
             }
             if context
@@ -903,6 +905,11 @@ impl SimulationInputRuntime {
                 match context.input.current_screen() {
                     Some(Screen::Disconnected(_)) => {
                         context.input.handle_disconnected_screen_hover(None);
+                    }
+                    Some(Screen::ServerReconfig(_)) => {
+                        context
+                            .input
+                            .handle_server_reconfig_cursor_moved(None, self.gui_surface_size());
                     }
                     Some(Screen::Death(_)) => {
                         context.input.handle_death_screen_hover(None);
@@ -1191,6 +1198,13 @@ impl SimulationInputRuntime {
                     });
                 self.request_cursor_capture(false, context.platform);
             }
+            Some(Screen::ServerReconfig(_)) => {
+                context.input.handle_server_reconfig_cursor_moved(
+                    self.cursor_position,
+                    self.gui_surface_size(),
+                );
+                self.request_cursor_capture(false, context.platform);
+            }
             Some(Screen::ChatRestrictions(_)) => {
                 context
                     .platform
@@ -1376,7 +1390,11 @@ impl SimulationInputRuntime {
                     self.gui_surface_size(),
                     &self.text_measurements,
                 );
-                if context.input.command_block_editor_hud_state().is_some() {
+                if context.input.handle_command_block_editor_cursor_moved(
+                    self.cursor_position,
+                    self.gui_surface_size(),
+                    &self.text_measurements,
+                ) {
                     context
                         .platform
                         .submit(PlatformEffect::ScreenNarrationInput {

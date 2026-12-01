@@ -360,6 +360,8 @@ pub(super) fn hud_command_block_editor_screen(
             .mouse_position
             .is_some_and(|(x, y)| rect.contains(x, y))
     };
+    let mut previous_output_field = state.previous_output_field;
+    previous_output_field.hovered = hovered(layout.previous_output);
     Some(HudCommandBlockEditorScreen {
         kind: if state.block.is_some() {
             HudCommandBlockEditorKind::Block
@@ -382,6 +384,7 @@ pub(super) fn hud_command_block_editor_screen(
         } else {
             "-".to_string()
         },
+        previous_output_field,
         mode: state
             .block
             .map_or_else(String::new, |block| match block.mode {
@@ -996,6 +999,103 @@ pub(super) fn release_input_if_screen_opened(
     if !input_screen_was_open && input.blocks_world_input() {
         input.interrupt_chat_screen();
         release_active_input(input, world, counters, net_commands);
+    }
+}
+
+/// Vanilla `ServerReconfigScreen` (`ServerReconfigScreen.java:31-53`) and
+/// `ClientPacketListener.RECONFIGURE_SCREEN_MESSAGE` (`ClientPacketListener.java:346`).
+pub(super) fn hud_server_reconfig_screen(
+    screen: &crate::input::ServerReconfigScreenState,
+    item_runtime: Option<&NativeItemRuntime>,
+    surface_size: winit::dpi::PhysicalSize<u32>,
+    glyphs: &bbb_client_render::HudFontGlyphMap,
+) -> HudInventoryScreen {
+    use crate::input::{
+        server_reconfig_layout, SERVER_RECONFIG_BUTTON_HEIGHT, SERVER_RECONFIG_BUTTON_WIDTH,
+    };
+
+    let (center_x, title_y, button_x, button_y) = server_reconfig_layout(surface_size);
+    let title = localized_gui_text(item_runtime, "connect.reconfiguring", "Reconfiguring...");
+    let disconnect = localized_gui_text(item_runtime, "gui.disconnect", "Disconnect");
+    let active = screen.disconnect_enabled();
+    let highlighted = active && (screen.hovered || screen.focused);
+    let title_units: Vec<u16> = title.encode_utf16().collect();
+    let title_width = bbb_client_render::hud_formatted_utf16_width(&title_units, glyphs);
+    let disconnect_units: Vec<u16> = disconnect.encode_utf16().collect();
+    let disconnect_width = bbb_client_render::hud_formatted_utf16_width(&disconnect_units, glyphs);
+    let button_sprite = if highlighted {
+        "widget/button_highlighted"
+    } else if active {
+        "widget/button"
+    } else {
+        "widget/button_disabled"
+    };
+    let button_tint = if active {
+        [1.0, 1.0, 1.0, 1.0]
+    } else {
+        [160.0 / 255.0, 160.0 / 255.0, 160.0 / 255.0, 1.0]
+    };
+    let plain_label = |x: i32, y: i32, width: u32, text: String, tint: [f32; 4]| {
+        HudInventoryTextLabel {
+            component_runs: Vec::new(),
+            x,
+            y,
+            width,
+            text,
+            tint,
+            background: None,
+            input: None,
+            scrolling: None,
+            shadow: true,
+            font: None,
+            runs: Vec::new(),
+        }
+    };
+    HudInventoryScreen {
+        width: surface_size.width.max(1),
+        height: surface_size.height.max(1),
+        background_layers: vec![HudInventoryBackgroundLayer {
+            texture: HudInventoryBackgroundTexture::Sprite(button_sprite),
+            x: button_x,
+            y: button_y,
+            width: SERVER_RECONFIG_BUTTON_WIDTH,
+            height: SERVER_RECONFIG_BUTTON_HEIGHT,
+            uv: HudUvRect {
+                min: [0.0, 0.0],
+                max: [1.0, 1.0],
+            },
+        }],
+        foreground_layers: Vec::new(),
+        fill_layers: Vec::new(),
+        slots: Vec::new(),
+        floating_items: Vec::new(),
+        foreground_items: Vec::new(),
+        ghost_items: Vec::new(),
+        entity_previews: Vec::new(),
+        map_previews: Vec::new(),
+        banner_pattern_previews: Vec::new(),
+        text_labels: vec![
+            plain_label(
+                center_x.saturating_sub(title_width / 2),
+                title_y,
+                u32::try_from(title_width.max(1)).unwrap_or(1),
+                title,
+                [1.0, 1.0, 1.0, 1.0],
+            ),
+            plain_label(
+                button_x.saturating_add(
+                    (SERVER_RECONFIG_BUTTON_WIDTH as i32 - disconnect_width) / 2,
+                ),
+                button_y.saturating_add(6),
+                SERVER_RECONFIG_BUTTON_WIDTH,
+                disconnect,
+                button_tint,
+            ),
+        ],
+        scroll_area: None,
+        preedit_overlay: None,
+        hovered_slot_id: None,
+        tooltip: None,
     }
 }
 

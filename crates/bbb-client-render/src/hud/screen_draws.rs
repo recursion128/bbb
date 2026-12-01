@@ -657,6 +657,7 @@ pub(super) fn push_hud_command_block_editor_screen<'a>(
     commands: &mut Vec<HudDrawCommand<'a>>,
     white_pixel: &'a HudSpriteGpu,
     text_field: Option<&'a HudSpriteGpu>,
+    text_field_highlighted: Option<&'a HudSpriteGpu>,
     button_sprites: HudDebugOptionsButtonSprites<'a>,
     font_atlas: Option<&'a HudSpriteGpu>,
     glyphs: &HudFontGlyphMap,
@@ -724,65 +725,7 @@ pub(super) fn push_hud_command_block_editor_screen<'a>(
             1.0,
             true,
         );
-        if let Some(text_field) = text_field {
-            push_hud_draw_with_uv_and_tint(
-                vertices,
-                commands,
-                text_field,
-                surface_size,
-                absolute_hud_rect(
-                    layout.previous_output.x as f32,
-                    layout.previous_output.y as f32,
-                    layout.previous_output.width,
-                    layout.previous_output.height,
-                ),
-                HudUvRect {
-                    min: [0.0, 0.0],
-                    max: [1.0, 1.0],
-                },
-                HUD_TINT_WHITE,
-            );
-        } else {
-            push_hud_draw_with_uv_and_tint(
-                vertices,
-                commands,
-                white_pixel,
-                surface_size,
-                absolute_hud_rect(
-                    layout.previous_output.x as f32,
-                    layout.previous_output.y as f32,
-                    layout.previous_output.width,
-                    layout.previous_output.height,
-                ),
-                HudUvRect {
-                    min: [0.0, 0.0],
-                    max: [1.0, 1.0],
-                },
-                [0.0, 0.0, 0.0, 0.5],
-            );
-        }
-        let previous_label = HudInventoryTextLabel {
-            component_runs: Vec::new(),
-            x: 0,
-            y: 0,
-            width: layout.previous_output.width.saturating_sub(8),
-            text: screen.previous_output.clone(),
-            tint: HUD_COMMAND_INPUT_TINT,
-            background: None,
-            input: Some(HudInventoryTextInputDecoration {
-                cursor: screen.previous_output.encode_utf16().count(),
-                selection: screen.previous_output.encode_utf16().count(),
-                scroll_to: screen.previous_output.encode_utf16().count(),
-                max_length: 32_500,
-                cursor_visible: false,
-                cursor_tint: HUD_COMMAND_INPUT_TINT,
-            }),
-            scrolling: None,
-            shadow: true,
-            font: None,
-            runs: Vec::new(),
-        };
-        push_hud_inventory_text_input_label(
+        push_hud_edit_box(
             vertices,
             commands,
             white_pixel,
@@ -791,14 +734,9 @@ pub(super) fn push_hud_command_block_editor_screen<'a>(
             obfuscated_pool,
             frame_index,
             surface_size,
-            &previous_label,
-            previous_label
-                .input
-                .expect("previous output input decoration"),
-            (
-                layout.previous_output.x.saturating_add(4) as f32,
-                layout.previous_output.y.saturating_add(6) as f32,
-            ),
+            (text_field, text_field_highlighted),
+            layout.previous_output,
+            &screen.previous_output_field,
         );
     }
 

@@ -775,6 +775,13 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
                 });
             }
         }
+        Some(Screen::ServerReconfig(_)) => {
+            record_physical_binding_input(input, bound, pressed);
+            capture_cursor(cursor_captured, false, platform);
+            if let Some(code) = key_code {
+                input.handle_server_reconfig_key(code, just_pressed);
+            }
+        }
         Some(Screen::ChatRestrictions(_)) => {
             record_physical_binding_input(input, bound, pressed);
             narrator_key!();
@@ -1572,6 +1579,7 @@ pub(crate) fn dispatch_text_input(
             | Screen::Death(_)
             | Screen::GameEvent(_)
             | Screen::Disconnected(_)
+            | Screen::ServerReconfig(_)
             | Screen::Pause(_)
             | Screen::GameModeSwitcher(_),
         )

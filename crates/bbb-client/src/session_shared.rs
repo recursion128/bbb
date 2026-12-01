@@ -973,7 +973,12 @@ pub(crate) fn prepare_and_extract_frame(
     }
     let sound_subtitles = if args.client_show_subtitles && audio_runtime.is_some() {
         sound_subtitle_runtime.project(
-            runtime::audio_listener_state_from_world(view.world),
+            runtime::audio_listener_state_from_frame_camera(
+                view.world,
+                view.partial_tick_at(subtitle_now),
+                view.input.camera_type(),
+                view.camera_eye_height_ticks,
+            ),
             args.notification_display_time,
             subtitle_now,
             |key| {
