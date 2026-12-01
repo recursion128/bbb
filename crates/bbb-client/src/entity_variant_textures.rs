@@ -456,6 +456,13 @@ impl NativeEntityVariantTextureRuntime {
             // Preserve independent atlas and animal availability when a pack exceeds GPU limits.
             let mut images = uploads.images.into_iter();
             for (atlas, range) in uploads.groups {
+                if range.is_empty() {
+                    if let Some(atlas) = atlas {
+                        self.atlas_ready[atlas as usize] =
+                            self.ready_texture("minecraft:missingno").is_some();
+                    }
+                    continue;
+                }
                 let mut group = images.by_ref().take(range.len()).collect();
                 let result = uploader
                     .upload_dynamic_entity_textures(&mut group)
@@ -641,7 +648,9 @@ mod tests {
         let roots = fixture_pack_roots(&root, &sources);
         let mut runtime = NativeEntityVariantTextureRuntime::new(Some(roots), Default::default());
         let mut uploader = TestUploader {
-            fail_after: Some(1),
+            // Slot 1 holds the atlas `minecraft:missingno` sprite; slot 2 admits adult cow and
+            // rejects baby cow.
+            fail_after: Some(2),
             ..TestUploader::default()
         };
         let mut world = WorldStore::new();
@@ -668,11 +677,11 @@ mod tests {
             runtime.status("example:entity/cow/adult"),
             Some(EntityVariantTextureStatus::Ready)
         );
-        assert_eq!(uploader.images.len(), 1);
-        assert_eq!(uploader.images[0].handle, ready.handle);
-        assert_eq!(uploader.images[0].size, [3, 2]);
+        assert_eq!(uploader.images.len(), 2, "missingno plus adult cow");
+        assert_eq!(uploader.images[1].handle, ready.handle);
+        assert_eq!(uploader.images[1].size, [3, 2]);
         assert_eq!(
-            uploader.images[0].standalone_sampling,
+            uploader.images[1].standalone_sampling,
             Some(StandaloneTextureSampling::new(true, true))
         );
         assert_eq!(
@@ -689,7 +698,7 @@ mod tests {
         assert_eq!(uploader.batch_calls, attempts);
         assert_eq!(
             uploader.images.len(),
-            1,
+            2,
             "ready and failed assets must both stay deduplicated across frames"
         );
 
@@ -1053,9 +1062,9 @@ mod tests {
 
         runtime.synchronize_with_uploader(&world, &mut uploader);
 
-        assert_eq!(uploader.images.len(), 2);
-        assert_eq!(uploader.images[0].size, [64, 32]);
-        assert_eq!(uploader.images[1].size, [32, 32]);
+        assert_eq!(uploader.images.len(), 3, "missingno plus adult and baby cat");
+        assert_eq!(uploader.images[1].size, [64, 32]);
+        assert_eq!(uploader.images[2].size, [32, 32]);
         assert!(runtime.ready_texture("example:entity/cat/lynx").is_some());
         assert!(runtime
             .ready_texture("example:entity/cat/lynx_baby")
@@ -1129,8 +1138,8 @@ mod tests {
 
         runtime.synchronize_with_uploader(&world, &mut uploader);
 
-        assert_eq!(uploader.images.len(), 1);
-        assert_eq!(uploader.images[0].size, [48, 48]);
+        assert_eq!(uploader.images.len(), 2, "missingno plus frog variant");
+        assert_eq!(uploader.images[1].size, [48, 48]);
         let texture = runtime
             .ready_texture("example:entity/frog/blue")
             .expect("successful upload must publish the frog texture");
@@ -1221,9 +1230,9 @@ mod tests {
 
         runtime.synchronize_with_uploader(&world, &mut uploader);
 
-        assert_eq!(uploader.images.len(), 6);
-        assert_eq!(uploader.images[0].size, [32, 16]);
-        assert_eq!(uploader.images[5].size, [37, 16]);
+        assert_eq!(uploader.images.len(), 7, "missingno plus six wolf assets");
+        assert_eq!(uploader.images[1].size, [32, 16]);
+        assert_eq!(uploader.images[6].size, [37, 16]);
         for asset in assets {
             assert_eq!(
                 runtime.status(&format!("example:{asset}")),
@@ -1298,7 +1307,7 @@ mod tests {
 
         runtime.synchronize_with_uploader(&world, &mut uploader);
 
-        assert_eq!(uploader.images.len(), 1);
+        assert_eq!(uploader.images.len(), 2, "missingno plus zombie nautilus variant");
         let texture = runtime
             .ready_texture("example:entity/nautilus/coral")
             .expect("successful upload must publish the zombie-nautilus texture");
