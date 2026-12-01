@@ -211,13 +211,20 @@ impl ParticleInstance {
         let option_target = params.target();
         let (vibration_source, power, roll_option) = match &params {
             ParticleParams::Vibration { source, .. } => (*source, None, None),
-            ParticleParams::Spell { power, .. } => (None, Some(*power), None),
+            ParticleParams::Spell { power, .. } | ParticleParams::Power(power) => {
+                (None, Some(*power), None)
+            }
             ParticleParams::SculkCharge { roll } => (None, None, Some(*roll)),
             _ => (None, None, None),
         };
         let mut position = descriptor.initial_position(spawn_position, random);
         let mut velocity = descriptor.initial_velocity.sample(spawn_velocity, random);
-        if descriptor.provider == Provider::SpellInstant {
+        // `DragonBreathParticle.java:99-100` and `Particle.java:64-69`: power
+        // scales horizontal motion and vertical motion around `0.1`.
+        if matches!(
+            descriptor.provider,
+            Provider::SpellInstant | Provider::DragonBreath
+        ) {
             if let Some(power) = power {
                 velocity = apply_particle_power(velocity, power);
             }

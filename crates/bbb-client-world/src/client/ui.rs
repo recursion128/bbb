@@ -1167,7 +1167,9 @@ mod tests {
         };
         crate::SignTextSideState {
             lines: [line(raw), Vec::new(), Vec::new(), Vec::new()],
+            line_components: None,
             filtered_lines: Some([line(filtered), Vec::new(), Vec::new(), Vec::new()]),
+            filtered_line_components: None,
             color: crate::SignTextDyeColor::Black,
             has_glowing_text: false,
         }

@@ -209,28 +209,44 @@ pub(crate) fn hud_disconnected_screen(
                 }
             },
         ),
-        reason_runs: runtime
-            .details
-            .reason
-            .runs
-            .iter()
-            .map(|run| HudComponentTextRun {
-                visual: HudStyledTextRun {
-                    shadow_color: run.shadow_color,
-                    text: run.text.clone(),
-                    style: HudTextStyle {
-                        bold: run.bold,
-                        italic: run.italic,
-                        underlined: run.underlined,
-                        strikethrough: run.strikethrough,
-                        obfuscated: run.obfuscated,
-                        explicit_false_flags: 0,
+        reason_runs: {
+            // `DisconnectedScreen.java:46`, `TranslatableContents.java:86-135`:
+            // resolve the structured disconnect component against the active
+            // language before extracting styled HUD runs.
+            let localized_bounded = runtime.details.reason.component.as_ref().map(|component| {
+                let localized = crate::component_text::localized_component_runs(
+                    component,
+                    &bbb_protocol::ComponentStyle::default(),
+                    item_runtime,
+                );
+                bbb_client_net::DisconnectReason::from_styled(
+                    crate::component_text::legacy_resolved_runs(&localized),
+                )
+            });
+            let runs = localized_bounded
+                .as_ref()
+                .map_or(runtime.details.reason.runs.as_slice(), |reason| {
+                    reason.runs.as_slice()
+                });
+            runs.iter()
+                .map(|run| HudComponentTextRun {
+                    visual: HudStyledTextRun {
+                        shadow_color: run.shadow_color,
+                        text: run.text.clone(),
+                        style: HudTextStyle {
+                            bold: run.bold,
+                            italic: run.italic,
+                            underlined: run.underlined,
+                            strikethrough: run.strikethrough,
+                            obfuscated: run.obfuscated,
+                            explicit_false_flags: 0,
+                        },
+                        color: run.color,
                     },
-                    color: run.color,
-                },
-                font: run.font.clone(),
-            })
-            .collect(),
+                    font: run.font.clone(),
+                })
+                .collect()
+        },
         report_to_server_label: runtime
             .details
             .bug_report_link

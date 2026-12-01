@@ -41,7 +41,7 @@ use bbb_protocol::packets::{BlockPos, EntityEvent, Vec3d};
 #[cfg(test)]
 use bbb_protocol::NbtSummaryValue;
 use bbb_registry_codec::registry_codec::animal_variants::{
-    decode_animal_variant_element, HolderReference, HolderSetReference, SpawnCondition,
+    HolderReference, HolderSetReference, SpawnCondition,
 };
 use bbb_registry_codec::RegistryJsonValue as Value;
 use bbb_server_datapack::loot::{HolderSet, LootRegistries};
@@ -1235,53 +1235,46 @@ pub(super) fn sound_variant_registry_for_entity(resource_id: &str) -> Option<&'s
 }
 
 pub(super) fn sound_variant_candidates<'registry>(
-    datapacks: Option<&'registry DatapackStartup>,
-    registries: &crate::registry_sync::SynchronizedRegistries,
+    datapacks: Option<&DatapackStartup>,
+    registries: &'registry crate::registry_sync::SynchronizedRegistries,
     name: &'static str,
 ) -> Result<Vec<(&'static str, &'registry str, i32)>, String> {
-    let registry = datapacks
-        .and_then(|packs| packs.registries.registry(name))
+    if datapacks.is_none() {
+        return Err(format!("{name} registry missing"));
+    }
+    let entries = registries
+        .registry_entries(name)
         .ok_or_else(|| format!("{name} registry missing"))?;
-    if registry.elements.is_empty() {
+    if entries.is_empty() {
         return Err(format!("{name} registry empty"));
     }
     // CowSoundVariants.java:31-32 uses the complete registry.
-    let candidates = registry
-        .elements
+    entries
         .iter()
-        .map(|element| {
-            let holder = registries
-                .registry_element_index(name, &element.id)
-                .ok_or_else(|| format!("{name} holder {} missing", element.id))?;
-            Ok((name, element.id.as_str(), holder))
+        .enumerate()
+        .map(|(index, entry)| {
+            let holder = i32::try_from(index)
+                .map_err(|_| format!("{name} holder {} out of range", entry.id))?;
+            Ok((name, entry.id.as_str(), holder))
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(candidates)
+        .collect()
 }
 
+// `VariantUtils.java:34-40`, `PriorityProvider.java:20-55`: evaluate cached
+// spawn selectors directly against the frozen synchronized holders.
 pub(super) fn select_animal_variants<'registry>(
-    datapacks: Option<&'registry DatapackStartup>,
-    registries: &crate::registry_sync::SynchronizedRegistries,
+    datapacks: Option<&DatapackStartup>,
+    registries: &'registry crate::registry_sync::SynchronizedRegistries,
     registry_id: &'static str,
     mut condition_matches: impl FnMut(&SpawnCondition) -> bool,
 ) -> Vec<(&'static str, &'registry str, i32)> {
-    let Some(registry) = datapacks.and_then(|datapacks| datapacks.registries.registry(registry_id))
-    else {
+    if datapacks.is_none() {
         return Vec::new();
-    };
+    }
     let mut matches = Vec::new();
     let mut highest = i32::MIN;
-    for element in &registry.elements {
-        let Ok(source) = element.decoded_loaded_source(usize::MAX) else {
-            continue;
-        };
-        let Ok(variant) = decode_animal_variant_element(registry_id, &source) else {
-            continue;
-        };
-        let Some(holder_id) = registries.registry_element_index(registry_id, &element.id) else {
-            continue;
-        };
-        for selector in &variant.spawn_conditions().selectors {
+    for variant in registries.animal_variants(registry_id) {
+        for selector in &variant.spawn_conditions.selectors {
             if match selector.condition.as_ref() {
                 None => true,
                 Some(condition) => condition_matches(condition),
@@ -1293,7 +1286,7 @@ pub(super) fn select_animal_variants<'registry>(
                     highest = selector.priority;
                     matches.clear();
                 }
-                matches.push((registry_id, element.id.as_str(), holder_id));
+                matches.push((registry_id, variant.id.as_str(), variant.holder_id));
             }
         }
     }

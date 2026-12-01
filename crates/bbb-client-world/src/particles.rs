@@ -86,7 +86,10 @@ impl ParticleSpawn {
         .unwrap_or(ParticleOptions::Simple);
         let mut spawn = Self::new(kind, position, velocity);
         match options {
-            ParticleOptions::Simple | ParticleOptions::Power { .. } => {}
+            ParticleOptions::Simple => {}
+            ParticleOptions::Power { power } => {
+                spawn.params = ParticleParams::Power(power);
+            }
             ParticleOptions::Block { state_id } => {
                 spawn.sprite = SpawnSprite::BlockState(state_id);
             }
@@ -225,6 +228,8 @@ pub enum ParticleParams {
         color: [f32; 4],
         power: f32,
     },
+    /// `PowerParticleOption` (`DragonBreathParticle.java:99-100`).
+    Power(f32),
     SculkCharge {
         roll: f32,
     },

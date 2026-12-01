@@ -43,9 +43,18 @@ pub fn remote_disconnect_error(
     summary: String,
     styled: Vec<bbb_protocol::StyledTextRun>,
 ) -> anyhow::Error {
+    remote_disconnect_error_with_component(phase, summary, styled, None)
+}
+
+pub fn remote_disconnect_error_with_component(
+    phase: &'static str,
+    summary: String,
+    styled: Vec<bbb_protocol::StyledTextRun>,
+    component: Option<bbb_protocol::RichTextComponent>,
+) -> anyhow::Error {
     RemoteDisconnectError {
         diagnostic: format!("{phase} disconnected: {summary}"),
-        reason: DisconnectReason::from_styled(styled),
+        reason: DisconnectReason::from_styled_and_component(styled, component),
     }
     .into()
 }
@@ -290,8 +299,13 @@ impl ClientProtocolSession {
             LoginClientbound::Disconnect {
                 reason,
                 styled_reason,
-                ..
-            } => Err(remote_disconnect_error("login", reason, styled_reason)),
+                raw_reason,
+            } => Err(remote_disconnect_error_with_component(
+                "login",
+                reason,
+                styled_reason,
+                bbb_protocol::decode_json_rich_text_component(&raw_reason).ok(),
+            )),
             LoginClientbound::EncryptionRequest(_) => {
                 Err(ensure_offline_login(&self.conn).unwrap_err())
             }
@@ -345,11 +359,12 @@ impl ClientProtocolSession {
             ConfigurationClientbound::Disconnect {
                 reason,
                 styled_reason,
-                ..
-            } => Err(remote_disconnect_error(
+                raw_reason,
+            } => Err(remote_disconnect_error_with_component(
                 "configuration",
                 reason,
                 styled_reason,
+                bbb_protocol::decode_rich_text_component(&raw_reason).ok(),
             )),
             ConfigurationClientbound::CustomPayload(update) => {
                 if update.id == BBB_CONTENT_REGISTRY_CHANNEL {
@@ -561,10 +576,15 @@ impl ClientProtocolSession {
                 })
             }
             PlayClientbound::StartConfiguration => Ok(PlayPacketStep::StartConfiguration),
-            PlayClientbound::Disconnect(disconnect) => Err(remote_disconnect_error(
+            PlayClientbound::Disconnect(disconnect) => Err(remote_disconnect_error_with_component(
                 "play",
                 disconnect.reason,
                 disconnect.styled_reason,
+                bbb_protocol::decode_rich_text_component_with_registry(
+                    &disconnect.raw_reason,
+                    &self.content_registry,
+                )
+                .ok(),
             )),
             PlayClientbound::ResourcePackPush(update) => {
                 let action = self

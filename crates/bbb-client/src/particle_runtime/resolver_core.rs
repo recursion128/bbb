@@ -625,7 +625,10 @@ impl NativeParticleRuntime {
             ParticleOptions::Shriek { delay } => {
                 spawn.delay_ticks = u32::try_from(*delay).unwrap_or(0);
             }
-            ParticleOptions::Simple | ParticleOptions::Power { .. } => {
+            ParticleOptions::Power { power } => {
+                spawn.params = ParticleParams::Power(*power);
+            }
+            ParticleOptions::Simple => {
                 if kind.is_custom() {
                     if let Some(tint) = self
                         .custom_particles

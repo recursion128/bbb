@@ -31,9 +31,10 @@ use projection::{append_component_runs, component_style_from_entries, find_entry
 pub use projection::{
     component_codec_values_equal, component_node_style_from_nbt_value,
     component_style_from_nbt_value, component_style_from_nbt_value_with_registry,
-    component_style_from_validated_nbt_value, decode_styled_component_summary,
-    decode_styled_json_component_summary, parse_text_color, styled_component_runs_from_nbt_value,
-    styled_runs_summary_text,
+    component_style_from_validated_nbt_value, decode_json_rich_text_component,
+    decode_rich_text_component, decode_rich_text_component_with_registry,
+    decode_styled_component_summary, decode_styled_json_component_summary, parse_text_color,
+    styled_component_runs_from_nbt_value, styled_runs_summary_text,
 };
 pub(crate) use projection::{
     decode_boxed_rich_text_component_from_decoder_with_registry,

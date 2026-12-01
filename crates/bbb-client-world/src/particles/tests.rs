@@ -190,3 +190,48 @@ fn new_sprite_table_clears_particles() {
     tick(&mut engine, &level);
     assert!(engine.is_empty());
 }
+
+#[test]
+fn dragon_breath_protocol_power_scales_initial_velocity() {
+    use bbb_protocol::{content_registry::ContentRegistry, packets::ParticlePayload};
+
+    let dragon_breath_id = ParticleKind::DRAGON_BREATH.protocol_id().unwrap();
+    let spawn_with_power = |power: f32| {
+        let payload = ParticlePayload {
+            particle_type_id: dragon_breath_id,
+            raw_options: power.to_be_bytes().to_vec(),
+        };
+        let spawn = ParticleSpawn::from_protocol_payload_with_registry(
+            &payload,
+            [0.0, 10.0, 0.0],
+            [0.5, 0.3, -0.25],
+            ContentRegistry::vanilla(),
+        )
+        .unwrap();
+        assert_eq!(spawn.params, ParticleParams::Power(power));
+        let mut engine = ParticleEngine::default();
+        engine.spawn(spawn);
+        let level = FloorLevel { floor: -100.0 };
+        // Tick 1 drains pending spawns; tick 2 steps initial velocity.
+        tick(&mut engine, &level);
+        tick(&mut engine, &level);
+        let position = engine
+            .instances_in_group(ParticleKind::DRAGON_BREATH.info().render_group)
+            .next()
+            .unwrap()
+            .position;
+        position
+    };
+
+    // With power=0, horizontal velocity is cleared and vertical velocity starts at 0.1.
+    let pos_zero = spawn_with_power(0.0);
+    assert!((pos_zero[0] - 0.0).abs() < 1e-6);
+    assert!((pos_zero[1] - 10.1).abs() < 1e-6);
+    assert!((pos_zero[2] - 0.0).abs() < 1e-6);
+
+    // With power=2, vx=1.0, vy=(0.3-0.1)*2+0.1=0.5, vz=-0.5.
+    let pos_double = spawn_with_power(2.0);
+    assert!((pos_double[0] - 1.0).abs() < 1e-6);
+    assert!((pos_double[1] - 10.5).abs() < 1e-6);
+    assert!((pos_double[2] - -0.5).abs() < 1e-6);
+}

@@ -389,7 +389,9 @@ fn sign_text_side(lines: [&str; 4]) -> bbb_client_world::SignTextSideState {
                 }]
             }
         }),
+        line_components: None,
         filtered_lines: None,
+        filtered_line_components: None,
         color: bbb_client_world::SignTextDyeColor::Black,
         has_glowing_text: false,
     }

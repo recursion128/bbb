@@ -81,6 +81,16 @@ impl std::fmt::Display for RegistrySyncError {
 
 impl std::error::Error for RegistrySyncError {}
 
+/// Pre-decoded spawn selectors and published wire holder id for one synchronized
+/// animal variant (`VariantUtils.java:34-40`, `PriorityProvider.java:20-55`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CachedAnimalVariant {
+    pub(crate) id: String,
+    pub(crate) holder_id: i32,
+    pub(crate) spawn_conditions:
+        bbb_registry_codec::registry_codec::animal_variants::SpawnPrioritySelectors,
+}
+
 /// The synchronized registries one server publishes, in the order it publishes
 /// them.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +111,8 @@ pub struct SynchronizedRegistries {
         Arc<[bbb_registry_codec::registry_codec::sound_variants::WolfSoundVariantElement]>,
     /// `[width, height]` by `minecraft:painting_variant` holder id.
     painting_variant_sizes: Arc<[[i32; 2]]>,
+    /// Pre-decoded spawn selectors keyed by animal variant registry id.
+    animal_variants: Arc<[(&'static str, Vec<CachedAnimalVariant>)]>,
 }
 
 impl SynchronizedRegistries {
@@ -217,6 +229,7 @@ impl SynchronizedRegistries {
             pig_sound_variants: Arc::clone(&self.pig_sound_variants),
             wolf_sound_variants: Arc::clone(&self.wolf_sound_variants),
             painting_variant_sizes: Arc::clone(&self.painting_variant_sizes),
+            animal_variants: Arc::clone(&self.animal_variants),
         })
     }
 
@@ -249,6 +262,7 @@ impl SynchronizedRegistries {
         let mut pig_sound_variants = Vec::new();
         let mut wolf_sound_variants = Vec::new();
         let mut painting_variant_sizes = Vec::new();
+        let mut animal_variants = Vec::new();
         for data_type in VANILLA_SYNCHRONIZED_REGISTRY_DATA_TYPES {
             let loaded =
                 generation
@@ -267,6 +281,7 @@ impl SynchronizedRegistries {
                 pig_sound_variants: &mut pig_sound_variants,
                 wolf_sound_variants: &mut wolf_sound_variants,
                 painting_variant_sizes: &mut painting_variant_sizes,
+                animal_variants: &mut animal_variants,
             };
             registries.push(pack_synchronized_registry(
                 loaded,
@@ -290,6 +305,7 @@ impl SynchronizedRegistries {
             pig_sound_variants: pig_sound_variants.into(),
             wolf_sound_variants: wolf_sound_variants.into(),
             painting_variant_sizes: painting_variant_sizes.into(),
+            animal_variants: animal_variants.into(),
         })
     }
 
@@ -334,6 +350,20 @@ impl SynchronizedRegistries {
             .iter()
             .find(|registry| registry.registry == registry_id)
             .map(|registry| registry.entries.len())
+    }
+
+    pub(crate) fn registry_entries(&self, registry_id: &str) -> Option<&[RegistryDataEntry]> {
+        self.registries
+            .iter()
+            .find(|registry| registry.registry == registry_id)
+            .map(|registry| registry.entries.as_slice())
+    }
+
+    pub(crate) fn animal_variants(&self, registry_id: &str) -> &[CachedAnimalVariant] {
+        self.animal_variants
+            .iter()
+            .find(|(id, _)| *id == registry_id)
+            .map_or(&[], |(_, entries)| entries.as_slice())
     }
 
     pub(crate) fn cat_sound_variant(
@@ -507,6 +537,20 @@ struct SynchronizedVariantOutputs<'a> {
     wolf_sound_variants:
         &'a mut Vec<bbb_registry_codec::registry_codec::sound_variants::WolfSoundVariantElement>,
     painting_variant_sizes: &'a mut Vec<[i32; 2]>,
+    animal_variants: &'a mut Vec<(&'static str, Vec<CachedAnimalVariant>)>,
+}
+
+fn animal_variant_registry_static_id(registry_id: &str) -> Option<&'static str> {
+    Some(match registry_id {
+        "minecraft:cat_variant" => "minecraft:cat_variant",
+        "minecraft:chicken_variant" => "minecraft:chicken_variant",
+        "minecraft:cow_variant" => "minecraft:cow_variant",
+        "minecraft:frog_variant" => "minecraft:frog_variant",
+        "minecraft:pig_variant" => "minecraft:pig_variant",
+        "minecraft:wolf_variant" => "minecraft:wolf_variant",
+        "minecraft:zombie_nautilus_variant" => "minecraft:zombie_nautilus_variant",
+        _ => return None,
+    })
 }
 
 fn pack_synchronized_registry(
@@ -516,6 +560,8 @@ fn pack_synchronized_registry(
     variants: &mut SynchronizedVariantOutputs<'_>,
 ) -> Result<PublishedRegistry, RegistrySyncError> {
     let registry_id = &loaded.registry_id;
+    let animal_registry_id = animal_variant_registry_static_id(registry_id);
+    let mut cached_animal_variants = animal_registry_id.map(|_| Vec::with_capacity(loaded.elements.len()));
     let mut entries = Vec::with_capacity(loaded.elements.len());
     for element in &loaded.elements {
         // Vanilla encodes the bound registry value, not a second JSON parse
@@ -606,6 +652,37 @@ fn pack_synchronized_registry(
                     })?,
             );
         }
+        if let (Some(animal_registry_id), Some(cached)) =
+            (animal_registry_id, cached_animal_variants.as_mut())
+        {
+            let source = element
+                .decoded_loaded_source(usize::MAX)
+                .map_err(|error| RegistrySyncError {
+                    registry_id: registry_id.clone(),
+                    element_id: element.id.clone(),
+                    message: error.to_string(),
+                })?;
+            let decoded =
+                bbb_registry_codec::registry_codec::animal_variants::decode_animal_variant_element(
+                    animal_registry_id,
+                    &source,
+                )
+                .map_err(|error| RegistrySyncError {
+                    registry_id: registry_id.clone(),
+                    element_id: element.id.clone(),
+                    message: error.to_string(),
+                })?;
+            let holder_id = i32::try_from(entries.len()).map_err(|_| RegistrySyncError {
+                registry_id: registry_id.clone(),
+                element_id: element.id.clone(),
+                message: "registry holder index exceeds i32::MAX".to_string(),
+            })?;
+            cached.push(CachedAnimalVariant {
+                id: element.id.clone(),
+                holder_id,
+                spawn_conditions: decoded.spawn_conditions().clone(),
+            });
+        }
         let raw_data =
             encode_nbt_summary(network, MAX_PUBLISHED_ELEMENT_BYTES).map_err(|error| {
                 RegistrySyncError {
@@ -628,6 +705,9 @@ fn pack_synchronized_registry(
                 entries.len()
             ),
         });
+    }
+    if let (Some(animal_registry_id), Some(cached)) = (animal_registry_id, cached_animal_variants) {
+        variants.animal_variants.push((animal_registry_id, cached));
     }
     Ok(PublishedRegistry {
         registry: registry_id.clone(),

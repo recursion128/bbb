@@ -233,7 +233,9 @@ pub(crate) fn decode_component_summary(payload: &[u8]) -> Result<String> {
 /// Decodes the lenient-JSON Component representation used by the login
 /// disconnect packet, then delegates its text/style traversal to the same
 /// semantic projection as network-NBT Components.
-fn decode_styled_json_component_summary_inner(raw_json: &str) -> Result<Vec<StyledTextRun>> {
+fn decode_json_component_nbt_and_styled_inner(
+    raw_json: &str,
+) -> Result<(Vec<StyledTextRun>, NbtSummaryValue)> {
     let value: serde_json::Value = serde_json::from_str(raw_json)
         .map_err(|error| ProtocolError::InvalidData(format!("invalid component json: {error}")))?;
     if !matches!(
@@ -248,7 +250,46 @@ fn decode_styled_json_component_summary_inner(raw_json: &str) -> Result<Vec<Styl
     validate_component_nbt(&value, "component json").map_err(ProtocolError::InvalidData)?;
     let mut runs = RunCollector::default();
     append_component_runs(&value, &ComponentStyle::default(), &mut runs);
-    Ok(runs.runs)
+    Ok((runs.runs, value))
+}
+
+fn decode_styled_json_component_summary_inner(raw_json: &str) -> Result<Vec<StyledTextRun>> {
+    decode_json_component_nbt_and_styled_inner(raw_json).map(|(runs, _)| runs)
+}
+
+/// Decodes a validated JSON Component (such as login disconnect) into a
+/// structured [`RichTextComponent`] that retains translation keys and arguments
+/// for client-side localization (`TranslatableContents.java:86-135`).
+pub fn decode_json_rich_text_component(raw_json: &str) -> Result<RichTextComponent> {
+    let (styled, component) = decode_json_component_nbt_and_styled_inner(raw_json)?;
+    Ok(RichTextComponent::from_styled_and_component(
+        styled, component,
+    ))
+}
+
+/// Decodes a network-NBT Component payload into a structured
+/// [`RichTextComponent`] (`TranslatableContents.java:86-135`).
+pub fn decode_rich_text_component(payload: &[u8]) -> Result<RichTextComponent> {
+    decode_rich_text_component_with_registry(
+        payload,
+        crate::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+/// Decodes a network-NBT Component payload with a session [`ContentRegistry`]
+/// into a structured [`RichTextComponent`].
+pub fn decode_rich_text_component_with_registry(
+    payload: &[u8],
+    registry: &crate::content_registry::ContentRegistry,
+) -> Result<RichTextComponent> {
+    let mut decoder = Decoder::new(payload);
+    let component = decode_rich_text_component_from_decoder_with_registry(&mut decoder, registry)?;
+    if !decoder.is_empty() {
+        return Err(ProtocolError::InvalidData(
+            "trailing bytes after component nbt".to_string(),
+        ));
+    }
+    Ok(component)
 }
 
 pub(crate) fn decode_json_component_summary_and_styled(

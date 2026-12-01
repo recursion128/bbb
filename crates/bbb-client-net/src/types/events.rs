@@ -10,7 +10,7 @@ use bbb_protocol::packets::{
     ResourcePackResponseAction, ServerLinks, ShowDialog, Transfer, UpdateEnabledFeatures,
     UpdateTags,
 };
-use bbb_protocol::{ComponentStyle, StyledTextRun};
+use bbb_protocol::{ComponentStyle, NbtSummaryEntry, NbtSummaryValue, RichTextComponent, StyledTextRun};
 use serde::{Deserialize, Serialize};
 
 use super::ConnectionState;
@@ -18,6 +18,7 @@ use super::ConnectionState;
 pub const MAX_DISCONNECT_REASON_RETAINED_BYTES: usize = 65_536;
 pub const MAX_DISCONNECT_REASON_RUNS: usize = 1_024;
 const MAX_DISCONNECT_REASON_FONT_BYTES: usize = 256;
+const MAX_DISCONNECT_REASON_COMPONENT_NODES: usize = 4_096;
 
 /// Bounded, presentation-safe subset of one terminal Component run.
 ///
@@ -42,6 +43,12 @@ pub struct DisconnectTextRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisconnectReason {
     pub runs: Vec<DisconnectTextRun>,
+    /// Presentation-only structured Component retained for client-side
+    /// localization (`DisconnectedScreen.java:46`, `TranslatableContents.java:86-135`),
+    /// with interactive `click_event`/`hover_event`/`insertion` fields stripped
+    /// and bounded to [`MAX_DISCONNECT_REASON_RETAINED_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<RichTextComponent>,
     pub source_runs: usize,
     pub source_text_bytes: usize,
     pub retained_bytes: usize,
@@ -54,6 +61,30 @@ impl DisconnectReason {
             text: text.into(),
             style: ComponentStyle::default(),
         }])
+    }
+
+    pub fn from_component(component: RichTextComponent) -> Self {
+        Self::from_styled_and_component(component.styled().to_vec(), Some(component))
+    }
+
+    pub fn from_styled_and_component(
+        source: Vec<StyledTextRun>,
+        component: Option<RichTextComponent>,
+    ) -> Self {
+        let mut reason = Self::from_styled(source);
+        if !reason.truncated {
+            reason.component = component.and_then(|rich| {
+                let mut remaining_bytes = MAX_DISCONNECT_REASON_RETAINED_BYTES;
+                let mut remaining_nodes = MAX_DISCONNECT_REASON_COMPONENT_NODES;
+                let stripped = strip_presentational_component(
+                    rich.component(),
+                    &mut remaining_bytes,
+                    &mut remaining_nodes,
+                )?;
+                RichTextComponent::try_from_component_nbt(stripped).ok()
+            });
+        }
+        reason
     }
 
     pub fn from_styled(source: Vec<StyledTextRun>) -> Self {
@@ -102,6 +133,7 @@ impl DisconnectReason {
         runs.shrink_to_fit();
         Self {
             runs,
+            component: None,
             source_runs,
             source_text_bytes,
             retained_bytes,
@@ -116,6 +148,88 @@ impl DisconnectReason {
             summary.push_str(&run.text);
         }
         summary
+    }
+}
+
+fn strip_presentational_component(
+    value: &NbtSummaryValue,
+    remaining_bytes: &mut usize,
+    remaining_nodes: &mut usize,
+) -> Option<NbtSummaryValue> {
+    if *remaining_nodes == 0 {
+        return None;
+    }
+    *remaining_nodes -= 1;
+    match value {
+        NbtSummaryValue::String(text) => {
+            let cost = text.units().len().saturating_mul(2);
+            if cost > *remaining_bytes {
+                return None;
+            }
+            *remaining_bytes -= cost;
+            Some(NbtSummaryValue::String(text.clone()))
+        }
+        NbtSummaryValue::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(strip_presentational_component(
+                    item,
+                    remaining_bytes,
+                    remaining_nodes,
+                )?);
+            }
+            Some(NbtSummaryValue::List(out))
+        }
+        NbtSummaryValue::Compound(entries) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if entry.name == "click_event"
+                    || entry.name == "hover_event"
+                    || entry.name == "insertion"
+                {
+                    continue;
+                }
+                let name_cost = entry.name.units().len().saturating_mul(2);
+                if name_cost > *remaining_bytes {
+                    return None;
+                }
+                *remaining_bytes -= name_cost;
+                let stripped = strip_presentational_component(
+                    &entry.value,
+                    remaining_bytes,
+                    remaining_nodes,
+                )?;
+                out.push(NbtSummaryEntry {
+                    name: entry.name.clone(),
+                    value: stripped,
+                });
+            }
+            Some(NbtSummaryValue::Compound(out))
+        }
+        NbtSummaryValue::ByteArray(values) => {
+            if values.len() > *remaining_bytes {
+                return None;
+            }
+            *remaining_bytes -= values.len();
+            Some(NbtSummaryValue::ByteArray(values.clone()))
+        }
+        NbtSummaryValue::IntArray(values) => {
+            let cost = values.len().saturating_mul(4);
+            if cost > *remaining_bytes {
+                return None;
+            }
+            *remaining_bytes -= cost;
+            Some(NbtSummaryValue::IntArray(values.clone()))
+        }
+        NbtSummaryValue::LongArray(values) => {
+            let cost = values.len().saturating_mul(8);
+            if cost > *remaining_bytes {
+                return None;
+            }
+            *remaining_bytes -= cost;
+            Some(NbtSummaryValue::LongArray(values.clone()))
+        }
+        primitive => Some(primitive.clone()),
     }
 }
 

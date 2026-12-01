@@ -85,6 +85,7 @@ pub(crate) fn sign_scene_from_world(
                     side,
                     light,
                     glyphs,
+                    item_runtime,
                     should_filter_text,
                 ));
             }
@@ -105,13 +106,27 @@ fn bake_sign_text_face(
     side: &SignTextSideState,
     light: Option<VanillaLightCoords>,
     glyphs: &HudFontGlyphBook,
+    item_runtime: Option<&NativeItemRuntime>,
     should_filter_text: bool,
 ) -> Option<SignTextSurface> {
-    let lines: [Vec<WorldTextRun>; 4] = std::array::from_fn(|index| {
-        // `AbstractSignRenderer` draws `Font.split(line, maxTextLineWidth).get(0)`,
-        // so the `§` codes are consumed before the break, the centring and the glyphs.
-        crate::component_text::world_text_runs(&side.lines_for_filter(should_filter_text)[index])
-    });
+    // `AbstractSignRenderer.java:87-93`, `TranslatableContents.java:86-135`:
+    // resolve structured sign components against the active language before
+    // consuming `§` codes, splitting, and baking glyphs.
+    let lines: [Vec<WorldTextRun>; 4] =
+        if let Some(components) = side.line_components_for_filter(should_filter_text) {
+            std::array::from_fn(|index| {
+                crate::component_text::localized_world_component_runs(
+                    &components[index],
+                    item_runtime,
+                )
+            })
+        } else {
+            std::array::from_fn(|index| {
+                crate::component_text::world_text_runs(
+                    &side.lines_for_filter(should_filter_text)[index],
+                )
+            })
+        };
     // Vanilla `submitSignText`: glowing text renders full-bright
     // (`lightVal = 15728880`), otherwise the block-position light coords.
     let text_light = if side.has_glowing_text {
@@ -221,6 +236,7 @@ mod tests {
             &side,
             None,
             &fonts,
+            None,
             false,
         )
         .unwrap();
@@ -308,6 +324,7 @@ mod tests {
                 &side,
                 None,
                 &fonts,
+                None,
                 filter,
             )
             .unwrap()
@@ -573,6 +590,108 @@ mod tests {
         let filtered = sign_scene_from_world(&world, Some(&runtime), true);
         assert_eq!(raw.text_surfaces[0].vertex_count(), 4);
         assert_eq!(filtered.text_surfaces[0].vertex_count(), 12);
+    }
+
+    #[test]
+    fn translatable_sign_face_resolves_placeholders_before_baking() {
+        use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue, RichTextComponent};
+        use std::collections::BTreeMap;
+
+        let entry = |name: &str, value| NbtSummaryEntry {
+            name: name.into(),
+            value,
+        };
+        let raw_line = RichTextComponent::try_from_component_nbt(NbtSummaryValue::Compound(vec![
+            entry("translate", NbtSummaryValue::String("custom.sign".into())),
+            entry("fallback", NbtSummaryValue::String("%2$s %1$s".into())),
+            entry(
+                "with",
+                NbtSummaryValue::List(vec![
+                    NbtSummaryValue::String("B".into()),
+                    NbtSummaryValue::String("A".into()),
+                ]),
+            ),
+        ]))
+        .unwrap();
+        let filtered_line =
+            RichTextComponent::try_from_component_nbt(NbtSummaryValue::Compound(vec![
+                entry("translate", NbtSummaryValue::String("custom.sign".into())),
+                entry("fallback", NbtSummaryValue::String("OK".into())),
+            ]))
+            .unwrap();
+        let empty = RichTextComponent::plain("");
+
+        let side = SignTextSideState {
+            lines: [raw_line.styled().to_vec(), Vec::new(), Vec::new(), Vec::new()],
+            line_components: Some([raw_line, empty.clone(), empty.clone(), empty.clone()]),
+            filtered_lines: Some([
+                filtered_line.styled().to_vec(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ]),
+            filtered_line_components: Some([
+                filtered_line,
+                empty.clone(),
+                empty.clone(),
+                empty,
+            ]),
+            ..SignTextSideState::default()
+        };
+        let glyph = |advance| bbb_client_render::HudAsciiGlyph {
+            advance,
+            width: 5,
+            height: 7,
+            ..Default::default()
+        };
+        let mut glyphs = bbb_client_render::HudFontGlyphMap::new();
+        for ch in ['A', 'B', 'O', 'K', ' ', '%', '1', '2', '$', 's'] {
+            glyphs.insert_first_wins(ch, glyph(6.0));
+        }
+        let fonts = bbb_client_render::HudFontGlyphBook::from_fonts(
+            "minecraft:default",
+            BTreeMap::from([("minecraft:default".into(), glyphs)]),
+        );
+        // Raw: "%2$s %1$s" with ["B", "A"] expands to "A B" (3 glyphs = 12 vertices;
+        // unexpanded flattened runs would emit "%2$s %1$s B A" = 52 vertices).
+        assert_eq!(
+            crate::component_text::localized_world_component_runs(
+                &side.line_components_for_filter(false).unwrap()[0],
+                None,
+            )
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<String>(),
+            "A B"
+        );
+        let raw_surface = bake_sign_text_face(
+            BlockPos { x: 0, y: 0, z: 0 },
+            SignModelAttachment::Standing,
+            0.0,
+            true,
+            &side,
+            None,
+            &fonts,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(raw_surface.vertex_count(), 12);
+
+        // Filtered: "OK" (2 visible glyphs = 8 vertices).
+        let filtered_surface = bake_sign_text_face(
+            BlockPos { x: 0, y: 0, z: 0 },
+            SignModelAttachment::Standing,
+            0.0,
+            true,
+            &side,
+            None,
+            &fonts,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(filtered_surface.vertex_count(), 8);
     }
 
     #[test]

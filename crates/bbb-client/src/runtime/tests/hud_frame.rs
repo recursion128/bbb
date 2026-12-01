@@ -102,6 +102,40 @@ fn disconnected_screen_preserves_styled_reason_and_server_report_link() {
 }
 
 #[test]
+fn disconnected_screen_localizes_translatable_reason_placeholders() {
+    let mut world = WorldStore::new();
+    let mut input = ClientInputState::default();
+    let raw_json = r#"{"translate":"custom.kick","fallback":"Kicked: %s","with":[{"text":"Maintenance","color":"red"}],"click_event":{"action":"open_url","url":"https://example.invalid"}}"#;
+    let component = bbb_protocol::decode_json_rich_text_component(raw_json).unwrap();
+    let reason = bbb_client_net::DisconnectReason::from_component(component);
+    // Interactive click_event payload is stripped at the net boundary.
+    assert!(reason
+        .component
+        .as_ref()
+        .unwrap()
+        .styled()
+        .iter()
+        .all(|run| run.style.click_event.is_none()));
+
+    crate::runtime::simulation_step::end_connection_and_show_disconnect(
+        &mut world,
+        &mut input,
+        crate::input::disconnected_screen::DisconnectedScreenTitle::ConnectionLost,
+        reason,
+    );
+
+    let screen = hud_disconnected_screen(&input, None, 0.0).unwrap();
+    let rendered: String = screen
+        .reason_runs
+        .iter()
+        .map(|run| run.visual.text.as_str())
+        .collect();
+    assert_eq!(rendered, "Kicked: Maintenance");
+    let narration = disconnected_screen_narration_frame(&input, None).unwrap();
+    assert!(narration.all_text_for_test().contains("Kicked: Maintenance"));
+}
+
+#[test]
 fn disconnected_screen_title_tracks_vanilla_listener_phase() {
     use crate::input::disconnected_screen::DisconnectedScreenTitle;
 

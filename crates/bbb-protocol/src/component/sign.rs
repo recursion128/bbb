@@ -12,7 +12,9 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignTextNbt {
     pub messages: [Vec<StyledTextRun>; 4],
+    pub message_components: Option<[RichTextComponent; 4]>,
     pub filtered_messages: Option<[Vec<StyledTextRun>; 4]>,
+    pub filtered_message_components: Option<[RichTextComponent; 4]>,
     pub color: Option<String>,
     pub has_glowing_text: bool,
 }
@@ -58,6 +60,11 @@ pub fn decode_sign_block_entity_nbt(raw_nbt: &[u8]) -> Result<Option<SignBlockEn
     }))
 }
 
+struct DecodedSignLines {
+    runs: [Vec<StyledTextRun>; 4],
+    components: Option<[RichTextComponent; 4]>,
+}
+
 fn decode_sign_text_nbt(entries: &[NbtSummaryEntry], key: &str) -> Option<SignTextNbt> {
     let NbtSummaryValue::Compound(text_entries) = find_entry(entries, key)? else {
         return None;
@@ -66,15 +73,20 @@ fn decode_sign_text_nbt(entries: &[NbtSummaryEntry], key: &str) -> Option<SignTe
     // Vanilla wraps `filtered_messages` in `ExtraCodecs.lenientOptionalFieldOf`:
     // absence or any codec failure is the same as no filtered value, after
     // which `SignText` copies the raw messages for filtered reads.
-    let filtered_messages =
-        find_entry(text_entries, "filtered_messages").and_then(decode_sign_lines);
+    let (filtered_messages, filtered_message_components) =
+        match find_entry(text_entries, "filtered_messages").and_then(decode_sign_lines) {
+            Some(decoded) => (Some(decoded.runs), decoded.components),
+            None => (None, None),
+        };
     let color = match find_entry(text_entries, "color") {
         Some(NbtSummaryValue::String(color)) => color.try_to_string().ok(),
         _ => None,
     };
     Some(SignTextNbt {
-        messages,
+        messages: messages.runs,
+        message_components: messages.components,
         filtered_messages,
+        filtered_message_components,
         color,
         has_glowing_text: matches!(
             find_entry(text_entries, "has_glowing_text"),
@@ -83,7 +95,7 @@ fn decode_sign_text_nbt(entries: &[NbtSummaryEntry], key: &str) -> Option<SignTe
     })
 }
 
-fn decode_sign_lines(value: &NbtSummaryValue) -> Option<[Vec<StyledTextRun>; 4]> {
+fn decode_sign_lines(value: &NbtSummaryValue) -> Option<DecodedSignLines> {
     let NbtSummaryValue::List(lines) = value else {
         return None;
     };
@@ -92,9 +104,22 @@ fn decode_sign_lines(value: &NbtSummaryValue) -> Option<[Vec<StyledTextRun>; 4]>
     if lines.len() != 4 {
         return None;
     }
-    Some(std::array::from_fn(|index| {
+    let runs = std::array::from_fn(|index| {
         let mut runs = RunCollector::default();
         append_component_runs(&lines[index], &ComponentStyle::default(), &mut runs);
         runs.runs
-    }))
+    });
+    let mut components = Vec::with_capacity(4);
+    for (index, line) in lines.iter().enumerate() {
+        if validate_component_nbt(line, "sign message component").is_ok() {
+            components.push(RichTextComponent::from_styled_and_component(
+                runs[index].clone(),
+                line.clone(),
+            ));
+        } else {
+            break;
+        }
+    }
+    let components = <[RichTextComponent; 4]>::try_from(components).ok();
+    Some(DecodedSignLines { runs, components })
 }

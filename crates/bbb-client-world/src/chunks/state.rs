@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bbb_protocol::packets::{inventory::ResolvableProfileSummary, EquipmentSlot};
-use bbb_protocol::{NbtSummaryValue, StyledTextRun};
+use bbb_protocol::{NbtSummaryValue, RichTextComponent, StyledTextRun};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -576,7 +576,11 @@ impl SignBlockEntityTextState {
 pub struct SignTextSideState {
     pub lines: [Vec<StyledTextRun>; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_components: Option<[RichTextComponent; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filtered_lines: Option<[Vec<StyledTextRun>; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filtered_line_components: Option<[RichTextComponent; 4]>,
     pub color: SignTextDyeColor,
     pub has_glowing_text: bool,
 }
@@ -589,6 +593,17 @@ impl SignTextSideState {
             self.filtered_lines.as_ref().unwrap_or(&self.lines)
         } else {
             &self.lines
+        }
+    }
+
+    /// The structured rich components matching [`Self::lines_for_filter`], used
+    /// by sign rendering to localize translatable sign messages against the
+    /// active resource language (`AbstractSignRenderer.java:87-93`).
+    pub fn line_components_for_filter(&self, should_filter: bool) -> Option<&[RichTextComponent; 4]> {
+        if should_filter && self.filtered_lines.is_some() {
+            self.filtered_line_components.as_ref()
+        } else {
+            self.line_components.as_ref()
         }
     }
 
@@ -619,11 +634,55 @@ impl SignTextSideState {
                 .filtered_lines
                 .as_ref()
                 .is_some_and(sign_lines_have_text)
+            || self
+                .line_components
+                .as_ref()
+                .is_some_and(sign_components_may_render_text)
+            || self
+                .filtered_line_components
+                .as_ref()
+                .is_some_and(sign_components_may_render_text)
     }
 }
 
 fn plain_sign_lines(lines: &[Vec<StyledTextRun>; 4]) -> [String; 4] {
     std::array::from_fn(|index| lines[index].iter().map(|run| run.text.as_str()).collect())
+}
+
+fn sign_components_may_render_text(lines: &[RichTextComponent; 4]) -> bool {
+    lines
+        .iter()
+        .any(|line| component_may_render_text(line.component()))
+}
+
+fn component_may_render_text(value: &NbtSummaryValue) -> bool {
+    match value {
+        NbtSummaryValue::String(text) => !text.is_empty(),
+        NbtSummaryValue::List(items) => items.iter().any(component_may_render_text),
+        NbtSummaryValue::Compound(entries) => {
+            if entries.iter().any(|entry| {
+                entry.name == "translate"
+                    || entry.name == "keybind"
+                    || entry.name == "selector"
+                    || entry.name == "nbt"
+                    || entry.name == "score"
+                    || entry.name == "object"
+                    || entry.name == "sprite"
+            }) {
+                return true;
+            }
+            if entries
+                .iter()
+                .any(|entry| entry.name == "text" && component_may_render_text(&entry.value))
+            {
+                return true;
+            }
+            entries
+                .iter()
+                .any(|entry| entry.name == "extra" && component_may_render_text(&entry.value))
+        }
+        _ => false,
+    }
 }
 
 fn sign_lines_have_text(lines: &[Vec<StyledTextRun>; 4]) -> bool {
