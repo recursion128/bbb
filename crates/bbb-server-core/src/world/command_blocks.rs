@@ -444,8 +444,12 @@ fn try_set_value(state: i32, property: &str, source: i32) -> i32 {
 fn update_neighbours_on_block_set(level: &mut LevelCtx<'_, '_>, pos: BlockPos, old_state: i32) {
     // `:843-845`.
     let state = level.block_state(pos);
-    let new_block = vanilla_block_state_block_type_id(state);
-    let block_changed = vanilla_block_state_block_type_id(old_state) != new_block;
+    let content_registry = level.content_registry();
+    let new_block =
+        bbb_server_types::block_queries::block_type_of_with_registry(state, content_registry);
+    let block_changed =
+        bbb_server_types::block_queries::block_type_of_with_registry(old_state, content_registry)
+            != new_block;
     // `:846-848`. `movedByPiston` is false, which is what the call passes.
     if block_changed {
         block_affect_neighbors_after_removal(level, pos, old_state, false);

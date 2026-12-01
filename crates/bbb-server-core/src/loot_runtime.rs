@@ -2074,7 +2074,17 @@ fn tag_members(
     match members {
         PersistentRegistryTagMembers::Present(members) => Ok(members
             .iter()
-            .filter_map(|member| vanilla_item_type_for_resource_id(member).map(|entry| entry.id))
+            .filter_map(|member| {
+                vanilla_item_type_for_resource_id(member)
+                    .map(|entry| entry.id)
+                    .or_else(|| {
+                        resolver
+                            .and_then(|resolver| {
+                                resolver.content_registry().item_by_resource_id(member)
+                            })
+                            .map(|entry| entry.id)
+                    })
+            })
             .collect()),
         // `getTagOrEmpty` is an empty holder set for a tag nothing declares.
         PersistentRegistryTagMembers::Absent => Ok(Vec::new()),

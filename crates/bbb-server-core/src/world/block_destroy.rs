@@ -3,9 +3,7 @@
 //! tool damage and the acknowledgement the client waits for.
 
 use crate::world::LevelId;
-use bbb_protocol::block_state_types::{
-    vanilla_block_state_block_type_id, vanilla_block_state_destroy_speed,
-};
+use bbb_protocol::block_state_types::vanilla_block_state_block_type_id;
 use bbb_protocol::block_types::VANILLA_BLOCK_CREAKING_HEART_ID;
 use bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID;
 use bbb_protocol::game_types::GameType;
@@ -225,23 +223,29 @@ impl ServerWorld {
         let Some(used_item_id) = stack.item_id else {
             return;
         };
-        let Some(destroy_speed) = vanilla_block_state_destroy_speed(block_state_id) else {
+        let Some(destroy_speed) = crate::block_destroy::block_state_destroy_speed(
+            block_state_id,
+            self.registries.content_registry(),
+        ) else {
             tracing::warn!("block state {block_state_id} could not be asked for its destroy speed, so the held tool's durability change is unknown");
             return;
         };
         let table = std::sync::Arc::clone(&self.datapack_tables.enchantment_item_damage);
         let enchantments = Self::resolve_value_effects(&stack, &table);
         let has_infinite_materials = self.player_has_infinite_materials(connection_id);
-        let in_fire_tag = match (
-            vanilla_block_state_block_type_id(block_state_id),
-            self.level_by_id(&dimension).chunks.registry_tags_shared(),
-        ) {
-            (Some(block_id), Some(tags)) => tags.contains_block("minecraft:fire", block_id),
-            _ => crate::block_entity::vibration::builtin_block_state_in_tag(
-                block_state_id,
-                "minecraft:fire",
-            ),
-        };
+        let in_fire_tag = self
+            .level_by_id(&dimension)
+            .chunks
+            .registry_tags_shared()
+            .map_or_else(
+                || {
+                    crate::block_entity::vibration::builtin_block_state_in_tag(
+                        block_state_id,
+                        "minecraft:fire",
+                    )
+                },
+                |tags| tags.block_state_in("minecraft:fire", block_state_id),
+            );
         let outcome = {
             let random = &self.random;
             mine_block(
@@ -989,11 +993,17 @@ impl ServerWorld {
         // way `apply_use_item_on` declines an item it cannot classify.
         let declined = match action.action {
             PlayerActionKind::StartDestroyBlock => {
-                if self.refuse_block_interaction(connection_id, action.pos, events) {
-                    self.send_block_update(connection_id, action.pos, events);
-                    Ok(())
-                } else {
-                    self.start_destroy_block(connection_id, action.pos, events)
+                match self.refuse_block_interaction(connection_id, action.pos, events) {
+                    // `ServerPlayerGameMode.java:160-170`: spawn protection returns
+                    // without sending a block update; `mayInteract` refusal sends one.
+                    Some(super::block_interaction::BlockInteractionRefusal::SpawnProtection) => {
+                        Ok(())
+                    }
+                    Some(super::block_interaction::BlockInteractionRefusal::MayNotInteract) => {
+                        self.send_block_update(connection_id, action.pos, events);
+                        Ok(())
+                    }
+                    None => self.start_destroy_block(connection_id, action.pos, events),
                 }
             }
             PlayerActionKind::StopDestroyBlock => {

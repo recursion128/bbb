@@ -12,7 +12,6 @@ use bbb_protocol::codec::Encoder;
 use bbb_protocol::packets::{chunks::encode_block_pos, LevelParticles};
 use bbb_protocol::particle_types::VANILLA_PARTICLE_TYPE_VIBRATION_ID;
 use bbb_protocol::PersistentRegistryTagMembers;
-use bbb_server_types::block_queries::block_type_of;
 use bbb_server_types::chunk_ticks::{BlockTickType, TickPriority};
 use uuid::Uuid;
 
@@ -79,7 +78,16 @@ impl WorldVibrationReads<'_> {
     }
 
     fn item_dampens_vibrations(&self, item_type_id: i32) -> bool {
-        let Some(item) = bbb_protocol::item_types::vanilla_item_type(item_type_id) else {
+        let Some(resource_id) = bbb_protocol::item_types::vanilla_item_type(item_type_id)
+            .map(|item| item.resource_id)
+            .or_else(|| {
+                self.world
+                    .registries
+                    .content_registry()
+                    .item_by_id(item_type_id)
+                    .map(bbb_protocol::content_registry::ModItemSpec::resource_id)
+            })
+        else {
             return false;
         };
         let builtin = || {
@@ -89,7 +97,7 @@ impl WorldVibrationReads<'_> {
                     DAMPENS_VIBRATIONS_TAG,
                 ),
                 PersistentRegistryTagMembers::Present(members)
-                    if members.iter().any(|member| member == item.resource_id)
+                    if members.iter().any(|member| *member == resource_id)
             )
         };
         self.world
@@ -97,7 +105,7 @@ impl WorldVibrationReads<'_> {
             .chunks
             .registry_tags_shared()
             .map_or_else(builtin, |tags| {
-                tags.contains("minecraft:item", DAMPENS_VIBRATIONS_TAG, item.resource_id)
+                tags.contains("minecraft:item", DAMPENS_VIBRATIONS_TAG, resource_id)
             })
     }
 }
@@ -117,9 +125,6 @@ impl WorldVibrationReads<'_> {
     }
 
     pub(crate) fn block_state_in_tag(&self, block_state_id: i32, tag_id: &str) -> bool {
-        let Some(block_id) = block_type_of(block_state_id) else {
-            return false;
-        };
         self.world
             .level_by_id(self.dimension)
             .chunks
@@ -131,7 +136,7 @@ impl WorldVibrationReads<'_> {
                         tag_id,
                     )
                 },
-                |tags| tags.contains_block(tag_id, block_id),
+                |tags| tags.block_state_in(tag_id, block_state_id),
             )
     }
 

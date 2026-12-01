@@ -78,31 +78,35 @@ fn resolve_facts_movement_block(
                     .item_environment
                     .map(super::LootItemEnvironment::item_resolver)
             });
-            let is_wall =
+            let block_resource_id =
                 bbb_protocol::block_state_types::vanilla_block_state_block_type_id(state_id)
                     .and_then(bbb_protocol::block_types::vanilla_block_type)
-                    .and_then(|block| {
+                    .map(|block| block.resource_id)
+                    .or_else(|| {
                         resolver
                             .and_then(|resolver| {
-                                resolver.tag_contains(
-                                    "minecraft:block",
-                                    "minecraft:walls",
-                                    block.resource_id,
-                                )
+                                resolver.content_registry().block_by_state_id(state_id)
                             })
-                            .or_else(|| {
-                                match vanilla_persistent_registry_tag_members_26_1(
-                                    "minecraft:block",
-                                    "minecraft:walls",
-                                ) {
-                                    PersistentRegistryTagMembers::Present(members) => Some(
-                                        members.iter().any(|member| *member == block.resource_id),
-                                    ),
-                                    PersistentRegistryTagMembers::Absent => Some(false),
-                                    PersistentRegistryTagMembers::Unavailable => None,
-                                }
-                            })
+                            .map(|(spec, _)| spec.resource_id())
                     });
+            let is_wall = block_resource_id.and_then(|resource_id| {
+                resolver
+                    .and_then(|resolver| {
+                        resolver.tag_contains("minecraft:block", "minecraft:walls", resource_id)
+                    })
+                    .or_else(|| {
+                        match vanilla_persistent_registry_tag_members_26_1(
+                            "minecraft:block",
+                            "minecraft:walls",
+                        ) {
+                            PersistentRegistryTagMembers::Present(members) => {
+                                Some(members.iter().any(|member| *member == resource_id))
+                            }
+                            PersistentRegistryTagMembers::Absent => Some(false),
+                            PersistentRegistryTagMembers::Unavailable => None,
+                        }
+                    })
+            });
             let Some(is_wall) = is_wall else {
                 known = false;
                 return crate::entity::SupportingBlockFacts {

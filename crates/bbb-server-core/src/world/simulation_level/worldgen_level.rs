@@ -8,8 +8,7 @@ use bbb_protocol::block_state_types::{vanilla_block_state_block_type_id, Vanilla
 use bbb_protocol::entity_types::vanilla_entity_type_id_for_resource_id;
 use bbb_protocol::heightmap_types::{
     VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
-    VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
-    VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
+    VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
 };
 use bbb_protocol::packets::{BlockPos, Direction, Vec3d};
 use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
@@ -283,12 +282,14 @@ impl WorldGenLevel for LevelCtx<'_, '_> {
     /// Post-processing belongs to proto chunks; a live write is final.
     fn mark_pos_for_postprocessing(&mut self, _pos: BlockPos) {}
 
+    // `Level.java:340`, `ChunkAccess.java:182`: live columns keep final heightmaps,
+    // whose predicates match the WG variants (`WORLD_SURFACE_WG` / `OCEAN_FLOOR_WG`).
     fn get_world_surface_wg_height(&self, x: i32, z: i32) -> i32 {
-        self.heightmap(VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID, x, z)
+        self.heightmap(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, x, z)
     }
 
     fn get_ocean_floor_wg_height(&self, x: i32, z: i32) -> i32 {
-        self.heightmap(VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID, x, z)
+        self.heightmap(VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, x, z)
     }
 
     fn get_motion_blocking_no_leaves_height(&self, x: i32, z: i32) -> i32 {

@@ -886,6 +886,16 @@ impl LevelEventSink {
         });
     }
 
+    /// The killer entity id for the most recent queued death of `entity_id`,
+    /// read by sculk catalysts before the post-game-event drain.
+    pub fn pending_death_killer(&self, entity_id: i32) -> Option<i32> {
+        self.pending_death_experience
+            .iter()
+            .rev()
+            .find(|entry| entry.entity_id == entity_id)
+            .and_then(|entry| entry.killer_entity_id)
+    }
+
     /// The death experience queued since the last drain, in the order the
     /// deaths raised it.
     pub fn drain_death_experience(&mut self) -> Vec<PendingDeathExperience> {

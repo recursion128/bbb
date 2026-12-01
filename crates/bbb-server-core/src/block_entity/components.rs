@@ -61,6 +61,10 @@ impl<'a> ComponentMapBuilder<'a> {
         builder
     }
 
+    pub(super) fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        self.projection.resolver().content_registry()
+    }
+
     // DataComponentMap.java:128-139: null removes the type.
     pub(crate) fn set(&mut self, id: &str, value: Option<NbtSummaryValue>) {
         self.set_result(id, value.map(Ok));

@@ -272,7 +272,7 @@ fn is_smokey_pos(
     crate::block_behavior::campfire::is_smokey_pos(
         pos,
         |pos| column_state(level, pos),
-        |state, _| smoke_blocked(state),
+        |state, _| smoke_blocked(state, resolver),
         |name| block_tag_contains("minecraft:campfires", name, resolver),
     )
 }
@@ -302,8 +302,16 @@ fn column_state(
 /// Vanilla evaluates the shape of the state below against the *original*
 /// position, so the six dynamic-shape blocks would need a context this read has
 /// no view of and are refused rather than sampled in an empty world.
-fn smoke_blocked(state_id: i32) -> std::result::Result<bool, LootRuntimeReason> {
+fn smoke_blocked(
+    state_id: i32,
+    resolver: Option<&dyn PersistentItemStackHolderResolver>,
+) -> std::result::Result<bool, LootRuntimeReason> {
     let Some(shape) = vanilla_block_state_static_collision_shape(state_id) else {
+        if let Some((spec, _)) =
+            resolver.and_then(|resolver| resolver.content_registry().block_by_state_id(state_id))
+        {
+            return Ok(spec.full_cube_collision);
+        }
         return Err(unsupported_field(
             "location_check",
             format!("predicate.smokey reads the dynamic collision shape of block state {state_id}"),
@@ -327,8 +335,22 @@ fn block_matches(
     state_id: i32,
     resolver: Option<&dyn PersistentItemStackHolderResolver>,
 ) -> std::result::Result<bool, LootRuntimeReason> {
-    let state = vanilla_block_state_identity(state_id)
-        .ok_or(LootRuntimeReason::UnknownBlockState(state_id))?;
+    let Some(state) = vanilla_block_state_identity(state_id) else {
+        let Some((spec, _)) =
+            resolver.and_then(|resolver| resolver.content_registry().block_by_state_id(state_id))
+        else {
+            return Err(LootRuntimeReason::UnknownBlockState(state_id));
+        };
+        if let Some(blocks) = &block.blocks {
+            if !block_holder_set_contains(blocks, spec.resource_id(), resolver)? {
+                return Ok(false);
+            }
+        }
+        return Ok(block
+            .state
+            .as_ref()
+            .is_none_or(|properties| properties.0.is_empty()));
+    };
     if let Some(blocks) = &block.blocks {
         if !block_holder_set_contains(blocks, &state.name, resolver)? {
             return Ok(false);

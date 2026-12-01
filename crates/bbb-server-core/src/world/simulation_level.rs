@@ -766,14 +766,20 @@ impl LevelCtx<'_, '_> {
                 return false;
             }
         }
+        let content_registry = self.chunks.content_registry();
         let retiring_beacon = self
             .chunks
             .block_entities()
             .get(pos)
             .and_then(BlockEntity::beacon)
             .is_some()
-            && vanilla_block_state_block_type_id(old_state)
-                != vanilla_block_state_block_type_id(block_state_id);
+            && bbb_server_types::block_queries::block_type_of_with_registry(
+                old_state,
+                content_registry,
+            ) != bbb_server_types::block_queries::block_type_of_with_registry(
+                block_state_id,
+                content_registry,
+            );
         let (block_entities, tags) = self.chunks.block_entities_mut_and_tags();
         let removal_drops = remove_block_entity_on_block_change(
             block_entities,
@@ -797,9 +803,13 @@ impl LevelCtx<'_, '_> {
             block_affect_neighbors_after_removal(self, pos, old_state, moved_by_piston);
         }
 
-        if vanilla_block_state_block_type_id(self.block_state(pos))
-            != vanilla_block_state_block_type_id(block_state_id)
-        {
+        if bbb_server_types::block_queries::block_type_of_with_registry(
+            self.block_state(pos),
+            self.chunks.content_registry(),
+        ) != bbb_server_types::block_queries::block_type_of_with_registry(
+            block_state_id,
+            self.chunks.content_registry(),
+        ) {
             return false;
         }
 
@@ -818,7 +828,10 @@ impl LevelCtx<'_, '_> {
         }
 
         if flags & SET_BLOCK_UPDATE_NEIGHBORS != 0 {
-            if let Some(source_block) = vanilla_block_state_block_type_id(old_state) {
+            if let Some(source_block) = bbb_server_types::block_queries::block_type_of_with_registry(
+                old_state,
+                self.chunks.content_registry(),
+            ) {
                 let orientation =
                     crate::block_behavior::redstone_wire::experimental::initial_orientation(
                         self, None, None,
@@ -834,7 +847,10 @@ impl LevelCtx<'_, '_> {
             }
             // `:247-249`. The `!isClientSide` half is always true here.
             if redstone::has_analog_output_signal(block_state_id) {
-                if let Some(new_block) = vanilla_block_state_block_type_id(block_state_id) {
+                if let Some(new_block) = bbb_server_types::block_queries::block_type_of_with_registry(
+                    block_state_id,
+                    self.chunks.content_registry(),
+                ) {
                     self.update_neighbour_for_output_signal(pos, new_block);
                 }
             }
@@ -1021,7 +1037,7 @@ pub(super) fn update_from_neighbour_shapes(
     state
 }
 
-fn simulation_brightness(chunks: &ChunkStore, layer: LightLayer, pos: BlockPos) -> i32 {
+pub(super) fn simulation_brightness(chunks: &ChunkStore, layer: LightLayer, pos: BlockPos) -> i32 {
     i32::from(match layer {
         LightLayer::Block => chunks.block_light_level(pos.x, pos.y, pos.z),
         LightLayer::Sky => chunks.sky_light_level(pos.x, pos.y, pos.z),

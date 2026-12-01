@@ -947,7 +947,9 @@ impl WorldGenLevel for FeatureWorldGenRegion<'_> {
     }
 
     fn structure_template(&self, resource_id: &str) -> Option<StructureTemplate> {
-        loaded_structure_template(self.resources, resource_id)
+        self.publication
+            .and_then(|publication| publication.load_generated_structure_template(resource_id))
+            .or_else(|| loaded_structure_template(self.resources, resource_id))
     }
 
     fn set_block_entity_loot_table(&mut self, pos: BlockPos, loot_table: &'static str, seed: i64) {

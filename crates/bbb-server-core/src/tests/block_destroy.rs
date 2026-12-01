@@ -409,12 +409,15 @@ fn spawn_protection_refuses_a_non_operator_break_near_spawn() {
         }),
     );
     assert_eq!(published_block(&world, pos), None, "the block stays");
-    assert!(refused.events.iter().any(|event| matches!(
+    // ServerPlayerGameMode.java:160-164: spawn protection sends the overlay
+    // message and returns without the separate `mayInteract` BlockUpdate.
+    let _ = solid;
+    assert!(!refused.events.iter().any(|event| matches!(
         event,
         WorldEvent::Send {
             connection_id: ConnectionId(1),
-            packet: ClientboundPlayPacket::BlockUpdate(update),
-        } if update.pos == pos && update.block_state_id == solid
+            packet: ClientboundPlayPacket::BlockUpdate(_),
+        }
     )));
     assert!(refused.events.iter().any(|event| matches!(
         event,

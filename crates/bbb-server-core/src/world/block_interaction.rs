@@ -38,6 +38,12 @@ impl BlockInteractionPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::world) enum BlockInteractionRefusal {
+    SpawnProtection,
+    MayNotInteract,
+}
+
 impl ServerWorld {
     pub(in crate::world) fn block_interaction_policy(
         &self,
@@ -87,14 +93,14 @@ impl ServerWorld {
     }
 
     /// `ServerLevel.mayInteract` at the two packet entries
-    /// (ServerPlayerGameMode.java:160-170, ServerGamePacketListenerImpl.java:1352-1354):
-    /// answers whether the block is refused, telling a protected player why.
+    /// (`ServerPlayerGameMode.java:159-170`, `ServerGamePacketListenerImpl.java:1352-1354`):
+    /// returns the refusal reason, telling a protected player why.
     pub(in crate::world) fn refuse_block_interaction(
         &self,
         id: ConnectionId,
         pos: BlockPos,
         events: &mut Vec<WorldEvent>,
-    ) -> bool {
+    ) -> Option<BlockInteractionRefusal> {
         if self.player_is_under_spawn_protection(id, pos) {
             self.send_system_message(
                 id,
@@ -104,9 +110,9 @@ impl ServerWorld {
                 ),
                 events,
             );
-            return true;
+            return Some(BlockInteractionRefusal::SpawnProtection);
         }
-        !self.player_may_interact_block(id, pos)
+        (!self.player_may_interact_block(id, pos)).then_some(BlockInteractionRefusal::MayNotInteract)
     }
 }
 

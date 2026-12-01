@@ -1,4 +1,4 @@
-use super::{block_tag_matches, BlockShapeCtx, BlockTags};
+use super::{BlockShapeCtx, BlockTags};
 
 use crate::fluid::{above, FlowingFluid};
 use bbb_protocol::block_state_types::{
@@ -6,7 +6,9 @@ use bbb_protocol::block_state_types::{
     VanillaBlockSupportType as SupportType,
 };
 use bbb_protocol::block_types::{vanilla_block_type, VanillaGetStateForPlacementOverride};
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{BlockPos, Direction};
+use bbb_server_types::block_queries::{block_type_of_with_registry, face_sturdy_at_with_registry};
 use bbb_server_types::chunk_ticks::{FluidTickType, TickPriority};
 use bbb_server_types::directions::{opposite, relative};
 use bbb_server_types::fluid::{block_state_fluid_state, FluidFamily};
@@ -14,7 +16,7 @@ use bbb_server_types::fluid::{block_state_fluid_state, FluidFamily};
 use super::support::str_property;
 use super::{
     block_type_of, bool_property, default_block_state_id, direction_property,
-    direction_serialized_name, face_sturdy_at, with_property,
+    direction_serialized_name, with_property,
 };
 
 const UP: &str = "up";
@@ -71,13 +73,20 @@ fn connects_to_at(
     neighbour_state: i32,
     neighbour_pos: BlockPos,
     direction: Direction,
-    membership: &dyn Fn(&str, &str, &str) -> bool,
+    tags: &dyn BlockTags,
 ) -> bool {
+    let membership = |registry: &str, tag: &str, id: &str| tags.contains(registry, tag, id);
     super::iron_bars::is_iron_bars(neighbour_state)
         || gate_connects(neighbour_state, direction)
-        || block_tag_matches(neighbour_state, WALLS_TAG, membership)
-        || !super::fence::is_exception_for_connection_at(neighbour_state, membership)
-            && face_sturdy_at(neighbour_state, neighbour_pos, direction, SupportType::Full)
+        || tags.block_in_tag(neighbour_state, WALLS_TAG)
+        || !super::fence::is_exception_for_connection_at(neighbour_state, &membership)
+            && face_sturdy_at_with_registry(
+                neighbour_state,
+                neighbour_pos,
+                direction,
+                SupportType::Full,
+                tags.content_registry(),
+            )
 }
 
 fn test_wall(direction: Direction) -> Option<Bounds> {
@@ -142,8 +151,16 @@ fn contains(unit: VanillaBlockCollisionBox, x: f64, y: f64, z: f64) -> bool {
         && z <= unit.max_z
 }
 
-fn is_covered(above_state: i32, test: Bounds) -> Option<bool> {
-    let shape = vanilla_block_state_static_collision_shape(above_state)?;
+fn is_covered(
+    above_state: i32,
+    test: Bounds,
+    content_registry: &ContentRegistry,
+) -> Option<bool> {
+    let Some(shape) = vanilla_block_state_static_collision_shape(above_state) else {
+        return content_registry
+            .block_by_state_id(above_state)
+            .map(|(spec, _)| spec.full_cube_collision);
+    };
     // `calculateFace(DOWN)` samples the discrete Y slice containing 1e-7 and
     // `SliceShape` stretches that slice over 0..1.
     let boxes = shape
@@ -198,8 +215,9 @@ fn update_shape_from_at(
     block_state_id: i32,
     above_state: i32,
     connections: [bool; 4],
-    membership: &dyn Fn(&str, &str, &str) -> bool,
+    tags: &dyn BlockTags,
 ) -> Option<i32> {
+    let content_registry = tags.content_registry();
     let directions = [
         Direction::North,
         Direction::East,
@@ -209,7 +227,7 @@ fn update_shape_from_at(
     let mut state = block_state_id;
     for (direction, connected) in directions.into_iter().zip(connections) {
         let side = if connected {
-            if is_covered(above_state, test_wall(direction)?)? {
+            if is_covered(above_state, test_wall(direction)?, content_registry)? {
                 "tall"
             } else {
                 "low"
@@ -238,8 +256,8 @@ fn update_shape_from_at(
     } else if has_high_wall {
         false
     } else {
-        block_tag_matches(above_state, WALL_POST_OVERRIDE_TAG, membership)
-            || is_covered(above_state, TEST_POST)?
+        tags.block_in_tag(above_state, WALL_POST_OVERRIDE_TAG)
+            || is_covered(above_state, TEST_POST, content_registry)?
     };
     with_property(state, UP, if raise { "true" } else { "false" })
 }
@@ -250,9 +268,8 @@ pub(super) fn state_for_placement(
     tags: &dyn BlockTags,
     block_state_at: &mut dyn FnMut(BlockPos) -> i32,
 ) -> Option<i32> {
-    let membership = |registry: &str, tag: &str, id: &str| tags.contains(registry, tag, id);
     let replaced = block_state_at(pos);
-    block_type_of(replaced)?;
+    block_type_of_with_registry(replaced, tags.content_registry())?;
     let replaced_fluid = block_state_fluid_state(replaced);
     let waterlogged =
         replaced_fluid.is_source() && replaced_fluid.is_same_family(FluidFamily::Water);
@@ -266,12 +283,8 @@ pub(super) fn state_for_placement(
     for (index, direction) in directions.into_iter().enumerate() {
         let neighbour_pos = relative(pos, direction);
         let neighbour_state = block_state_at(neighbour_pos);
-        connections[index] = connects_to_at(
-            neighbour_state,
-            neighbour_pos,
-            opposite(direction),
-            &membership,
-        );
+        connections[index] =
+            connects_to_at(neighbour_state, neighbour_pos, opposite(direction), tags);
     }
     let above_state = block_state_at(above(pos));
     let state = with_property(
@@ -279,7 +292,7 @@ pub(super) fn state_for_placement(
         WATERLOGGED,
         if waterlogged { "true" } else { "false" },
     )?;
-    update_shape_from_at(state, above_state, connections, &membership)
+    update_shape_from_at(state, above_state, connections, tags)
 }
 
 pub(super) fn update_shape(
@@ -327,15 +340,10 @@ pub(super) fn update_shape(
             neighbour_state,
             neighbour_pos,
             opposite(direction_to_neighbour),
-            &|registry, tag, id| level.registry_tag_membership(registry, tag, id),
+            &*level,
         );
         level.block_state(above(pos))
     };
-    update_shape_from_at(
-        block_state_id,
-        above_state,
-        connections,
-        &|registry, tag, id| level.registry_tag_membership(registry, tag, id),
-    )
-    .unwrap_or(block_state_id)
+    update_shape_from_at(block_state_id, above_state, connections, &*level)
+        .unwrap_or(block_state_id)
 }

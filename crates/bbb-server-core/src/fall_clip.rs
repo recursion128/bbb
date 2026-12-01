@@ -18,6 +18,27 @@ pub fn fall_resetting_clip_with(
     to: Vec3d,
     context: FallResettingContext,
     fluid_shapes: &crate::fluid::SharedFluidShapeCache,
+    block_state_at: impl FnMut(BlockPos) -> Option<i32>,
+    tag_membership: impl FnMut(&str, &str, &str) -> bool,
+) -> Option<bool> {
+    fall_resetting_clip_with_registry(
+        from,
+        to,
+        context,
+        fluid_shapes,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        block_state_at,
+        tag_membership,
+    )
+}
+
+// ClipContext.java:60-82,96-100.
+pub fn fall_resetting_clip_with_registry(
+    from: Vec3d,
+    to: Vec3d,
+    context: FallResettingContext,
+    fluid_shapes: &crate::fluid::SharedFluidShapeCache,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
     mut block_state_at: impl FnMut(BlockPos) -> Option<i32>,
     mut tag_membership: impl FnMut(&str, &str, &str) -> bool,
 ) -> Option<bool> {
@@ -30,20 +51,28 @@ pub fn fall_resetting_clip_with(
 
     let result = clip_with(from, to, |pos| {
         let state = block_state_at(pos)?;
-        let kind = vanilla_block_state_block_type_id(state).and_then(vanilla_block_type)?;
+        let (vanilla_block_id, resource_id) = vanilla_block_state_block_type_id(state)
+            .and_then(vanilla_block_type)
+            .map(|kind| (Some(kind.id), kind.resource_id))
+            .or_else(|| {
+                content_registry
+                    .block_by_state_id(state)
+                    .map(|(spec, _)| (None, spec.resource_id()))
+            })?;
         let resetting = tag_membership(
             "minecraft:block",
             "minecraft:fall_damage_resetting",
-            kind.resource_id,
+            resource_id,
         ) || match context {
             FallResettingContext::Stored => false,
             FallResettingContext::Player {
                 nether_portal_delay_zero,
             } => {
                 matches!(
-                    kind.id,
-                    VANILLA_BLOCK_END_GATEWAY_ID | VANILLA_BLOCK_END_PORTAL_ID
-                ) || kind.id == VANILLA_BLOCK_NETHER_PORTAL_ID && nether_portal_delay_zero
+                    vanilla_block_id,
+                    Some(VANILLA_BLOCK_END_GATEWAY_ID | VANILLA_BLOCK_END_PORTAL_ID)
+                ) || vanilla_block_id == Some(VANILLA_BLOCK_NETHER_PORTAL_ID)
+                    && nether_portal_delay_zero
             }
         };
         let block = if resetting {

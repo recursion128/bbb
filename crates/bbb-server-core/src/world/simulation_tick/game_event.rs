@@ -41,16 +41,25 @@ impl ServerWorld {
             .event_sink
             .drain_death_experience();
         for experience in pending {
-            if let Some(player) = self
+            if let Some(skip) = self
                 .level_by_id(dimension)
                 .entities
                 .player(experience.entity_id)
+                .map(|player| player.cold.skip_drop_experience)
             {
-                let amount = if player.cold.skip_drop_experience {
+                let amount = if skip {
                     0
                 } else {
-                    self.player_experience_reward(player)
+                    self.player_experience_reward_with_killer(
+                        dimension,
+                        experience.entity_id,
+                        experience.killer_entity_id,
+                    )
+                    .unwrap_or(0)
                 };
+                if amount <= 0 {
+                    continue;
+                }
                 let level = self.level_mut_by_id(dimension);
                 crate::entity::award_experience(
                     &mut level.entities,
@@ -90,6 +99,44 @@ impl ServerWorld {
         }
     }
 
+    /// `LivingEntity.getExperienceReward(level, killer)` (`LivingEntity.java:581-583`)
+    /// for a player victim (`Player.java:1604-1606`).
+    pub(in crate::world) fn player_experience_reward_with_killer(
+        &mut self,
+        dimension: &LevelId,
+        entity_id: i32,
+        killer_entity_id: Option<i32>,
+    ) -> Option<i32> {
+        let player = self.level_by_id(dimension).entities.player(entity_id)?;
+        let amount = self.player_experience_reward(player);
+        let victim_pos = player.position();
+        let Some(killer_id) = killer_entity_id else {
+            return Some(amount);
+        };
+        let table = std::sync::Arc::clone(&self.datapack_tables.enchantment_mob_experience);
+        if table.iter().all(Option::is_none) {
+            return Some(amount);
+        }
+        let store = &self.level_by_id(dimension).entities;
+        let victim = store.player(entity_id)?;
+        let victim_facts = crate::world::loot_context::player_loot_facts(
+            victim,
+            &self.datapack_tables.enchantment_registry,
+            &self.datapack_tables.enchantment_slots,
+        );
+        let value_context = crate::item_durability::ValueContext::Entity {
+            this: crate::loot_runtime::LootEntity::Facts(&victim_facts),
+            origin: victim_pos,
+        };
+        Some(self.apply_killer_mob_experience(
+            dimension,
+            &table,
+            killer_id,
+            value_context,
+            amount,
+        ))
+    }
+
     /// `LivingEntity.getExperienceReward(level, killer)` (`LivingEntity.java:581-583`).
     pub(in crate::world) fn mob_experience_reward(
         &mut self,
@@ -111,6 +158,25 @@ impl ServerWorld {
         let store = &self.level_by_id(dimension).entities;
         let killed = store.get(entity_id)?;
         let bodies = crate::entity::store::EntityBodyReadView::new(store, None, None);
+        Some(self.apply_killer_mob_experience(
+            dimension,
+            &table,
+            killer_id,
+            crate::item_durability::ValueContext::stored(killed, Some(bodies)),
+            amount,
+        ))
+    }
+
+    fn apply_killer_mob_experience(
+        &self,
+        dimension: &LevelId,
+        table: &[Option<crate::item_durability::EnchantmentValueEffects>],
+        killer_id: i32,
+        value_context: crate::item_durability::ValueContext<'_>,
+        amount: i32,
+    ) -> i32 {
+        let store = &self.level_by_id(dimension).entities;
+        let bodies = crate::entity::store::EntityBodyReadView::new(store, None, None);
         let facts;
         let killer = if let Some(player) = store.player(killer_id) {
             facts = crate::world::loot_context::player_loot_facts(
@@ -131,18 +197,18 @@ impl ServerWorld {
                         raid_at_position: None,
                     })
                 }
-                None => return Some(amount),
+                None => return amount,
             }
         };
-        Some(crate::entity::experience::process_mob_experience(
-            &table,
+        crate::entity::experience::process_mob_experience(
+            table,
             &self.datapack_tables.enchantment_registry,
             killer,
-            crate::item_durability::ValueContext::stored(killed, Some(bodies)),
+            value_context,
             amount,
             store.random(),
             &self.value_effect_level(dimension),
-        ))
+        )
     }
 
     fn post_game_event(

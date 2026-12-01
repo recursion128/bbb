@@ -4,6 +4,7 @@
 //! decorations and the loot-table pair. Placement and projectile hits stay
 //! outside this slice.
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::item_types::{
     vanilla_item_type, vanilla_item_type_for_resource_id, VANILLA_ITEM_BRICK_ID,
 };
@@ -58,21 +59,21 @@ impl DecoratedPotBlockEntity {
         components: &mut ComponentMapReader<'_>,
     ) -> bbb_server_types::Result<()> {
         let decorations = components.read("minecraft:pot_decorations")?;
+        let content_registry = components.content_registry();
         self.decorations = decorations
             .as_ref()
-            .and_then(read_decorations)
+            .and_then(|value| read_decorations(value, content_registry))
             .unwrap_or([None; 4]);
         self.item = components.copy_one()?;
         Ok(())
     }
 
-    fn decorations_component(&self) -> NbtSummaryValue {
+    fn decorations_component(&self, content_registry: &ContentRegistry) -> NbtSummaryValue {
         NbtSummaryValue::List(
             self.ordered_decorations()
                 .iter()
                 .map(|item| {
-                    let id = vanilla_item_type(*item)
-                        .map_or("minecraft:brick", |entry| entry.resource_id);
+                    let id = item_resource_id(*item, content_registry).unwrap_or("minecraft:brick");
                     NbtSummaryValue::string(id)
                 })
                 .collect(),
@@ -81,7 +82,7 @@ impl DecoratedPotBlockEntity {
 
     /// `DecoratedPotBlockEntity.collectImplicitComponents` (`:112-116`).
     pub(super) fn collect_implicit_components(&self, components: &mut ComponentMapBuilder<'_>) {
-        let decorations = Some(self.decorations_component());
+        let decorations = Some(self.decorations_component(components.content_registry()));
         components.set("minecraft:pot_decorations", decorations);
         components.set_container(std::slice::from_ref(&self.item));
     }
@@ -193,11 +194,12 @@ impl DecoratedPotBlockEntity {
     ) -> bbb_server_types::Result<Vec<NbtSummaryEntry>> {
         let mut entries = Vec::new();
         if self.decorations != [None; 4] {
+            let content_registry = save.resolver().content_registry();
             let ordered = self
                 .ordered_decorations()
                 .iter()
-                .filter_map(|item| vanilla_item_type(*item))
-                .map(|entry| NbtSummaryValue::string(entry.resource_id))
+                .filter_map(|item| item_resource_id(*item, content_registry))
+                .map(NbtSummaryValue::string)
                 .collect();
             entries.push(entry(TAG_SHERDS, NbtSummaryValue::List(ordered)));
         }
@@ -218,8 +220,9 @@ impl DecoratedPotBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> bbb_server_types::Result<()> {
+        let content_registry = load.resolver().content_registry();
         self.decorations = unique_field(record, TAG_SHERDS)
-            .and_then(read_decorations)
+            .and_then(|value| read_decorations(value, content_registry))
             .unwrap_or([None; 4]);
         self.loot_table = ContainerLootTable::try_load(record);
         self.item = if self.loot_table.is_set() {
@@ -234,11 +237,24 @@ impl DecoratedPotBlockEntity {
     }
 }
 
+fn item_resource_id<'a>(item_id: i32, content_registry: &'a ContentRegistry) -> Option<&'a str> {
+    vanilla_item_type(item_id)
+        .map(|entry| entry.resource_id)
+        .or_else(|| {
+            content_registry
+                .item_by_id(item_id)
+                .map(bbb_protocol::content_registry::ModItemSpec::resource_id)
+        })
+}
+
 /// `PotDecorations.CODEC` (`PotDecorations.java:25-28`): at most four
 /// registered item ids, a brick or a missing tail reading as an empty face
 /// (`:41-48`). A value it rejects leaves `PotDecorations.EMPTY`
 /// (`DecoratedPotBlockEntity.java:58`).
-fn read_decorations(value: &NbtSummaryValue) -> Option<[Option<i32>; 4]> {
+fn read_decorations(
+    value: &NbtSummaryValue,
+    content_registry: &ContentRegistry,
+) -> Option<[Option<i32>; 4]> {
     let NbtSummaryValue::List(items) = value else {
         return None;
     };
@@ -251,9 +267,16 @@ fn read_decorations(value: &NbtSummaryValue) -> Option<[Option<i32>; 4]> {
             return None;
         };
         let item = id
-            .with_utf8(vanilla_item_type_for_resource_id)
-            .flatten()?
-            .id;
+            .with_utf8(|resource_id| {
+                vanilla_item_type_for_resource_id(resource_id)
+                    .map(|entry| entry.id)
+                    .or_else(|| {
+                        content_registry
+                            .item_by_resource_id(resource_id)
+                            .map(|entry| entry.id)
+                    })
+            })
+            .flatten()?;
         decorations[face] = (item != VANILLA_ITEM_BRICK_ID).then_some(item);
     }
     Some(decorations)

@@ -1241,11 +1241,12 @@ impl<'w> LevelCtx<'_, 'w> {
     }
 
     pub(crate) fn clip_fall_resetting(&self, from: Vec3d, to: Vec3d) -> Option<bool> {
-        crate::fall_clip::fall_resetting_clip_with(
+        crate::fall_clip::fall_resetting_clip_with_registry(
             from,
             to,
             crate::fall_clip::FallResettingContext::Stored,
             self.chunks.fluid_shape_cache(),
+            self.chunks.content_registry(),
             |pos| Some(self.block_state(pos)),
             |registry, tag, resource| self.registry_tag_membership(registry, tag, resource),
         )

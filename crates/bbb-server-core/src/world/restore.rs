@@ -79,10 +79,14 @@ impl ServerWorld {
             let seed = world.cold.seed;
             let level = world.level_mut_by_id(&dimension);
             level.raids = super::raids::LevelRaids::from_saved(raids.clone());
-            level.dragon_fight = candidate
-                .ender_dragon_fights
-                .get(&key)
-                .map(|saved| super::dragon_fight::DragonFight::new(saved.clone(), seed));
+            level.dragon_fight = candidate.ender_dragon_fights.get(&key).map(|saved| {
+                // `ServerLevel.java:296`: activate only when the dimension type enables the fight.
+                if level.spawn_facts.has_ender_dragon_fight {
+                    super::dragon_fight::DragonFight::new(saved.clone(), seed)
+                } else {
+                    super::dragon_fight::DragonFight::inactive(saved.clone())
+                }
+            });
             level.world_border = bbb_server_types::interaction::WorldBorder::from_settings(
                 border.center_x,
                 border.center_z,

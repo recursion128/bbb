@@ -46,6 +46,7 @@ const SPIKE_BOX_Y: (f64, f64) = (-2032.0, 2031.0);
 pub(super) struct DragonFight {
     saved: Java26EnderDragonFight,
     boss: ServerBossEvent,
+    active: bool,
     ticks_since_dragon_seen: i32,
     alive_crystals: i32,
     ticks_since_crystals_scanned: i32,
@@ -54,15 +55,15 @@ pub(super) struct DragonFight {
 
 impl DragonFight {
     /// `EnderDragonFight.init` (`EnderDragonFight.java:149-163`).
-    pub(super) fn new(mut saved: Java26EnderDragonFight, seed: i64) -> Self {
-        if saved.gateways.is_empty() {
-            saved.gateways = (0..GATEWAY_COUNT).collect();
-            let random = GameRandom::with_seed(seed);
-            for i in (1..saved.gateways.len()).rev() {
-                let j = random.next_int(i as i32 + 1) as usize;
-                saved.gateways.swap(i, j);
-            }
-        }
+    pub(super) fn new(saved: Java26EnderDragonFight, seed: i64) -> Self {
+        let mut fight = Self::inactive(saved);
+        fight.activate(seed);
+        fight
+    }
+
+    /// Preserves a saved fight record for round-trip persistence when the
+    /// current dimension type disables `has_ender_dragon_fight` (`ServerLevel.java:296`).
+    pub(super) fn inactive(saved: Java26EnderDragonFight) -> Self {
         let name = RichTextComponent::try_from_component_nbt(crate::commands::translatable(
             "entity.minecraft.ender_dragon",
             Vec::new(),
@@ -80,10 +81,27 @@ impl DragonFight {
                     ..BossEventFlags::default()
                 },
             ),
+            active: false,
             ticks_since_dragon_seen: 0,
             alive_crystals: 0,
             ticks_since_crystals_scanned: 0,
             ticks_since_last_player_scan: 21,
+        }
+    }
+
+    pub(super) const fn is_active(&self) -> bool {
+        self.active
+    }
+
+    fn activate(&mut self, seed: i64) {
+        self.active = true;
+        if self.saved.gateways.is_empty() {
+            self.saved.gateways = (0..GATEWAY_COUNT).collect();
+            let random = GameRandom::with_seed(seed);
+            for i in (1..self.saved.gateways.len()).rev() {
+                let j = random.next_int(i as i32 + 1) as usize;
+                self.saved.gateways.swap(i, j);
+            }
         }
     }
 
@@ -97,7 +115,7 @@ impl DragonFight {
 
     // EnderDragonFight.java:178-179; TicketStorage.java:138-140; TicketType.java:19.
     pub(super) fn chunk_ticket(&self) -> Option<(crate::chunk_sender::ChunkKey, i32)> {
-        (!self.boss.players().is_empty()).then_some(((0, 0), CHUNK_FULL_LEVEL - 9))
+        (self.active && !self.boss.players().is_empty()).then_some(((0, 0), CHUNK_FULL_LEVEL - 9))
     }
 
     fn set_stage(&mut self, stage: Option<Stage>) {
@@ -318,10 +336,15 @@ impl ServerWorld {
         if !level.spawn_facts.has_ender_dragon_fight {
             return;
         }
-        let mut fight = level
-            .dragon_fight
-            .take()
-            .unwrap_or_else(|| DragonFight::new(Java26EnderDragonFight::default(), seed));
+        let mut fight = match level.dragon_fight.take() {
+            Some(mut fight) => {
+                if !fight.active {
+                    fight.activate(seed);
+                }
+                fight
+            }
+            None => DragonFight::new(Java26EnderDragonFight::default(), seed),
+        };
         let mut packets = BossPackets::new();
         fight
             .boss
@@ -339,6 +362,14 @@ impl ServerWorld {
     /// `EnderDragonFight.tick` (`EnderDragonFight.java:171-219`), run from
     /// `ServerLevel.tick` ahead of the entity loop.
     pub(super) fn tick_dragon_fight(&mut self, dimension: &LevelId, events: &mut Vec<WorldEvent>) {
+        if !self
+            .level_by_id(dimension)
+            .dragon_fight
+            .as_ref()
+            .is_some_and(DragonFight::is_active)
+        {
+            return;
+        }
         let Some(mut fight) = self.level_mut_by_id(dimension).dragon_fight.take() else {
             return;
         };
@@ -811,6 +842,14 @@ impl ServerWorld {
     /// `EnderDragonFight.tryRespawn` (`EnderDragonFight.java:518-549`): four
     /// crystals, one on each side of the exit portal, start the respawn.
     pub(super) fn try_respawn_dragon(&mut self, dimension: &LevelId) {
+        if !self
+            .levels
+            .get(dimension)
+            .and_then(|level| level.dragon_fight.as_ref())
+            .is_some_and(DragonFight::is_active)
+        {
+            return;
+        }
         let Some(mut fight) = self
             .levels
             .get_mut(dimension)
@@ -883,6 +922,14 @@ impl ServerWorld {
         dragon: Uuid,
         events: &mut Vec<WorldEvent>,
     ) {
+        if !self
+            .levels
+            .get(dimension)
+            .and_then(|level| level.dragon_fight.as_ref())
+            .is_some_and(DragonFight::is_active)
+        {
+            return;
+        }
         let Some(mut fight) = self
             .levels
             .get_mut(dimension)
@@ -952,7 +999,13 @@ impl ServerWorld {
         crystals: Vec<(i32, Uuid, Vec3d, Option<Uuid>)>,
         events: &mut Vec<WorldEvent>,
     ) {
-        if crystals.is_empty() {
+        if crystals.is_empty()
+            || !self
+                .levels
+                .get(dimension)
+                .and_then(|level| level.dragon_fight.as_ref())
+                .is_some_and(DragonFight::is_active)
+        {
             return;
         }
         let Some(mut fight) = self

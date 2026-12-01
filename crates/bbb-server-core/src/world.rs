@@ -754,6 +754,7 @@ impl ServerWorld {
                     spawn_facts,
                     &registries,
                     config.datapacks.as_ref(),
+                    config.generated_structure_directory.clone(),
                     entity_ids.clone(),
                     random.clone(),
                 )?;
@@ -773,9 +774,17 @@ impl ServerWorld {
                                 generation_seed,
                                 shape,
                                 generate_structures,
-                                Some(crate::chunk::generation_publication::GenerationItemPublication::new(
-                                    Arc::new(registry_runtime::PlayerItemStackResolver::new(config.datapacks.as_ref(), &registries)),
-                                )),
+                                Some(
+                                    crate::chunk::generation_publication::GenerationItemPublication::new(
+                                        Arc::new(registry_runtime::PlayerItemStackResolver::new(
+                                            config.datapacks.as_ref(),
+                                            &registries,
+                                        )),
+                                    )
+                                    .with_generated_structure_directory(
+                                        config.generated_structure_directory.clone(),
+                                    ),
+                                ),
                             )
                             .map_err(|error| {
                                 ServerWorldError::InvalidConfiguration(error.to_string())

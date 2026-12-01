@@ -148,6 +148,7 @@ impl ServerLevel {
         spawn_facts: spawn::SpawnFacts,
         registries: &SynchronizedRegistries,
         datapacks: Option<&Arc<bbb_server_datapack::startup::DatapackStartup>>,
+        generated_structure_directory: Option<std::path::PathBuf>,
         entity_ids: EntityIdCounter,
         random: GameRandom,
     ) -> Result<Self> {
@@ -171,9 +172,12 @@ impl ServerLevel {
                 // `ServerLevel.java:236` hands the level its registry access at
                 // construction; generation reads it back at every block-entity
                 // seam it runs (`StructureTemplate.java:305-306`).
-                program.publish_item_registry(GenerationItemPublication::new(Arc::new(
-                    PlayerItemStackResolver::new(datapacks, registries),
-                )));
+                program.publish_item_registry(
+                    GenerationItemPublication::new(Arc::new(PlayerItemStackResolver::new(
+                        datapacks, registries,
+                    )))
+                    .with_generated_structure_directory(generated_structure_directory),
+                );
                 ChunkStore::new_noise_carvers_with_structure_generation(
                     program,
                     generate_structures,

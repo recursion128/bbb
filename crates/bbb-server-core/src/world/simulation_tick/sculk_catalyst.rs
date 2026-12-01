@@ -69,12 +69,13 @@ impl WorldVibrationReads<'_> {
     }
 
     pub(crate) fn living_experience_facts(&self, entity_id: i32) -> Option<LivingExperienceFacts> {
-        let entities = &self.world.level_by_id(self.dimension).entities;
+        let level = self.world.level_by_id(self.dimension);
+        let entities = &level.entities;
         if let Some(player) = entities.player(entity_id) {
             return Some(LivingExperienceFacts {
                 experience_consumed: player.cold.skip_drop_experience,
                 drops_experience: true,
-                last_damage_source_entity: None,
+                last_damage_source_entity: level.event_sink.pending_death_killer(entity_id),
                 last_hurt_by_mob_player: None,
                 last_damage_type: None,
             });
@@ -129,11 +130,20 @@ impl WorldVibrationReads<'_> {
         entity_id: i32,
         killer_entity_id: Option<i32>,
     ) -> Option<i32> {
-        let entities = &self.world.level_by_id(self.dimension).entities;
-        if let Some(player) = entities.player(entity_id) {
-            return Some(self.world.player_experience_reward(player));
-        }
         let dimension = *self.dimension;
+        if self
+            .world
+            .level_by_id(&dimension)
+            .entities
+            .player(entity_id)
+            .is_some()
+        {
+            return self.world.player_experience_reward_with_killer(
+                &dimension,
+                entity_id,
+                killer_entity_id,
+            );
+        }
         self.world
             .mob_experience_reward(&dimension, entity_id, killer_entity_id)
     }

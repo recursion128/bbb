@@ -732,11 +732,11 @@ impl ServerWorld {
         }
         let dimension = self.player_level_id(connection_id);
         let target = relative(update.hit.pos, update.hit.direction);
-        if self.refuse_block_interaction(connection_id, update.hit.pos, events) || awaiting_teleport
-        {
+        let refusal = self.refuse_block_interaction(connection_id, update.hit.pos, events);
+        if refusal.is_some() || awaiting_teleport {
             // :1373-1375: a refusal other than spawn protection, including an
             // outstanding teleport, answers with the build limit.
-            if !self.player_is_under_spawn_protection(connection_id, update.hit.pos) {
+            if refusal != Some(super::block_interaction::BlockInteractionRefusal::SpawnProtection) {
                 self.send_build_limit_message(connection_id, true, max_y, events);
             }
             self.send_use_item_on_updates(connection_id, dimension, update.hit.pos, target, events);

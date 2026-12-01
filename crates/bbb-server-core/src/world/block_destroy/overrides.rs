@@ -11,8 +11,6 @@ use crate::entity::block_drops::{loot_tool_for_runtime_stack, loot_tool_for_stac
 use crate::entity::spawn_dropped_item_entity;
 use crate::level_event::{PendingLevelEvent, LEVEL_EVENT_PARTICLES_DESTROY_BLOCK};
 use crate::world::LevelId;
-use bbb_protocol::block_state_types::vanilla_block_state_block_type_id;
-use bbb_protocol::block_types::vanilla_block_type;
 use bbb_protocol::item_types::{vanilla_item_type, VANILLA_ITEM_SHEARS_ID};
 use bbb_protocol::packets::{BlockPos, ItemStackSummary, Vec3d};
 use bbb_server_types::fluid::air_block_state_id;
@@ -309,16 +307,10 @@ impl ServerWorld {
         block_state_id: i32,
     ) -> bool {
         let dimension = dimension.into();
-        vanilla_block_state_block_type_id(block_state_id)
-            .and_then(vanilla_block_type)
-            .is_some_and(|block| {
-                self.live_tag_membership(
-                    dimension,
-                    "minecraft:block",
-                    "minecraft:guarded_by_piglins",
-                    block.resource_id,
-                )
-            })
+        self.level_by_id(&dimension)
+            .chunks
+            .registry_tags()
+            .is_some_and(|tags| tags.block_state_in("minecraft:guarded_by_piglins", block_state_id))
     }
 
     pub(in crate::world) fn anger_nearby_piglins(
@@ -425,7 +417,10 @@ impl ServerWorld {
         block_entity: Option<&BlockEntity>,
     ) {
         let dimension = dimension.into();
-        let mined_block = vanilla_block_state_block_type_id(block_state_id);
+        let mined_block = bbb_server_types::block_queries::block_type_of_with_registry(
+            block_state_id,
+            self.registries.content_registry(),
+        );
         if player_break::is_double_plant_block(block_state_id) {
             self.player_destroy(
                 connection_id,

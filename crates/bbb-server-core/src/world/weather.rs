@@ -290,18 +290,21 @@ impl LevelWeather {
         }
     }
 
-    ///
-    /// The `canSeeSky` gate (`:954-956`) is not a separate read here:
-    /// `Level.canSeeSky` is the sky brightness at the maximum light level, and
-    /// this server publishes a full-brightness sky array for every level with
-    /// sky light (`simulation_brightness`), so under `canHaveWeather` -- which
-    /// already requires sky light -- it always holds. The roof case it would
-    /// catch is caught by the heightmap gate on the line after it.
+    /// `Level.precipitationAt` (`Level.java:949-963`): requires rain, direct sky
+    /// light (`canSeeSky`), a clear motion-blocking column, and a matching biome.
     ///
     /// A column with no heightmap yet, or a biome this reader could not turn
     /// into a climate, answers `None` rather than guessing at rain.
     pub(super) fn precipitation_at(&self, chunks: &ChunkStore, pos: BlockPos) -> Precipitation {
         if !self.is_raining() {
+            return Precipitation::None;
+        }
+        if super::simulation_level::simulation_brightness(
+            chunks,
+            crate::block_behavior::LightLayer::Sky,
+            pos,
+        ) < super::MAX_LIGHT_LEVEL
+        {
             return Precipitation::None;
         }
         let Some(height) = chunks.final_heightmap_first_available(

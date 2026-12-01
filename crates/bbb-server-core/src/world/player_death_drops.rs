@@ -52,9 +52,10 @@ impl ServerWorld {
         let player = self.levels.player_at(connection_id);
         let (dimension, entity_id, position) =
             (player.dimension, player.entity_id(), player.position());
+        let killer_entity_id = causing.map(CommandDamageSourceEntity::entity_id);
         self.level_mut_by_id(&dimension)
             .event_sink
-            .queue_death_experience(entity_id, position, None);
+            .queue_death_experience(entity_id, position, killer_entity_id);
     }
 
     fn drop_player_death_table(

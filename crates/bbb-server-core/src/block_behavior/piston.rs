@@ -277,7 +277,8 @@ fn retract_plan(
             && event == TRIGGER_CONTRACT
             && !state_is_air(state)
             && is_pushable(level, state, two, opposite(direction), false, direction)
-            && (vanilla_block_state_support_facts(state).map(|facts| facts.piston_push_reaction())
+            && (piston_block_facts(state, level.content_registry())
+                .map(|(_, _, reaction)| reaction)
                 == Some(VanillaPistonPushReaction::Normal)
                 || is_piston_base(state))
         {
@@ -381,8 +382,8 @@ impl<'a, 'b, 'w> StructureResolver<'a, 'b, 'w> {
             self.piston_direction,
         ) {
             if self.extending
-                && vanilla_block_state_support_facts(state)
-                    .map(|facts| facts.piston_push_reaction())
+                && piston_block_facts(state, self.level.content_registry())
+                    .map(|(_, _, reaction)| reaction)
                     == Some(VanillaPistonPushReaction::Destroy)
             {
                 self.to_destroy.push(self.start_pos);
@@ -489,8 +490,8 @@ impl<'a, 'b, 'w> StructureResolver<'a, 'b, 'w> {
             {
                 return false;
             }
-            if vanilla_block_state_support_facts(next_state)
-                .map(|facts| facts.piston_push_reaction())
+            if piston_block_facts(next_state, self.level.content_registry())
+                .map(|(_, _, reaction)| reaction)
                 == Some(VanillaPistonPushReaction::Destroy)
             {
                 self.to_destroy.push(pos);
@@ -530,6 +531,28 @@ impl<'a, 'b, 'w> StructureResolver<'a, 'b, 'w> {
     }
 }
 
+fn piston_block_facts(
+    state: i32,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<(Option<i32>, bool, VanillaPistonPushReaction)> {
+    if let (Some(block), Some(facts)) = (
+        block_type_of(state),
+        vanilla_block_state_support_facts(state),
+    ) {
+        return Some((
+            Some(block),
+            facts.piston_unbreakable(),
+            facts.piston_push_reaction(),
+        ));
+    }
+    let (spec, _) = content_registry.block_by_state_id(state)?;
+    Some((
+        None,
+        spec.destroy_speed < 0.0,
+        VanillaPistonPushReaction::Normal,
+    ))
+}
+
 fn is_pushable(
     level: &LevelCtx<'_, '_>,
     state: i32,
@@ -549,18 +572,19 @@ fn is_pushable(
     if state_is_air(state) {
         return true;
     }
-    let (Some(block), Some(facts)) = (
-        block_type_of(state),
-        vanilla_block_state_support_facts(state),
-    ) else {
+    let Some((block, unbreakable, push_reaction)) =
+        piston_block_facts(state, level.content_registry())
+    else {
         return false;
     };
     if matches!(
         block,
-        VANILLA_BLOCK_OBSIDIAN_ID
-            | VANILLA_BLOCK_CRYING_OBSIDIAN_ID
-            | VANILLA_BLOCK_RESPAWN_ANCHOR_ID
-            | VANILLA_BLOCK_REINFORCED_DEEPSLATE_ID
+        Some(
+            VANILLA_BLOCK_OBSIDIAN_ID
+                | VANILLA_BLOCK_CRYING_OBSIDIAN_ID
+                | VANILLA_BLOCK_RESPAWN_ANCHOR_ID
+                | VANILLA_BLOCK_REINFORCED_DEEPSLATE_ID
+        )
     ) || (direction == Direction::Down && pos.y == level.get_min_y())
         || (direction == Direction::Up && pos.y == level.get_max_y())
     {
@@ -568,16 +592,16 @@ fn is_pushable(
     }
     if matches!(
         block,
-        VANILLA_BLOCK_PISTON_ID | VANILLA_BLOCK_STICKY_PISTON_ID
+        Some(VANILLA_BLOCK_PISTON_ID | VANILLA_BLOCK_STICKY_PISTON_ID)
     ) {
         if bool_property(state, EXTENDED) != Some(false) {
             return false;
         }
     } else {
-        if facts.piston_unbreakable() {
+        if unbreakable {
             return false;
         }
-        match facts.piston_push_reaction() {
+        match push_reaction {
             VanillaPistonPushReaction::Block => return false,
             VanillaPistonPushReaction::Destroy => return allow_destroyable,
             VanillaPistonPushReaction::PushOnly => return direction == connection_direction,

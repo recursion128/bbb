@@ -308,6 +308,17 @@ pub fn destroy_stage(destroy_progress: f32) -> i32 {
     (destroy_progress * 10.0) as i32
 }
 
+pub(crate) fn block_state_destroy_speed(
+    block_state_id: i32,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<f32> {
+    vanilla_block_state_destroy_speed(block_state_id).or_else(|| {
+        content_registry
+            .block_by_state_id(block_state_id)
+            .map(|(block, _)| block.destroy_speed)
+    })
+}
+
 /// `BlockBehaviour.getDestroyProgress` (`BlockBehaviour.java:355-363`), the one
 /// implementation 26.1 has: no block overrides it, and no block overrides the
 /// `BlockStateBase.getDestroySpeed` (`:639-641`) it reads.
@@ -321,15 +332,9 @@ pub fn block_destroy_progress(
     facts: PlayerDestroySpeedFacts,
     tags: &RegistryTagSnapshot,
 ) -> Result<f32> {
-    let destroy_speed = vanilla_block_state_destroy_speed(block_state_id)
-        .or_else(|| {
-            tags.content_registry()
-                .block_by_state_id(block_state_id)
-                .map(|(block, _)| block.destroy_speed)
-        })
-        .ok_or(ServerWorldError::MissingCatalogFact(
-            "block state destroy speed",
-        ))?;
+    let destroy_speed = block_state_destroy_speed(block_state_id, tags.content_registry()).ok_or(
+        ServerWorldError::MissingCatalogFact("block state destroy speed"),
+    )?;
     if destroy_speed == -1.0 {
         return Ok(0.0);
     }

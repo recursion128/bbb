@@ -644,6 +644,11 @@ impl WorldContainerAccess<'_> {
         Ok(())
     }
     fn extracts_entire_slot(&self, container: WorldContainer, slot: usize) -> bool {
+        if matches!(container, WorldContainer::Jukebox(_)) {
+            // `JukeboxBlockEntity.splitTheItem` (`JukeboxBlockEntity.java:106-110`):
+            // returns the entire record stack and clears the jukebox.
+            return true;
+        }
         let WorldContainer::Block(block) = container else {
             return false;
         };
@@ -663,6 +668,11 @@ impl WorldContainerAccess<'_> {
         container: WorldContainer,
         slot: usize,
     ) -> CoreResult<RuntimeItemStack> {
+        if self.extracts_entire_slot(container, slot) {
+            let item = self.get_item(container, slot)?;
+            self.set_item(container, slot, RuntimeItemStack::empty())?;
+            return Ok(item);
+        }
         let WorldContainer::Block(block) = container else {
             let mut item = self.get_item(container, slot)?;
             if item.is_empty() {
@@ -675,11 +685,6 @@ impl WorldContainerAccess<'_> {
         let Some((pos, local)) = block.slot(slot) else {
             return Ok(RuntimeItemStack::empty());
         };
-        if self.extracts_entire_slot(container, slot) {
-            let item = self.get_item(container, slot)?;
-            self.set_item(container, slot, RuntimeItemStack::empty())?;
-            return Ok(item);
-        }
         // Fast path for hoppers / decorated pots with no pending loot table:
         // neither needs `block_entity_set_changed` (`remove_container_item`).
         let fast_removed = {

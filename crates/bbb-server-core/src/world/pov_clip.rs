@@ -349,15 +349,16 @@ pub(super) fn fall_resetting_clip(
     to: Vec3d,
     nether_portal_delay_zero: bool,
 ) -> Option<bool> {
-    use crate::fall_clip::{fall_resetting_clip_with, FallResettingContext};
+    use crate::fall_clip::{fall_resetting_clip_with_registry, FallResettingContext};
     let tags = chunks.registry_tags();
-    fall_resetting_clip_with(
+    fall_resetting_clip_with_registry(
         from,
         to,
         FallResettingContext::Player {
             nether_portal_delay_zero,
         },
         chunks.fluid_shape_cache(),
+        chunks.content_registry(),
         |pos| Some(stored_block_state(chunks, pos)),
         |registry, tag, resource| tags.is_some_and(|tags| tags.contains(registry, tag, resource)),
     )
