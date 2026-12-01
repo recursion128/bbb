@@ -438,6 +438,17 @@ impl PartialEq for SaveHolderResolver {
     }
 }
 
+/// Player-only save snapshot used for immediate disconnect persistence
+/// (`PlayerList.remove`, `PlayerList.java:299-302`) without rewriting `level.dat`,
+/// global/dimension `SavedData`, chunks, entities, or online players.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Java26PlayerSaveRequest {
+    pub player_patches: Vec<Java26PlayerSavePatch>,
+    pub departed_player_stats: BTreeMap<Uuid, ServerStatsCounter>,
+    pub player_advancements: BTreeMap<Uuid, Java26PlayerAdvancements>,
+    pub item_stack_resolver: SaveHolderResolver,
+}
+
 /// A tick-barrier-frozen save snapshot derived from a loaded candidate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Java26SaveRequest {
@@ -654,6 +665,28 @@ impl Java26WorldStorage {
         request: &Java26SaveRequest,
     ) -> SaveResult<()> {
         self.save_scoped(baseline, request, WholeFileMode::None)
+    }
+
+    /// Persists only the requested player `.dat`, `stats/*.json`, and
+    /// `advancements/*.json` files (`PlayerList.remove`, `PlayerList.java:299-302`)
+    /// without touching `level.dat`, global/dimension `SavedData`, or regions.
+    pub fn save_players(
+        &self,
+        baseline: &Java26WorldCandidate,
+        request: &Java26PlayerSaveRequest,
+    ) -> SaveResult<()> {
+        self.require_session_lock("world session lock is no longer valid")?;
+        reject_global_managed_symlinks(&self.paths)?;
+        let files = self.prepare_player_file_mutations(
+            baseline,
+            &request.player_patches,
+            &request.departed_player_stats,
+            &request.player_advancements,
+            &request.item_stack_resolver,
+        )?;
+        self.write_whole_files(files, false)?;
+        self.require_session_lock("world session lock changed during save")?;
+        Ok(())
     }
 
     fn save_scoped(
@@ -1187,8 +1220,33 @@ impl Java26WorldStorage {
             mutations.push(always_write(relative_path, bytes));
         }
 
+        mutations.extend(self.prepare_player_file_mutations(
+            baseline,
+            &request.player_patches,
+            &request.departed_player_stats,
+            &request.player_advancements,
+            &request.item_stack_resolver,
+        )?);
+        Ok(mutations)
+    }
+
+    fn prepare_player_file_mutations(
+        &self,
+        baseline: &Java26WorldCandidate,
+        player_patches: &[Java26PlayerSavePatch],
+        departed_player_stats: &BTreeMap<Uuid, ServerStatsCounter>,
+        player_advancements: &BTreeMap<Uuid, Java26PlayerAdvancements>,
+        item_stack_resolver: &SaveHolderResolver,
+    ) -> SaveResult<Vec<WholeFileMutation>> {
+        let always_write = |relative_path: PathBuf, bytes: Vec<u8>| WholeFileMutation {
+            relative_path,
+            bytes,
+            skip_if_unchanged: false,
+            player_baseline: None,
+        };
+        let mut mutations = Vec::new();
         let mut patched_uuids = HashSet::new();
-        for patch in &request.player_patches {
+        for patch in player_patches {
             if !patched_uuids.insert(patch.uuid) {
                 return Err(SaveError::InvalidNbt {
                     path: Some(self.paths.player_data_dir()),
@@ -1199,13 +1257,11 @@ impl Java26WorldStorage {
         // Only write dirty/modified player `.dat`s; untouched historical offline
         // player files stay untouched on disk without re-encoding or GZIP writes.
         let player_store = PlayerDataStore::new(self.paths.clone(), self.limits)?;
-        let stats_writes = request
-            .player_patches
+        let stats_writes = player_patches
             .iter()
             .map(|patch| (patch.uuid, &patch.stats))
             .chain(
-                request
-                    .departed_player_stats
+                departed_player_stats
                     .iter()
                     .map(|(uuid, stats)| (*uuid, stats)),
             );
@@ -1217,7 +1273,7 @@ impl Java26WorldStorage {
                 stats.to_file_bytes_with_registry(&self.content_registry),
             ));
         }
-        for (uuid, advancements) in &request.player_advancements {
+        for (uuid, advancements) in player_advancements {
             mutations.push(always_write(
                 PathBuf::from("players")
                     .join("advancements")
@@ -1225,10 +1281,10 @@ impl Java26WorldStorage {
                 advancements.to_file_bytes(),
             ));
         }
-        for patch in &request.player_patches {
+        for patch in player_patches {
             let document = match baseline.players.get(&patch.uuid) {
                 Some((_source, player)) if player.has_retained_raw() => player
-                    .raw_with_player_save_patch(patch, request.item_stack_resolver.as_dyn())?,
+                    .raw_with_player_save_patch(patch, item_stack_resolver.as_dyn())?,
                 baseline_entry => {
                     let cached_doc = self
                         .player_baseline_cache
@@ -1246,12 +1302,12 @@ impl Java26WorldStorage {
                                 &mut doc,
                                 baseline_entry.map(|(_, player)| player.warden_spawn_tracker()),
                                 patch,
-                                request.item_stack_resolver.as_dyn(),
+                                item_stack_resolver.as_dyn(),
                             )?;
                             doc
                         }
                         None => {
-                            created_player_document(patch, request.item_stack_resolver.as_dyn())?
+                            created_player_document(patch, item_stack_resolver.as_dyn())?
                         }
                     }
                 }

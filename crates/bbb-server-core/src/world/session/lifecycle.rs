@@ -15,7 +15,7 @@ use bbb_server_datapack::player_advancements::PlayerAdvancements;
 use bbb_server_datapack::recipe::ItemTagIndex;
 use bbb_server_types::experience::PlayerExperience as ExperienceState;
 use bbb_server_types::food::FoodData;
-use bbb_server_types::save::Java26BuiltinDimension;
+use bbb_server_types::save::{Java26BuiltinDimension, SaveError};
 use bbb_server_types::stats::{custom_stat, CUSTOM_STAT_LEAVE_GAME};
 
 use crate::admin::NameAndId;
@@ -160,19 +160,28 @@ impl ServerWorld {
                 });
                 return;
             }
+            // `ServerStatsCounter` (ServerStatsCounter.java:66-78) and
+            // `PlayerAdvancements.load` (PlayerAdvancements.java:113-124) log
+            // corrupt or unreadable JSON files and continue with empty defaults.
+            // Reject unsupported DataVersion / path / budget errors so older
+            // saves are never overwritten with empty state.
             if let Err(error) = self.ensure_restored_player_stats_loaded(profile.uuid) {
                 tracing::error!(
                     event = "world.player_stats_load_failed",
                     uuid = %profile.uuid,
                     %error,
                 );
-                events.push(WorldEvent::Close {
-                    connection_id,
-                    reason: WorldCloseReason::Administrative(RichTextComponent::plain(format!(
-                        "Failed to load player statistics: {error}"
-                    ))),
-                });
-                return;
+                if matches!(error, SaveError::InvalidNbt { .. } | SaveError::Io { .. }) {
+                    self.cold.stored_player_stats.remove(&profile.uuid);
+                } else {
+                    events.push(WorldEvent::Close {
+                        connection_id,
+                        reason: WorldCloseReason::Administrative(RichTextComponent::plain(
+                            format!("Failed to load player data: {error}"),
+                        )),
+                    });
+                    return;
+                }
             }
             if self.has_advancement_manager() {
                 if let Err(error) = self.ensure_restored_player_advancements_loaded(profile.uuid) {
@@ -181,13 +190,17 @@ impl ServerWorld {
                         uuid = %profile.uuid,
                         %error,
                     );
-                    events.push(WorldEvent::Close {
-                        connection_id,
-                        reason: WorldCloseReason::Administrative(RichTextComponent::plain(
-                            format!("Failed to load player advancements: {error}"),
-                        )),
-                    });
-                    return;
+                    if matches!(error, SaveError::InvalidNbt { .. } | SaveError::Io { .. }) {
+                        self.cold.stored_player_advancements.remove(&profile.uuid);
+                    } else {
+                        events.push(WorldEvent::Close {
+                            connection_id,
+                            reason: WorldCloseReason::Administrative(RichTextComponent::plain(
+                                format!("Failed to load player data: {error}"),
+                            )),
+                        });
+                        return;
+                    }
                 }
             }
         }
@@ -1123,15 +1136,22 @@ impl ServerWorld {
                 fight.forget_player(connection_id);
             }
         }
-        if let Some(departed_patch) = departed_patch {
+        let request_disconnect_save = if let Some(departed_patch) = departed_patch {
+            let save_epoch = self.cold.next_departed_save_epoch;
+            self.cold.next_departed_save_epoch = save_epoch.wrapping_add(1).max(1);
             self.cold.departed_player_snapshots.insert(
                 uuid,
                 DepartedPlayerSnapshot {
                     patch: departed_patch,
                     advancements: advancements.to_data(&self.cold.advancement_tree),
+                    save_epoch,
+                    persisted: false,
                 },
             );
-        }
+            !shutting_down
+        } else {
+            false
+        };
         let entity_drops = self.game_rule_bool("minecraft:entity_drops", true);
         for level_dimension in self.level_ids() {
             let dropped = crate::entity::leash::drop_leashes_held_by_departed_player(
@@ -1151,6 +1171,14 @@ impl ServerWorld {
             for &other in self.levels.player_keys() {
                 events.push(send(other, info_remove.clone()));
             }
+        }
+        if request_disconnect_save {
+            // `PlayerList.remove` (`PlayerList.java:299-302`) persists player
+            // data, stats, and advancements immediately on disconnect.
+            events.push(WorldEvent::SaveRequested {
+                flush: false,
+                trigger: super::super::SaveTrigger::PlayerDisconnect,
+            });
         }
     }
 }

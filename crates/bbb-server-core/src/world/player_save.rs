@@ -30,6 +30,8 @@ use crate::inventory::{recipe_book_from_id_lists, PlayerInventoryMenu};
 pub(super) struct DepartedPlayerSnapshot {
     pub(super) patch: Java26PlayerSavePatch,
     pub(super) advancements: Java26PlayerAdvancements,
+    pub(super) save_epoch: u64,
+    pub(super) persisted: bool,
 }
 
 /// `WardenSpawnTracker.java:18-25`.

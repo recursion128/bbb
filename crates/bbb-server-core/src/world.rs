@@ -486,6 +486,7 @@ pub(in crate::world) struct WorldCold {
     /// Player's vehicle relation. They remain save inputs until that profile
     /// rejoins and takes ownership of the snapshot again.
     pub(super) departed_player_snapshots: BTreeMap<Uuid, player_save::DepartedPlayerSnapshot>,
+    pub(super) next_departed_save_epoch: u64,
     /// Trackers read from the documents of players who are not online; a join
     /// moves the value into the session.
     pub(super) restored_warden_trackers: BTreeMap<Uuid, crate::entity::WardenSpawnTracker>,
@@ -953,6 +954,7 @@ impl ServerWorld {
                 advancement_tree,
                 advancement_triggers,
                 departed_player_snapshots: BTreeMap::new(),
+                next_departed_save_epoch: 1,
                 restored_warden_trackers: BTreeMap::new(),
                 autosave_staging: None,
                 tick_started: None,
@@ -1119,12 +1121,15 @@ impl ServerWorld {
         if self.empty_ticks == threshold {
             tracing::info!(event = "world.paused_when_empty", seconds);
             self.ticks_until_autosave = self.compute_next_autosave_interval();
-            if self.auto_save {
-                events.push(WorldEvent::SaveRequested {
-                    flush: false,
-                    trigger: SaveTrigger::Autosave,
-                });
-            }
+            let trigger = if self.auto_save {
+                SaveTrigger::Autosave
+            } else {
+                SaveTrigger::PlayerAutosave
+            };
+            events.push(WorldEvent::SaveRequested {
+                flush: false,
+                trigger,
+            });
         }
         true
     }
@@ -1174,12 +1179,17 @@ impl ServerWorld {
             return;
         }
         self.ticks_until_autosave = self.compute_next_autosave_interval();
-        if !self.auto_save {
-            return;
-        }
+        // `MinecraftServer.saveEverything` (`MinecraftServer.java:595,622`):
+        // `/save-off` suppresses chunk/entity saves while still saving players
+        // and world metadata on the autosave cadence.
+        let trigger = if self.auto_save {
+            SaveTrigger::Autosave
+        } else {
+            SaveTrigger::PlayerAutosave
+        };
         events.push(WorldEvent::SaveRequested {
             flush: false,
-            trigger: SaveTrigger::Autosave,
+            trigger,
         });
     }
 

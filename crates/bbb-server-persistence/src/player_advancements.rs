@@ -9,7 +9,9 @@ pub use bbb_server_types::advancements::{
     player_advancements_file, progress, requirements, AdvancementProgress, AdvancementRequirements,
     CriterionProgress, Java26PlayerAdvancements, PlayerAdvancementsParseError,
 };
-use bbb_server_types::save::{SaveError, SaveResult, WorldSaveLimits, WorldSavePaths};
+use bbb_server_types::save::{
+    SaveError, SaveResult, WorldSaveLimits, WorldSavePaths, JAVA_26_1_DATA_VERSION,
+};
 
 /// Discovers the profile uuids present in `players/advancements/<uuid>.json`
 /// without reading any file bodies.
@@ -83,11 +85,16 @@ pub fn load_java_26_1_player_advancement_with_limits(
     else {
         return Ok(None);
     };
-    let data =
-        Java26PlayerAdvancements::parse_bytes(&bytes).map_err(|error| SaveError::InvalidNbt {
+    let data = Java26PlayerAdvancements::parse_bytes(&bytes).map_err(|error| match error {
+        PlayerAdvancementsParseError::DataVersion(actual) => SaveError::UnsupportedDataVersion {
+            expected: JAVA_26_1_DATA_VERSION,
+            actual: actual.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        },
+        other => SaveError::InvalidNbt {
             path: Some(path.clone()),
-            detail: error.to_string(),
-        })?;
+            detail: other.to_string(),
+        },
+    })?;
     Ok(Some(data))
 }
 

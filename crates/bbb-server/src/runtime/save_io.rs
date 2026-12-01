@@ -21,25 +21,34 @@ use bbb_server_core::world::{
 };
 use bbb_server_persistence::world_storage::Java26RuntimeColumn;
 use bbb_server_persistence::{
-    Java26LevelKey, Java26LoadedEntityChunk, Java26SaveRequest, Java26WorldCandidate,
-    Java26WorldStorage, RegionCompression,
+    Java26LevelKey, Java26LoadedEntityChunk, Java26PlayerSaveRequest, Java26SaveRequest,
+    Java26WorldCandidate, Java26WorldStorage, RegionCompression,
 };
 use bbb_server_types::save::{SaveError, SaveResult};
+use uuid::Uuid;
 
 use super::{epoch_millis, region_timestamp, write_admin_lists, write_persisted_settings};
 
 /// Maximum dirty columns serialized into a detached autosave per server tick.
 const AUTOSAVE_COLUMNS_PER_TICK: usize = 16;
 
+enum SaveJobPayload {
+    World {
+        request: Box<Java26SaveRequest>,
+        deferred_chunks: Vec<DeferredChunkWrite>,
+        unload_batch: Option<DetachedUnloadBatch>,
+    },
+    Players(Java26PlayerSaveRequest),
+}
+
 struct SaveJob {
     epoch: u64,
-    request: Java26SaveRequest,
-    deferred_chunks: Vec<DeferredChunkWrite>,
+    payload: SaveJobPayload,
+    departed_epochs: Vec<(Uuid, u64)>,
     trigger: SaveTrigger,
     flush: bool,
     last_played: i64,
     region_timestamp: u32,
-    unload_batch: Option<DetachedUnloadBatch>,
     result: SaveResult<()>,
 }
 
@@ -80,8 +89,13 @@ pub(super) struct SaveIo {
     read: Receiver<RecordReadResult>,
     /// Reads sent and not answered yet.
     reading: BTreeSet<RecordRead>,
-    /// Epoch of an in-flight detached save (`Autosave` or `ChunkUnload`).
+    /// Epoch of an in-flight detached save (`Autosave`, `PlayerAutosave`,
+    /// `PlayerDisconnect`, or `ChunkUnload`).
     detached_epoch: Option<u64>,
+    /// Deferred player-only disconnect save waiting for an active write to finish.
+    pending_departed_player_save: bool,
+    /// Deferred `/save-off` player+global-metadata autosave waiting for the writer.
+    pending_player_autosave: bool,
     next_save_epoch: u64,
     reader: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<()>>,
@@ -151,23 +165,38 @@ impl SaveIo {
                         else {
                             continue;
                         };
-                        let deferred = std::mem::take(&mut job.deferred_chunks);
-                        job.result = if deferred.is_empty() {
-                            Ok(())
-                        } else {
-                            materialize_deferred_chunks(deferred).map(|chunks| {
-                                job.request.chunk_writes = chunks;
-                            })
+                        job.result = match &mut job.payload {
+                            SaveJobPayload::Players(request) => {
+                                storage.save_players(candidate, request)
+                            }
+                            SaveJobPayload::World {
+                                request,
+                                deferred_chunks,
+                                ..
+                            } => {
+                                let deferred = std::mem::take(deferred_chunks);
+                                if deferred.is_empty() {
+                                    Ok(())
+                                } else {
+                                    materialize_deferred_chunks(deferred).map(|chunks| {
+                                        request.chunk_writes = chunks;
+                                    })
+                                }
+                                .and_then(|()| match job.trigger {
+                                    SaveTrigger::ChunkUnload => {
+                                        storage.save_runtime_unloads(candidate, request)
+                                    }
+                                    SaveTrigger::Autosave | SaveTrigger::PlayerAutosave => {
+                                        storage.save_autosave(candidate, request)
+                                    }
+                                    SaveTrigger::Management
+                                    | SaveTrigger::Shutdown
+                                    | SaveTrigger::PlayerDisconnect => {
+                                        storage.save_snapshot(candidate, request)
+                                    }
+                                })
+                            }
                         }
-                        .and_then(|()| match job.trigger {
-                            SaveTrigger::ChunkUnload => {
-                                storage.save_runtime_unloads(candidate, &job.request)
-                            }
-                            SaveTrigger::Autosave => storage.save_autosave(candidate, &job.request),
-                            SaveTrigger::Management | SaveTrigger::Shutdown => {
-                                storage.save_snapshot(candidate, &job.request)
-                            }
-                        })
                         .and_then(|()| {
                             if job.flush {
                                 storage.flush()
@@ -189,6 +218,8 @@ impl SaveIo {
             read,
             reading: BTreeSet::new(),
             detached_epoch: None,
+            pending_departed_player_save: false,
+            pending_player_autosave: false,
             next_save_epoch: 1,
             reader,
             writer: Some(writer),
@@ -409,15 +440,19 @@ impl SaveIo {
             can_submit,
         ) {
             Ok(Some((request, deferred_chunks))) => {
+                let departed_epochs = world.unpersisted_departed_player_epochs();
                 self.submit_save_job(
                     world,
-                    request,
-                    deferred_chunks,
+                    SaveJobPayload::World {
+                        request: Box::new(request),
+                        deferred_chunks,
+                        unload_batch: None,
+                    },
+                    departed_epochs,
                     SaveTrigger::Autosave,
                     false,
                     last_played,
                     region_ts,
-                    None,
                 );
             }
             Ok(None) => {}
@@ -425,6 +460,82 @@ impl SaveIo {
                 tracing::error!(
                     event = "world.save_request_failed",
                     trigger = SaveTrigger::Autosave.as_str(),
+                    %error,
+                );
+            }
+        }
+    }
+
+    /// Requests immediate detached persistence for disconnected players
+    /// (`PlayerList.remove`, `PlayerList.java:299-302`). If a write is active,
+    /// it flushes as soon as the writer goes idle without waiting for an
+    /// amortized autosave snapshot.
+    pub(super) fn request_departed_player_save(&mut self, world: &mut ServerWorld) {
+        if !self.has_world_storage() {
+            return;
+        }
+        self.pending_departed_player_save = true;
+        self.pump_pending_player_save(world);
+    }
+
+    /// Requests a detached `/save-off` autosave (online/departed players,
+    /// `level.dat`, and global `SavedData`, with no chunk/dimension writes).
+    pub(super) fn request_player_autosave(&mut self, world: &mut ServerWorld) {
+        if !self.has_world_storage() {
+            return;
+        }
+        self.pending_player_autosave = true;
+        self.pump_pending_player_save(world);
+    }
+
+    pub(super) fn pump_pending_player_save(&mut self, world: &mut ServerWorld) {
+        if !self.has_world_storage() || !self.idle(world) {
+            return;
+        }
+        if self.pending_departed_player_save {
+            self.pending_departed_player_save = false;
+            if let Some((request, departed_epochs)) = world.departed_player_save_request() {
+                let last_played = epoch_millis();
+                let region_ts = region_timestamp();
+                self.submit_save_job(
+                    world,
+                    SaveJobPayload::Players(request),
+                    departed_epochs,
+                    SaveTrigger::PlayerDisconnect,
+                    false,
+                    last_played,
+                    region_ts,
+                );
+                return;
+            }
+        }
+        if !self.pending_player_autosave || world.has_pending_autosave_snapshot() {
+            return;
+        }
+        self.pending_player_autosave = false;
+        let last_played = epoch_millis();
+        let region_ts = region_timestamp();
+        let departed_epochs = world.unpersisted_departed_player_epochs();
+        match world.player_autosave_request(last_played, region_ts, RegionCompression::Zlib) {
+            Ok(request) => {
+                self.submit_save_job(
+                    world,
+                    SaveJobPayload::World {
+                        request: Box::new(request),
+                        deferred_chunks: Vec::new(),
+                        unload_batch: None,
+                    },
+                    departed_epochs,
+                    SaveTrigger::PlayerAutosave,
+                    false,
+                    last_played,
+                    region_ts,
+                );
+            }
+            Err(error) => {
+                tracing::error!(
+                    event = "world.save_request_failed",
+                    trigger = SaveTrigger::PlayerAutosave.as_str(),
                     %error,
                 );
             }
@@ -447,30 +558,66 @@ impl SaveIo {
         }
         let last_played = epoch_millis();
         let region_timestamp = region_timestamp();
-        let (request, deferred_chunks) = match world.save_request_deferred(
-            last_played,
-            region_timestamp,
-            RegionCompression::Zlib,
-        ) {
-            Ok(pair) => pair,
-            Err(error) => {
-                tracing::error!(
-                    event = "world.save_request_failed",
-                    trigger = trigger.as_str(),
-                    %error,
+        if matches!(trigger, SaveTrigger::PlayerDisconnect) {
+            if let Some((request, departed_epochs)) = world.departed_player_save_request() {
+                self.submit_save_job(
+                    world,
+                    SaveJobPayload::Players(request),
+                    departed_epochs,
+                    trigger,
+                    flush,
+                    last_played,
+                    region_timestamp,
                 );
-                return;
+            }
+            return;
+        }
+        let departed_epochs = world.unpersisted_departed_player_epochs();
+        let (request, deferred_chunks) = if matches!(trigger, SaveTrigger::PlayerAutosave) {
+            match world.player_autosave_request(
+                last_played,
+                region_timestamp,
+                RegionCompression::Zlib,
+            ) {
+                Ok(request) => (request, Vec::new()),
+                Err(error) => {
+                    tracing::error!(
+                        event = "world.save_request_failed",
+                        trigger = trigger.as_str(),
+                        %error,
+                    );
+                    return;
+                }
+            }
+        } else {
+            match world.save_request_deferred(
+                last_played,
+                region_timestamp,
+                RegionCompression::Zlib,
+            ) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    tracing::error!(
+                        event = "world.save_request_failed",
+                        trigger = trigger.as_str(),
+                        %error,
+                    );
+                    return;
+                }
             }
         };
         self.submit_save_job(
             world,
-            request,
-            deferred_chunks,
+            SaveJobPayload::World {
+                request: Box::new(request),
+                deferred_chunks,
+                unload_batch: None,
+            },
+            departed_epochs,
             trigger,
             flush,
             last_played,
             region_timestamp,
-            None,
         );
     }
 
@@ -502,13 +649,16 @@ impl SaveIo {
         };
         self.submit_save_job(
             world,
-            request,
-            deferred_chunks,
+            SaveJobPayload::World {
+                request: Box::new(request),
+                deferred_chunks,
+                unload_batch: Some(batch),
+            },
+            Vec::new(),
             SaveTrigger::ChunkUnload,
             flush,
             0,
             region_timestamp,
-            Some(batch),
         );
     }
 
@@ -516,25 +666,23 @@ impl SaveIo {
     fn submit_save_job(
         &mut self,
         world: &mut ServerWorld,
-        request: Java26SaveRequest,
-        deferred_chunks: Vec<DeferredChunkWrite>,
+        payload: SaveJobPayload,
+        departed_epochs: Vec<(Uuid, u64)>,
         trigger: SaveTrigger,
         flush: bool,
         last_played: i64,
         region_timestamp: u32,
-        unload_batch: Option<DetachedUnloadBatch>,
     ) {
         let epoch = self.next_save_epoch;
         self.next_save_epoch = self.next_save_epoch.wrapping_add(1).max(1);
         let job = SaveJob {
             epoch,
-            request,
-            deferred_chunks,
+            payload,
+            departed_epochs,
             trigger,
             flush,
             last_played,
             region_timestamp,
-            unload_batch,
             result: Ok(()),
         };
         if !self
@@ -549,7 +697,14 @@ impl SaveIo {
             );
             return;
         }
-        let detach = !flush && matches!(trigger, SaveTrigger::Autosave | SaveTrigger::ChunkUnload);
+        let detach = !flush
+            && matches!(
+                trigger,
+                SaveTrigger::Autosave
+                    | SaveTrigger::PlayerAutosave
+                    | SaveTrigger::PlayerDisconnect
+                    | SaveTrigger::ChunkUnload
+            );
         if detach {
             self.detached_epoch = Some(epoch);
             return;
@@ -563,11 +718,11 @@ impl SaveIo {
         self.complete_reads(world);
         let SaveJob {
             epoch: _,
-            request,
+            payload,
+            departed_epochs,
             trigger,
             last_played,
             region_timestamp,
-            unload_batch,
             result,
             ..
         } = job;
@@ -579,20 +734,33 @@ impl SaveIo {
             );
             return;
         }
-        if detached {
-            if matches!(trigger, SaveTrigger::ChunkUnload) {
-                if let Some(batch) = unload_batch.as_ref() {
-                    let in_flight = self.in_flight_read_chunks();
-                    world.acknowledge_detached_unload(&request, batch, &in_flight);
-                }
-            } else {
-                world.acknowledge_detached_save(&request);
+        if !departed_epochs.is_empty() {
+            world.acknowledge_departed_players_saved(&departed_epochs);
+            if !world.has_unpersisted_departed_players() {
+                self.pending_departed_player_save = false;
             }
-        } else if let Some(batch) = unload_batch.as_ref() {
-            let in_flight = self.in_flight_read_chunks();
-            world.acknowledge_detached_unload(&request, batch, &in_flight);
-        } else {
-            world.acknowledge_save_success(&request);
+        }
+        if let SaveJobPayload::World {
+            request,
+            unload_batch,
+            ..
+        } = payload
+        {
+            if detached {
+                if matches!(trigger, SaveTrigger::ChunkUnload) {
+                    if let Some(batch) = unload_batch.as_ref() {
+                        let in_flight = self.in_flight_read_chunks();
+                        world.acknowledge_detached_unload(&request, batch, &in_flight);
+                    }
+                } else {
+                    world.acknowledge_detached_save(&request);
+                }
+            } else if let Some(batch) = unload_batch.as_ref() {
+                let in_flight = self.in_flight_read_chunks();
+                world.acknowledge_detached_unload(&request, batch, &in_flight);
+            } else {
+                world.acknowledge_save_success(&request);
+            }
         }
         // The receipt names what asked for the save, so an unattended one is
         // distinguishable from an operator's and from the shutdown flush.
@@ -913,6 +1081,69 @@ mod tests {
             .unwrap();
         assert!(c40.chunk.is_some());
         reopen.close().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn disconnect_save_writes_only_departed_player_without_touching_online_player_or_level_dat() {
+        let (root, mut io, mut world) = test_world_setup("disconnect-player-only");
+        let (sender, receiver) = bbb_server_core::mailbox::world_command_mailbox(
+            bbb_server_core::mailbox::WorldMailboxLimits::default(),
+        )
+        .unwrap();
+        let alice = Uuid::from_u128(11);
+        let bob = Uuid::from_u128(12);
+        for (conn_id, name, uuid) in [(1, "alice", alice), (2, "bob", bob)] {
+            sender
+                .try_send(bbb_server_core::world::WorldCommand::Join {
+                    connection_id: bbb_server_core::connection::ConnectionId(conn_id),
+                    profile: bbb_protocol::packets::GameProfile {
+                        uuid,
+                        name: name.to_string(),
+                        properties: Vec::new(),
+                    },
+                    client_information: Default::default(),
+                    context: bbb_server_core::world::JoinContext::default(),
+                })
+                .unwrap();
+        }
+        world.tick(receiver.drain());
+        let level_before = std::fs::read(root.join("level.dat")).unwrap();
+
+        // Start an amortized autosave snapshot so we also verify disconnect
+        // persistence does not wait behind autosave staging.
+        world.begin_autosave_snapshot().unwrap();
+        sender
+            .try_send(bbb_server_core::world::WorldCommand::Disconnect {
+                connection_id: bbb_server_core::connection::ConnectionId(1),
+            })
+            .unwrap();
+        world.tick(receiver.drain());
+        io.request_departed_player_save(&mut world);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if io.idle(&mut world) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(io.idle(&mut world));
+
+        let paths = WorldSavePaths::new(&root).unwrap();
+        assert!(paths
+            .player_data_dir()
+            .join(format!("{}.dat", alice.hyphenated()))
+            .is_file());
+        assert!(paths.player_stats_file(alice).is_file());
+        assert!(!paths
+            .player_data_dir()
+            .join(format!("{}.dat", bob.hyphenated()))
+            .exists());
+        assert_eq!(std::fs::read(root.join("level.dat")).unwrap(), level_before);
+        assert!(!world.has_unpersisted_departed_players());
+
+        io.close(&mut world);
         let _ = std::fs::remove_dir_all(root);
     }
 }

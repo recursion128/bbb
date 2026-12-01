@@ -1652,6 +1652,65 @@ fn an_operator_save_does_not_postpone_the_unattended_one() {
 }
 
 #[test]
+fn disconnecting_a_player_requests_a_player_save_without_chunk_writes() {
+    let (sender, receiver) = mailbox();
+    let mut world = ServerWorld::new(creative_fixture_config()).unwrap();
+    join_loaded(&sender, &receiver, &mut world, 1, "alice", 11);
+    join_loaded(&sender, &receiver, &mut world, 2, "bob", 12);
+    enqueue(
+        &sender,
+        WorldCommand::Disconnect {
+            connection_id: ConnectionId(1),
+        },
+    )
+    .unwrap();
+    let tick = world.tick(receiver.drain());
+    assert!(tick.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::SaveRequested {
+            flush: false,
+            trigger: SaveTrigger::PlayerDisconnect,
+        }
+    )));
+    // Disconnect persistence writes only departed players, never online players.
+    let (disconnect_req, epochs) = world
+        .departed_player_save_request()
+        .expect("departed player save request is present");
+    assert_eq!(
+        disconnect_req
+            .player_patches
+            .iter()
+            .map(|patch| patch.uuid)
+            .collect::<Vec<_>>(),
+        vec![Uuid::from_u128(11)]
+    );
+    world.acknowledge_departed_players_saved(&epochs);
+    assert!(world.departed_player_save_request().is_none());
+
+    // `/save-off` autosaves include online players and global metadata while
+    // omitting chunks, entities, POI, per-dimension data, and already-persisted
+    // offline players (so `.dat_old` backups are not rotated by later autosaves).
+    let autosave_req = world
+        .player_autosave_request(1234, 56, RegionCompression::Zlib)
+        .unwrap();
+    assert!(autosave_req.chunk_writes.is_empty());
+    assert!(autosave_req.entity_writes.is_empty());
+    assert!(autosave_req.poi_edits.is_empty());
+    assert!(autosave_req.world_borders.is_empty());
+    assert!(autosave_req.raids.is_empty());
+    assert!(autosave_req.ender_dragon_fights.is_empty());
+    assert!(autosave_req.chunk_tickets.is_empty());
+    assert!(!autosave_req
+        .player_patches
+        .iter()
+        .any(|patch| patch.uuid == Uuid::from_u128(11)));
+    assert!(autosave_req
+        .player_patches
+        .iter()
+        .any(|patch| patch.uuid == Uuid::from_u128(12)));
+}
+
+#[test]
 fn a_pending_tick_survives_the_save_request() {
     let sand = ([1_usize, 2_usize, 2_usize], "minecraft:sand", &[][..]);
     let candidate = restore_candidate(
@@ -2675,5 +2734,124 @@ fn restore_defers_offline_player_files_and_maps_until_accessed_and_fails_closed_
     assert_eq!(std::fs::read(&corrupt_stats_path).unwrap(), bad_bytes);
     assert_eq!(std::fs::read(&corrupt_adv_path).unwrap(), bad_bytes);
     assert_eq!(std::fs::read(&corrupt_map_path).unwrap(), bad_bytes);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn corrupt_player_stats_and_advancements_recover_while_unsupported_data_version_fails_closed() {
+    let root = std::env::temp_dir().join(format!(
+        "bbb-corrupt-stats-adv-recovery-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = WorldSavePaths::new(&root).unwrap();
+    let fixture = FlatFixture::new().unwrap();
+    let storage = Java26WorldStorage::open(paths.clone(), WorldSaveLimits::default()).unwrap();
+    let column = default_overworld_level_source()
+        .unwrap()
+        .generate_chunk(0, 0, fixture.biome_id())
+        .into_column();
+    let created = created_save(
+        &Java26WorldCreation {
+            level_name: "corrupt-stats-adv-recovery".to_string(),
+            game_type: ServerWorld::fixture_game_type_id(),
+            difficulty: Difficulty::Easy.serialized_name().to_string(),
+            spawn_position: ServerWorld::fixture_spawn_block(),
+            last_played: 1_786_000_000_000,
+        },
+        &fixture,
+        &[(0, 0, &column)],
+    )
+    .unwrap();
+    storage
+        .create_world(&created, RegionCompression::Zlib, 100)
+        .unwrap();
+    storage.close().unwrap();
+
+    let corrupt_uuid = Uuid::from_u128(101);
+    let legacy_stats_uuid = Uuid::from_u128(102);
+    let legacy_adv_uuid = Uuid::from_u128(103);
+
+    std::fs::create_dir_all(paths.player_stats_file(corrupt_uuid).parent().unwrap()).unwrap();
+    let adv_dir =
+        bbb_server_persistence::player_advancements::player_advancements_file(&paths, corrupt_uuid)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+    std::fs::create_dir_all(&adv_dir).unwrap();
+
+    // Corrupt JSON recovers with empty defaults (`ServerStatsCounter.java:66-78`,
+    // `PlayerAdvancements.java:113-124`).
+    std::fs::write(paths.player_stats_file(corrupt_uuid), b"{not-json").unwrap();
+    std::fs::write(
+        bbb_server_persistence::player_advancements::player_advancements_file(&paths, corrupt_uuid),
+        b"{not-json",
+    )
+    .unwrap();
+
+    // Unsupported DataVersion must still refuse join so older saves are not
+    // silently overwritten with empty state.
+    std::fs::write(
+        paths.player_stats_file(legacy_stats_uuid),
+        br#"{"DataVersion": 3953, "stats": {}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        bbb_server_persistence::player_advancements::player_advancements_file(
+            &paths,
+            legacy_adv_uuid,
+        ),
+        br#"{"DataVersion": 3953}"#,
+    )
+    .unwrap();
+
+    let storage = Java26WorldStorage::open(paths.clone(), WorldSaveLimits::default()).unwrap();
+    let reopened = storage.load_candidate().unwrap();
+    let (sender, receiver) = mailbox();
+    let mut restored = ServerWorld::restore(
+        ServerWorldConfig {
+            datapacks: Some(startup_generation()),
+            ..creative_fixture_config()
+        },
+        &reopened,
+    )
+    .unwrap();
+
+    join_loaded(&sender, &receiver, &mut restored, 1, "corrupt_json", 101);
+    let after_corrupt = restored.tick(Vec::new());
+    assert!(after_corrupt
+        .snapshot
+        .players
+        .iter()
+        .any(|player| player.uuid == corrupt_uuid));
+
+    for (conn_id, name, id) in [(2, "legacy_stats", 102), (3, "legacy_adv", 103)] {
+        enqueue(
+            &sender,
+            WorldCommand::Join {
+                client_information: Default::default(),
+                context: JoinContext::default(),
+                connection_id: ConnectionId(conn_id),
+                profile: profile(name, id),
+            },
+        )
+        .unwrap();
+        let tick = restored.tick(receiver.drain());
+        assert!(tick.events.iter().any(|event| matches!(
+            event,
+            WorldEvent::Close {
+                connection_id,
+                reason: WorldCloseReason::Administrative(_),
+            } if *connection_id == ConnectionId(conn_id)
+        )));
+        assert!(!tick
+            .snapshot
+            .players
+            .iter()
+            .any(|player| player.uuid == Uuid::from_u128(id)));
+    }
+
+    storage.close().unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }

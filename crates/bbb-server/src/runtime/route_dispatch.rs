@@ -788,7 +788,11 @@ impl AsyncRouteDispatcher {
                         break;
                     }
                     WorldEvent::SaveRequested { flush, trigger } => {
-                        requests.save = Some(merge_save_request(requests.save, flush, trigger));
+                        if matches!(trigger, SaveTrigger::PlayerDisconnect) && !flush {
+                            requests.player_disconnect_save = true;
+                        } else {
+                            requests.save = Some(merge_save_request(requests.save, flush, trigger));
+                        }
                     }
                     WorldEvent::ReloadRequested { selected } => requests.reload = Some(selected),
                     WorldEvent::StopRequested => requests.stop = true,
@@ -1139,9 +1143,11 @@ fn stage_unicast_packet(
 fn save_trigger_priority(trigger: SaveTrigger) -> u8 {
     match trigger {
         SaveTrigger::ChunkUnload => 0,
-        SaveTrigger::Autosave => 1,
-        SaveTrigger::Management => 2,
-        SaveTrigger::Shutdown => 3,
+        SaveTrigger::PlayerDisconnect => 1,
+        SaveTrigger::PlayerAutosave => 2,
+        SaveTrigger::Autosave => 3,
+        SaveTrigger::Management => 4,
+        SaveTrigger::Shutdown => 5,
     }
 }
 
@@ -1435,7 +1441,11 @@ pub(super) async fn dispatch_world_events(
                     break;
                 }
                 WorldEvent::SaveRequested { flush, trigger } => {
-                    requests.save = Some(merge_save_request(requests.save, flush, trigger));
+                    if matches!(trigger, SaveTrigger::PlayerDisconnect) && !flush {
+                        requests.player_disconnect_save = true;
+                    } else {
+                        requests.save = Some(merge_save_request(requests.save, flush, trigger));
+                    }
                 }
                 WorldEvent::ReloadRequested { selected } => requests.reload = Some(selected),
                 WorldEvent::StopRequested => requests.stop = true,

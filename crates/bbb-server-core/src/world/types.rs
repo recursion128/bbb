@@ -432,6 +432,12 @@ pub enum SaveTrigger {
     Management,
     /// The unattended interval elapsed: nobody asked.
     Autosave,
+    /// Unattended autosave or empty-server pause while `/save-off` suppresses
+    /// chunk, entity, POI, and dimension-level writes (`MinecraftServer.java:595,622`).
+    PlayerAutosave,
+    /// Player disconnect persistence: writes only disconnected players' data,
+    /// stats, and advancements (`PlayerList.java:299-302`).
+    PlayerDisconnect,
     /// The final flush after the last tick.
     Shutdown,
     ChunkUnload,
@@ -444,6 +450,8 @@ impl SaveTrigger {
         match self {
             Self::Management => "management",
             Self::Autosave => "autosave",
+            Self::PlayerAutosave => "player-autosave",
+            Self::PlayerDisconnect => "player-disconnect",
             Self::Shutdown => "shutdown",
             Self::ChunkUnload => "chunk-unload",
         }

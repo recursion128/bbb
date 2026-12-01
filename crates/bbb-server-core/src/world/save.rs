@@ -10,8 +10,8 @@ use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
 use bbb_server_persistence::{
     Java26BelowZeroRetrogen, Java26BlendingData, Java26ChunkStatus, Java26ChunkWriteEpochs,
     Java26CreatedChunk, Java26EntityChunkWrite, Java26LegacyChunkFields, Java26LevelSaveState,
-    Java26LevelSpawn, Java26SaveRequest, Java26SavedChunkTicket, Java26UpgradeData,
-    Java26WorldBorderSettings, RegionCompression,
+    Java26LevelSpawn, Java26PlayerSaveRequest, Java26SaveRequest, Java26SavedChunkTicket,
+    Java26UpgradeData, Java26WorldBorderSettings, RegionCompression,
 };
 use bbb_server_types::chunk_data::{ChunkColumn, ChunkGenerationState, ChunkPreCarversState};
 use bbb_server_types::chunk_ticks::{BlockTickType, FluidTickType, Java26SavedTick};
@@ -464,6 +464,11 @@ impl ServerWorld {
         let Some(mut staging) = self.cold.autosave_staging.take() else {
             return Ok(None);
         };
+        if !self.auto_save {
+            staging.pending_columns.clear();
+            staging.deferred_chunks.clear();
+            staging.chunk_write_epochs.clear();
+        }
         let column_budget = column_budget.max(1);
         if !staging.pending_columns.is_empty() {
             for level in self.levels.values_mut() {
@@ -501,11 +506,16 @@ impl ServerWorld {
             }
         }
         if staging.pending_columns.is_empty() && finalize {
+            let scope = if self.auto_save {
+                SaveScope::Full
+            } else {
+                SaveScope::PlayersAndGlobalMetadata
+            };
             let request = self.build_save_request_from_chunks(
                 last_played,
                 region_timestamp,
                 region_compression,
-                false,
+                scope,
                 Vec::new(),
                 staging.chunk_write_epochs,
             )?;
@@ -714,11 +724,105 @@ impl ServerWorld {
             last_played,
             region_timestamp,
             region_compression,
-            unload_only,
+            if unload_only {
+                SaveScope::UnloadOnly
+            } else {
+                SaveScope::Full
+            },
             Vec::new(),
             chunk_write_epochs,
         )?;
         Ok((request, deferred_chunks))
+    }
+
+    /// Builds a save request carrying online/departed player data, `level.dat`,
+    /// and global `SavedData` with no chunk, entity, POI, or dimension-level
+    /// writes (`MinecraftServer.java:595,622`).
+    pub fn player_autosave_request(
+        &mut self,
+        last_played: i64,
+        region_timestamp: u32,
+        region_compression: RegionCompression,
+    ) -> SaveResult<Java26SaveRequest> {
+        self.build_save_request_from_chunks(
+            last_played,
+            region_timestamp,
+            region_compression,
+            SaveScope::PlayersAndGlobalMetadata,
+            Vec::new(),
+            BTreeMap::new(),
+        )
+    }
+
+    /// Builds a player-only save request for disconnected players whose latest
+    /// disconnect state has not yet been acknowledged on disk
+    /// (`PlayerList.remove`, `PlayerList.java:299-302`).
+    ///
+    /// Online players, `level.dat`, global/dimension `SavedData`, chunks,
+    /// entities, and POI are intentionally excluded so disconnect persistence
+    /// cannot duplicate items against unsaved world chunks.
+    pub fn departed_player_save_request(
+        &self,
+    ) -> Option<(Java26PlayerSaveRequest, Vec<(uuid::Uuid, u64)>)> {
+        let mut player_patches = Vec::new();
+        let mut player_advancements = BTreeMap::new();
+        let mut epochs = Vec::new();
+        let has_advancements = self.has_advancement_manager();
+        for (&uuid, snapshot) in &self.cold.departed_player_snapshots {
+            if snapshot.persisted {
+                continue;
+            }
+            player_patches.push(snapshot.patch.clone());
+            if has_advancements {
+                player_advancements.insert(uuid, snapshot.advancements.clone());
+            }
+            epochs.push((uuid, snapshot.save_epoch));
+        }
+        if player_patches.is_empty() {
+            return None;
+        }
+        let resolver = self.item_stack_resolver();
+        Some((
+            Java26PlayerSaveRequest {
+                player_patches,
+                // A departed full patch already carries its stats counter.
+                departed_player_stats: BTreeMap::new(),
+                player_advancements,
+                item_stack_resolver: bbb_server_persistence::SaveHolderResolver::new(Arc::new(
+                    resolver,
+                )),
+            },
+            epochs,
+        ))
+    }
+
+    pub fn has_unpersisted_departed_players(&self) -> bool {
+        self.cold
+            .departed_player_snapshots
+            .values()
+            .any(|snapshot| !snapshot.persisted)
+    }
+
+    /// Departed player snapshots not yet acknowledged as persisted on disk.
+    pub fn unpersisted_departed_player_epochs(&self) -> Vec<(uuid::Uuid, u64)> {
+        self.cold
+            .departed_player_snapshots
+            .iter()
+            .filter(|(_, snapshot)| !snapshot.persisted)
+            .map(|(&uuid, snapshot)| (uuid, snapshot.save_epoch))
+            .collect()
+    }
+
+    /// Marks departed player snapshots matching `(uuid, save_epoch)` as
+    /// persisted on disk.
+    pub fn acknowledge_departed_players_saved(&mut self, epochs: &[(uuid::Uuid, u64)]) {
+        for &(uuid, epoch) in epochs {
+            if let Some(snapshot) = self.cold.departed_player_snapshots.get_mut(&uuid) {
+                if snapshot.save_epoch == epoch {
+                    snapshot.persisted = true;
+                }
+            }
+        }
     }
 
     fn build_save_request_from_chunks(
@@ -726,18 +830,22 @@ impl ServerWorld {
         last_played: i64,
         region_timestamp: u32,
         region_compression: RegionCompression,
-        unload_only: bool,
+        scope: SaveScope,
         chunk_writes: Vec<Java26CreatedChunk>,
         chunk_write_epochs: BTreeMap<(Java26LevelKey, i32, i32), Java26ChunkWriteEpochs>,
     ) -> SaveResult<Java26SaveRequest> {
-        if !unload_only {
+        let unload_only = scope == SaveScope::UnloadOnly;
+        let players_and_global_only = scope == SaveScope::PlayersAndGlobalMetadata;
+        if scope == SaveScope::Full {
             self.apply_all_framed_map_removals();
         }
-        for level in self.levels.values_mut() {
-            level.chunks.flush_live_relights()?;
+        if !players_and_global_only {
+            for level in self.levels.values_mut() {
+                level.chunks.flush_live_relights()?;
+            }
+            self.finalize_structure_mobs();
         }
-        self.finalize_structure_mobs();
-        if !unload_only {
+        if scope == SaveScope::Full {
             self.materialize_saved_merchant_offers()?;
         }
         let resolver = self.item_stack_resolver();
@@ -754,6 +862,7 @@ impl ServerWorld {
                 self.cold
                     .departed_player_snapshots
                     .values()
+                    .filter(|snapshot| !snapshot.persisted)
                     .map(|snapshot| snapshot.patch.clone()),
             );
             // PlayerList.java:286-297.
@@ -774,6 +883,7 @@ impl ServerWorld {
                         self.cold
                             .departed_player_snapshots
                             .iter()
+                            .filter(|(_, snapshot)| !snapshot.persisted)
                             .map(|(uuid, snapshot)| (*uuid, snapshot.advancements.clone())),
                     )
                     .collect();
@@ -785,46 +895,52 @@ impl ServerWorld {
             .into_iter()
             .map(|snapshot| (snapshot.map_id, snapshot.data.to_saved()))
             .collect();
-        let world_borders = self
-            .levels
-            .values()
-            .map(|level| {
-                let border = level.world_border;
-                (
-                    level.dimension.as_ref().clone(),
-                    Java26WorldBorderSettings {
-                        center_x: border.center_x(),
-                        center_z: border.center_z(),
-                        damage_per_block: border.damage_per_block(),
-                        safe_zone: border.safe_zone(),
-                        warning_blocks: border.warning_blocks(),
-                        warning_time: border.warning_time(),
-                        size: border.size_at(game_time),
-                        lerp_time: border.remaining_lerp_time(game_time),
-                        lerp_target: border.lerp_target(),
-                    },
-                )
-            })
-            .collect();
-        let chunk_tickets = self
-            .levels
-            .values()
-            .map(|level| {
-                (
-                    level.dimension.as_ref().clone(),
-                    level
-                        .saved_chunk_tickets
-                        .iter()
-                        .map(|ticket| Java26SavedChunkTicket {
-                            chunk_x: ticket.chunk.0,
-                            chunk_z: ticket.chunk.1,
-                            level: ticket.level,
-                            ticks_left: ticket.ticks_left,
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
+        let world_borders = if players_and_global_only {
+            BTreeMap::new()
+        } else {
+            self.levels
+                .values()
+                .map(|level| {
+                    let border = level.world_border;
+                    (
+                        level.dimension.as_ref().clone(),
+                        Java26WorldBorderSettings {
+                            center_x: border.center_x(),
+                            center_z: border.center_z(),
+                            damage_per_block: border.damage_per_block(),
+                            safe_zone: border.safe_zone(),
+                            warning_blocks: border.warning_blocks(),
+                            warning_time: border.warning_time(),
+                            size: border.size_at(game_time),
+                            lerp_time: border.remaining_lerp_time(game_time),
+                            lerp_target: border.lerp_target(),
+                        },
+                    )
+                })
+                .collect()
+        };
+        let chunk_tickets = if players_and_global_only {
+            BTreeMap::new()
+        } else {
+            self.levels
+                .values()
+                .map(|level| {
+                    (
+                        level.dimension.as_ref().clone(),
+                        level
+                            .saved_chunk_tickets
+                            .iter()
+                            .map(|ticket| Java26SavedChunkTicket {
+                                chunk_x: ticket.chunk.0,
+                                chunk_z: ticket.chunk.1,
+                                level: ticket.level,
+                                ticks_left: ticket.ticks_left,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
         let mut request = Java26SaveRequest {
             data_packs: self
                 .cold
@@ -832,11 +948,14 @@ impl ServerWorld {
                 .datapacks
                 .as_ref()
                 .map(|startup| startup.selection.data_packs().clone()),
-            poi_edits: self
-                .levels
-                .values()
-                .flat_map(|level| level.chunks.poi().save_edits(&level.dimension))
-                .collect(),
+            poi_edits: if players_and_global_only {
+                Vec::new()
+            } else {
+                self.levels
+                    .values()
+                    .flat_map(|level| level.chunks.poi().save_edits(&level.dimension))
+                    .collect()
+            },
             level_state: Java26LevelSaveState {
                 game_time,
                 last_played,
@@ -866,7 +985,11 @@ impl ServerWorld {
             player_advancements,
             chunk_writes,
             chunk_write_epochs,
-            entity_writes: self.entity_writes(unload_only)?,
+            entity_writes: if players_and_global_only {
+                Vec::new()
+            } else {
+                self.entity_writes(unload_only)?
+            },
             // GameRules.java:99-114: every enabled rule, the whole file.
             game_rules: self
                 .admin
@@ -878,19 +1001,25 @@ impl ServerWorld {
             map_writes,
             map_last_id: self.maps.dirty_index(),
             world_borders,
-            raids: self
-                .levels
-                .values()
-                .map(|level| (level.dimension.as_ref().clone(), level.raids.to_saved()))
-                .collect(),
-            ender_dragon_fights: self
-                .levels
-                .values()
-                .filter_map(|level| {
-                    let fight = level.dragon_fight.as_ref()?;
-                    Some((level.dimension.as_ref().clone(), fight.saved().clone()))
-                })
-                .collect(),
+            raids: if players_and_global_only {
+                BTreeMap::new()
+            } else {
+                self.levels
+                    .values()
+                    .map(|level| (level.dimension.as_ref().clone(), level.raids.to_saved()))
+                    .collect()
+            },
+            ender_dragon_fights: if players_and_global_only {
+                BTreeMap::new()
+            } else {
+                self.levels
+                    .values()
+                    .filter_map(|level| {
+                        let fight = level.dragon_fight.as_ref()?;
+                        Some((level.dimension.as_ref().clone(), fight.saved().clone()))
+                    })
+                    .collect()
+            },
             chunk_tickets,
             // Untouched sequences are also legal saved data.
             random_sequences: self.cold.random_sequences.borrow().saved(),
@@ -1239,6 +1368,13 @@ impl ServerWorld {
         }
         Ok(writes)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveScope {
+    Full,
+    PlayersAndGlobalMetadata,
+    UnloadOnly,
 }
 
 #[cfg(test)]

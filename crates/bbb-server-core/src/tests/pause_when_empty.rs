@@ -62,3 +62,28 @@ fn a_nonpositive_pause_never_stops_the_tick() {
     world.tick(Vec::new());
     assert!(world.game_time() > before);
 }
+
+#[test]
+fn empty_server_pause_still_saves_players_and_global_metadata_under_save_off() {
+    let mut world = ServerWorld::new(ServerWorldConfig {
+        pause_when_empty_seconds: 1,
+        ..ServerWorldConfig::default()
+    })
+    .unwrap();
+    assert!(world.set_auto_save(false));
+    for _ in 0..19 {
+        let tick = world.tick(Vec::new());
+        assert!(!tick
+            .events
+            .iter()
+            .any(|event| matches!(event, WorldEvent::SaveRequested { .. })));
+    }
+    let paused = world.tick(Vec::new());
+    assert!(paused.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::SaveRequested {
+            flush: false,
+            trigger: SaveTrigger::PlayerAutosave,
+        }
+    )));
+}

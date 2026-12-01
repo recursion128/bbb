@@ -461,9 +461,10 @@ fn save_off_holds_the_unattended_save_back_and_save_on_lets_it_through() {
     )));
 
     management_command(&sender, &receiver, &mut world, 2, "save-off");
-    assert!(
-        !autosave_fires_on_the_next_interval(&mut world),
-        "save-off must hold the unattended save back"
+    assert_eq!(
+        next_autosave_trigger(&mut world),
+        Some(SaveTrigger::PlayerAutosave),
+        "save-off must suppress chunk autosaves while keeping player autosaves"
     );
 
     // The forced save still goes through while saving is off.
@@ -477,9 +478,10 @@ fn save_off_holds_the_unattended_save_back_and_save_on_lets_it_through() {
     )));
 
     management_command(&sender, &receiver, &mut world, 4, "save-on");
-    assert!(
-        autosave_fires_on_the_next_interval(&mut world),
-        "save-on must let the unattended save through again"
+    assert_eq!(
+        next_autosave_trigger(&mut world),
+        Some(SaveTrigger::Autosave),
+        "save-on must let full chunk autosaves through again"
     );
 }
 
@@ -504,21 +506,16 @@ fn management_command(
     world.tick(receiver.drain())
 }
 
-/// Ticks the world to the next unattended-save boundary and answers whether it
-/// asked for one.
-fn autosave_fires_on_the_next_interval(world: &mut ServerWorld) -> bool {
+/// Ticks the world to the next unattended-save boundary and returns whichever
+/// save trigger it emitted.
+fn next_autosave_trigger(world: &mut ServerWorld) -> Option<SaveTrigger> {
     loop {
         let last = world.ticks_until_autosave() <= 1;
         let tick = world.tick(Vec::new());
         if last {
-            return tick.events.iter().any(|event| {
-                matches!(
-                    event,
-                    WorldEvent::SaveRequested {
-                        trigger: SaveTrigger::Autosave,
-                        ..
-                    }
-                )
+            return tick.events.iter().find_map(|event| match event {
+                WorldEvent::SaveRequested { trigger, .. } => Some(*trigger),
+                _ => None,
             });
         }
     }

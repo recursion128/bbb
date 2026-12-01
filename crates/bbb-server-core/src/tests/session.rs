@@ -1025,6 +1025,10 @@ fn disconnect_tells_survivors_to_remove_the_player() {
                 connection_id: ConnectionId(2),
                 packet: ClientboundPlayPacket::PlayerInfoRemove(info),
             },
+            WorldEvent::SaveRequested {
+                flush: false,
+                trigger: SaveTrigger::PlayerDisconnect,
+            },
         ] if info.profile_ids == [Uuid::from_u128(1)]
             && entities.entity_ids == [1]
             && waypoint.operation == bbb_protocol::packets::WaypointOperation::Untrack
@@ -1217,10 +1221,16 @@ fn invalid_movement_and_keep_alive_fail_closed() {
     let mismatch = world.tick(receiver.drain());
     assert_eq!(
         mismatch.events,
-        vec![WorldEvent::Close {
-            connection_id: ConnectionId(1),
-            reason: WorldCloseReason::KeepAliveMismatch,
-        }]
+        vec![
+            WorldEvent::SaveRequested {
+                flush: false,
+                trigger: SaveTrigger::PlayerDisconnect,
+            },
+            WorldEvent::Close {
+                connection_id: ConnectionId(1),
+                reason: WorldCloseReason::KeepAliveMismatch,
+            },
+        ]
     );
     assert!(mismatch.snapshot.players.is_empty());
 
@@ -1255,10 +1265,16 @@ fn invalid_movement_and_keep_alive_fail_closed() {
     let invalid = world.tick(receiver.drain());
     assert!(matches!(
         invalid.events.as_slice(),
-        [WorldEvent::Close {
-            connection_id: ConnectionId(2),
-            reason: WorldCloseReason::InvalidMovement,
-        }]
+        [
+            WorldEvent::SaveRequested {
+                flush: false,
+                trigger: SaveTrigger::PlayerDisconnect,
+            },
+            WorldEvent::Close {
+                connection_id: ConnectionId(2),
+                reason: WorldCloseReason::InvalidMovement,
+            },
+        ]
     ));
 }
 
@@ -1357,10 +1373,16 @@ fn keep_alive_ack_rearms_and_unimplemented_packets_are_attributable() {
     crate::world::idle_timeout::advance_clock_for_test(100);
     assert!(matches!(
         world.tick(receiver.drain()).events.as_slice(),
-        [WorldEvent::Close {
-            reason: WorldCloseReason::KeepAliveTimeout,
-            ..
-        }]
+        [
+            WorldEvent::SaveRequested {
+                flush: false,
+                trigger: SaveTrigger::PlayerDisconnect,
+            },
+            WorldEvent::Close {
+                reason: WorldCloseReason::KeepAliveTimeout,
+                ..
+            },
+        ]
     ));
 }
 
@@ -1416,10 +1438,16 @@ fn keep_alive_uses_wall_clock_during_tick_sprint() {
     let timed_out = world.tick(Vec::new());
     assert!(matches!(
         timed_out.events.as_slice(),
-        [WorldEvent::Close {
-            connection_id: ConnectionId(1),
-            reason: WorldCloseReason::KeepAliveTimeout,
-        }]
+        [
+            WorldEvent::SaveRequested {
+                flush: false,
+                trigger: SaveTrigger::PlayerDisconnect,
+            },
+            WorldEvent::Close {
+                connection_id: ConnectionId(1),
+                reason: WorldCloseReason::KeepAliveTimeout,
+            },
+        ]
     ));
 }
 

@@ -88,9 +88,9 @@ pub use world_storage::saved_data::{
 };
 pub use world_storage::{
     Java26BuiltinDimension, Java26ChunkWriteEpochs, Java26EntityChunkWrite, Java26LoadedChunk,
-    Java26LoadedDimension, Java26LoadedEntityChunk, Java26LoadedPoiChunk, Java26SaveRequest,
-    Java26SavedChunkTicket, Java26WorldBootstrap, Java26WorldCandidate, Java26WorldStorage,
-    SaveHolderResolver,
+    Java26LoadedDimension, Java26LoadedEntityChunk, Java26LoadedPoiChunk, Java26PlayerSaveRequest,
+    Java26SaveRequest, Java26SavedChunkTicket, Java26WorldBootstrap, Java26WorldCandidate,
+    Java26WorldStorage, SaveHolderResolver,
 };
 
 pub use bbb_server_types::save::{

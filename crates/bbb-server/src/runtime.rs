@@ -1338,6 +1338,9 @@ struct TickRequests {
     /// `Some((flush, trigger))` when a save was asked for this tick, by the
     /// management surface or by the unattended interval.
     save: Option<(bool, SaveTrigger)>,
+    /// True when one or more players disconnected this tick and need
+    /// player-only persistence (`PlayerList.java:299-302`).
+    player_disconnect_save: bool,
     /// True when `server/stop` ran this tick.
     stop: bool,
     /// `Some` when a reload ran this tick, carrying the pack ids

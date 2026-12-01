@@ -236,6 +236,7 @@ impl WorldThread {
             io.pump_reads(&mut self.world);
             if io.has_world_storage() {
                 io.pump_autosave(&mut self.world);
+                io.pump_pending_player_save(&mut self.world);
                 // An unload save waits for the next tick while an autosave
                 // snapshot or earlier detached save is still active.
                 if !self.world.has_pending_autosave_snapshot()
@@ -324,6 +325,8 @@ impl WorldThread {
                 Some(io) if io.has_world_storage() => {
                     if matches!(trigger, SaveTrigger::Autosave) && !flush {
                         io.start_autosave(&mut self.world);
+                    } else if matches!(trigger, SaveTrigger::PlayerAutosave) && !flush {
+                        io.request_player_autosave(&mut self.world);
                     } else {
                         io.save(&mut self.world, trigger, flush);
                     }
@@ -333,6 +336,13 @@ impl WorldThread {
                     trigger = trigger.as_str(),
                     reason = "ephemeral_world",
                 ),
+            }
+        }
+        if requests.player_disconnect_save {
+            if let Some(io) = &mut self.persistence {
+                if io.has_world_storage() {
+                    io.request_departed_player_save(&mut self.world);
+                }
             }
         }
         if let Some(selected) = requests.reload {
