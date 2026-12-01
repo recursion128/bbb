@@ -1,7 +1,7 @@
 #[cfg(target_arch = "wasm32")]
 use std::sync::mpsc::Sender;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver},
@@ -10,7 +10,13 @@ use std::{
     time::Duration,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use std::{fs, io::Read, path::Path, thread};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
+    thread,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use anyhow::ensure;
@@ -31,9 +37,14 @@ use json::SessionProfileResponse;
 const MAX_MOJANG_PROFILE_RESPONSE_BYTES: usize = 256 * 1024;
 const PROFILE_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PROFILE_CACHE_ENTRIES: usize = 4096;
+/// Vanilla `ProfileResolver.Cached` (`ProfileResolver.java:29-40`) expires
+/// cached name and UUID profile lookups after 10 minutes without access.
+const POSITIVE_PROFILE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const NEGATIVE_PROFILE_CACHE_TTL: Duration = Duration::from_secs(60);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_NATIVE_CONCURRENT_PROFILE_JOBS: usize = 8;
+#[cfg(not(target_arch = "wasm32"))]
+static NEXT_TEXTURE_CACHE_TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 const DEFAULT_HTTP_429_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_HTTP_429_BACKOFF: Duration = Duration::from_secs(60);
 
@@ -78,18 +89,31 @@ impl CacheTimestamp {
 struct CachedProfileEntry<T> {
     value: Option<T>,
     cached_at: CacheTimestamp,
+    last_accessed: CacheTimestamp,
 }
 
 impl<T> CachedProfileEntry<T> {
     fn new(value: Option<T>) -> Self {
+        let now = CacheTimestamp::now();
         Self {
             value,
-            cached_at: CacheTimestamp::now(),
+            cached_at: now,
+            last_accessed: now,
         }
     }
 
-    fn is_fresh(&self, negative_ttl: Duration) -> bool {
-        self.value.is_some() || self.cached_at.elapsed() < negative_ttl
+    fn is_fresh(&self, positive_ttl: Duration, negative_ttl: Duration) -> bool {
+        if self.value.is_some() {
+            self.last_accessed.elapsed() < positive_ttl
+        } else {
+            self.cached_at.elapsed() < negative_ttl
+        }
+    }
+
+    fn touch_if_positive(&mut self) {
+        if self.value.is_some() {
+            self.last_accessed = CacheTimestamp::now();
+        }
     }
 }
 
@@ -113,30 +137,47 @@ struct ProfileResolutionCache {
     by_id: HashMap<Uuid, CachedProfileEntry<ResolvedGameProfile>>,
     id_order: VecDeque<Uuid>,
     max_entries: usize,
+    positive_ttl: Duration,
     negative_ttl: Duration,
 }
 
 impl Default for ProfileResolutionCache {
     fn default() -> Self {
-        Self::with_limits(MAX_PROFILE_CACHE_ENTRIES, NEGATIVE_PROFILE_CACHE_TTL)
+        Self::with_ttls(
+            MAX_PROFILE_CACHE_ENTRIES,
+            POSITIVE_PROFILE_CACHE_TTL,
+            NEGATIVE_PROFILE_CACHE_TTL,
+        )
     }
 }
 
 impl ProfileResolutionCache {
-    fn with_limits(max_entries: usize, negative_ttl: Duration) -> Self {
+    fn with_ttls(max_entries: usize, positive_ttl: Duration, negative_ttl: Duration) -> Self {
         Self {
             by_name: HashMap::new(),
             name_order: VecDeque::new(),
             by_id: HashMap::new(),
             id_order: VecDeque::new(),
             max_entries: max_entries.max(1),
+            positive_ttl,
             negative_ttl,
         }
     }
 
-    fn cached_name(&self, name: &str) -> Option<Option<Uuid>> {
-        let entry = self.by_name.get(&JavaString::from(name))?;
-        entry.is_fresh(self.negative_ttl).then_some(entry.value)
+    #[cfg(test)]
+    fn with_limits(max_entries: usize, negative_ttl: Duration) -> Self {
+        Self::with_ttls(max_entries, POSITIVE_PROFILE_CACHE_TTL, negative_ttl)
+    }
+
+    fn cached_name(&mut self, name: &str) -> Option<Option<Uuid>> {
+        let key = JavaString::from(name);
+        let entry = self.by_name.get_mut(&key)?;
+        if !entry.is_fresh(self.positive_ttl, self.negative_ttl) {
+            self.by_name.remove(&key);
+            return None;
+        }
+        entry.touch_if_positive();
+        Some(entry.value)
     }
 
     fn insert_name_entry(&mut self, key: JavaString, value: Option<Uuid>) {
@@ -163,16 +204,28 @@ impl ProfileResolutionCache {
         uuid
     }
 
+    fn cached_id(&mut self, id: Uuid) -> Option<Option<ResolvedGameProfile>> {
+        let entry = self.by_id.get_mut(&id)?;
+        if !entry.is_fresh(self.positive_ttl, self.negative_ttl) {
+            self.by_id.remove(&id);
+            return None;
+        }
+        entry.touch_if_positive();
+        Some(entry.value.clone())
+    }
+
+    #[cfg(test)]
     fn has_id(&self, id: Uuid) -> bool {
         self.by_id
             .get(&id)
-            .is_some_and(|entry| entry.is_fresh(self.negative_ttl))
+            .is_some_and(|entry| entry.is_fresh(self.positive_ttl, self.negative_ttl))
     }
 
+    #[cfg(test)]
     fn get_id(&self, id: Uuid) -> Option<ResolvedGameProfile> {
         self.by_id
             .get(&id)
-            .filter(|entry| entry.is_fresh(self.negative_ttl))
+            .filter(|entry| entry.is_fresh(self.positive_ttl, self.negative_ttl))
             .and_then(|entry| entry.value.clone())
     }
 
@@ -191,16 +244,16 @@ impl ProfileResolutionCache {
         self.by_id.insert(id, CachedProfileEntry::new(profile));
     }
 
-    fn try_lookup(&self, key: &ProfileResolutionKey) -> Option<Option<ResolvedGameProfile>> {
+    fn try_lookup(&mut self, key: &ProfileResolutionKey) -> Option<Option<ResolvedGameProfile>> {
         match key {
-            ProfileResolutionKey::Uuid(id) => self.has_id(*id).then(|| self.get_id(*id)),
+            ProfileResolutionKey::Uuid(id) => self.cached_id(*id),
             ProfileResolutionKey::Name(name) => {
                 if !is_resolvable_player_name(name) {
                     return Some(None);
                 }
                 match self.cached_name(name)? {
                     None => Some(None),
-                    Some(id) => self.has_id(id).then(|| self.get_id(id)),
+                    Some(id) => self.cached_id(id),
                 }
             }
         }
@@ -473,11 +526,12 @@ async fn resolve_profile_id_with_cache(
     client: &MojangProfileHttpClient,
     id: Uuid,
 ) -> Result<Option<ResolvedGameProfile>> {
-    if !cache.has_id(id) {
-        let fetched = client.fetch_profile_by_id(id).await?;
-        cache.record_id(id, fetched);
+    if let Some(cached) = cache.cached_id(id) {
+        return Ok(cached);
     }
-    Ok(cache.get_id(id))
+    let fetched = client.fetch_profile_by_id(id).await?;
+    cache.record_id(id, fetched.clone());
+    Ok(fetched)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -647,7 +701,7 @@ struct WebProfileState {
 #[cfg(target_arch = "wasm32")]
 impl WebProfileState {
     fn try_lookup_profile(
-        &self,
+        &mut self,
         key: &ProfileResolutionKey,
     ) -> Option<Option<ResolvedGameProfile>> {
         self.profiles.try_lookup(key)
@@ -682,6 +736,31 @@ struct NativeProfileCoordinator {
     cache: ProfileResolutionCache,
     in_flight_profiles: HashMap<ProfileResolutionKey, Vec<ProfileResolutionKey>>,
     in_flight_textures: HashMap<(String, usize), Vec<DynamicTextureFetchRequest>>,
+    /// URLs served from the disk cache whose next request from the renderer
+    /// indicates a PNG decode failure and must evict + refetch from network.
+    served_from_disk_cache: HashSet<String>,
+    served_from_disk_cache_order: VecDeque<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NativeProfileCoordinator {
+    fn record_disk_cache_hit(&mut self, url: String) {
+        if self.served_from_disk_cache.contains(&url) {
+            return;
+        }
+        while self.served_from_disk_cache.len() >= MAX_PROFILE_CACHE_ENTRIES {
+            let Some(oldest) = self.served_from_disk_cache_order.pop_front() else {
+                break;
+            };
+            self.served_from_disk_cache.remove(&oldest);
+        }
+        self.served_from_disk_cache_order.push_back(url.clone());
+        self.served_from_disk_cache.insert(url);
+    }
+
+    fn take_disk_cache_hit(&mut self, url: &str) -> bool {
+        self.served_from_disk_cache.remove(url)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -697,7 +776,7 @@ async fn resolve_native_profile_shared(
                 return Ok(None);
             }
             let cached_name = {
-                let state = coordinator
+                let mut state = coordinator
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.cache.cached_name(name)
@@ -719,19 +798,19 @@ async fn resolve_native_profile_shared(
         }
     };
     {
-        let state = coordinator
+        let mut state = coordinator
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.cache.has_id(id) {
-            return Ok(state.cache.get_id(id));
+        if let Some(cached) = state.cache.cached_id(id) {
+            return Ok(cached);
         }
     }
     let fetched = client.fetch_profile_by_id(id).await?;
     let mut state = coordinator
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.cache.record_id(id, fetched);
-    Ok(state.cache.get_id(id))
+    state.cache.record_id(id, fetched.clone());
+    Ok(fetched)
 }
 
 pub struct ProfileNetworkService {
@@ -858,7 +937,7 @@ impl ProfileNetworkService {
                             ProfileNetworkCommand::FetchTexture(request) => {
                                 let max_bytes = request.kind.max_png_bytes();
                                 let dedup_key = (request.url.clone(), max_bytes);
-                                {
+                                let evict_and_refetch = {
                                     let mut state = coordinator
                                         .lock()
                                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -868,10 +947,12 @@ impl ProfileNetworkService {
                                         waiters.push(request);
                                         continue;
                                     }
+                                    let evict = state.take_disk_cache_hit(&dedup_key.0);
                                     state
                                         .in_flight_textures
                                         .insert(dedup_key.clone(), vec![request]);
-                                }
+                                    evict
+                                };
                                 let coordinator_ref = Arc::clone(&coordinator);
                                 let client = texture_client.clone();
                                 let cache_dir_ref = Arc::clone(&cache_dir);
@@ -882,13 +963,23 @@ impl ProfileNetworkService {
                                         Ok(permit) => permit,
                                         Err(_) => return,
                                     };
-                                    let outcome = cached_or_fetched_texture_bytes(
-                                        &cache_dir_ref,
-                                        &client,
-                                        &dedup_key.0,
-                                        max_bytes,
-                                    )
-                                    .await;
+                                    let outcome = if evict_and_refetch {
+                                        evict_and_refetch_texture_bytes(
+                                            &cache_dir_ref,
+                                            &client,
+                                            &dedup_key.0,
+                                            max_bytes,
+                                        )
+                                        .await
+                                    } else {
+                                        cached_or_fetched_texture_bytes(
+                                            &cache_dir_ref,
+                                            &client,
+                                            &dedup_key.0,
+                                            max_bytes,
+                                        )
+                                        .await
+                                    };
                                     let (png_bytes, from_network) = match outcome {
                                         Ok((bytes, from_network)) => (Ok(bytes), from_network),
                                         Err(err) => (Err(format!("{err:#}")), false),
@@ -897,6 +988,9 @@ impl ProfileNetworkService {
                                         let mut state = coordinator_ref
                                             .lock()
                                             .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        if png_bytes.is_ok() && !from_network {
+                                            state.record_disk_cache_hit(dedup_key.0.clone());
+                                        }
                                         state
                                             .in_flight_textures
                                             .remove(&dedup_key)
@@ -914,6 +1008,12 @@ impl ProfileNetworkService {
                                 });
                             }
                             ProfileNetworkCommand::CacheValidatedTexture { url, png_bytes } => {
+                                {
+                                    let mut state = coordinator
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    state.take_disk_cache_hit(&url);
+                                }
                                 let cache_dir_ref = Arc::clone(&cache_dir);
                                 tokio::task::spawn_blocking(move || {
                                     if let Err(err) = write_validated_player_texture_cache(
@@ -955,7 +1055,7 @@ impl ProfileNetworkService {
             #[cfg(target_arch = "wasm32")]
             {
                 let cached = {
-                    let state = self
+                    let mut state = self
                         .web_state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1057,12 +1157,73 @@ impl ProfileNetworkService {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn has_valid_png_framing(bytes: &[u8]) -> bool {
+    const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < PNG_SIGNATURE.len() + 25 + 12 || !bytes.starts_with(PNG_SIGNATURE) {
+        return false;
+    }
+    let mut offset = PNG_SIGNATURE.len();
+    let mut saw_ihdr = false;
+    let mut saw_idat = false;
+    while offset + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        let Some(chunk_end) = offset.checked_add(12).and_then(|end| end.checked_add(len)) else {
+            return false;
+        };
+        if chunk_end > bytes.len() {
+            return false;
+        }
+        if !saw_ihdr {
+            if chunk_type != b"IHDR" || len != 13 {
+                return false;
+            }
+            let width = u32::from_be_bytes([
+                bytes[offset + 8],
+                bytes[offset + 9],
+                bytes[offset + 10],
+                bytes[offset + 11],
+            ]);
+            let height = u32::from_be_bytes([
+                bytes[offset + 12],
+                bytes[offset + 13],
+                bytes[offset + 14],
+                bytes[offset + 15],
+            ]);
+            if width == 0 || height == 0 {
+                return false;
+            }
+            saw_ihdr = true;
+        } else if chunk_type == b"IDAT" {
+            saw_idat = true;
+        } else if chunk_type == b"IEND" {
+            return len == 0 && chunk_end == bytes.len() && saw_idat;
+        }
+        offset = chunk_end;
+    }
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn try_read_cached_player_texture(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
     match read_bounded_png_file(path, max_bytes, "cached player texture") {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) if has_valid_png_framing(&bytes) => Some(bytes),
+        Ok(_) => {
+            tracing::warn!(
+                path = %path.display(),
+                "evicting malformed cached player texture before refetching"
+            );
+            let _ = fs::remove_file(path);
+            None
+        }
         Err(err) => {
             tracing::warn!(
                 ?err,
@@ -1076,13 +1237,27 @@ fn try_read_cached_player_texture(path: &Path, max_bytes: usize) -> Option<Vec<u
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn texture_cache_path_for_client(
+    cache_dir: &Path,
+    client: &ProfileTextureHttpClient,
+    url: &str,
+) -> Result<PathBuf> {
+    if client.enforce_cdn_host {
+        return vanilla_profile_texture_cache_path(cache_dir, url);
+    }
+    let cache_hash = vanilla_profile_texture_cache_hash(url);
+    let prefix = cache_hash.get(..2).unwrap_or("xx");
+    Ok(cache_dir.join(prefix).join(cache_hash))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn cached_or_fetched_texture_bytes(
     cache_dir: &Path,
     client: &ProfileTextureHttpClient,
     url: &str,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, bool)> {
-    let path = vanilla_profile_texture_cache_path(cache_dir, url)?;
+    let path = texture_cache_path_for_client(cache_dir, client, url)?;
     let cached =
         tokio::task::spawn_blocking(move || try_read_cached_player_texture(&path, max_bytes))
             .await
@@ -1094,6 +1269,28 @@ async fn cached_or_fetched_texture_bytes(
         .fetch_skin_png(url, max_bytes)
         .await
         .with_context(|| format!("fetch player texture from {url}"))?;
+    validate_png_body_len(bytes.len(), max_bytes, "fetched player texture")?;
+    Ok((bytes, true))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn evict_and_refetch_texture_bytes(
+    cache_dir: &Path,
+    client: &ProfileTextureHttpClient,
+    url: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool)> {
+    let path = texture_cache_path_for_client(cache_dir, client, url)?;
+    let _ = tokio::task::spawn_blocking(move || {
+        if path.is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    })
+    .await;
+    let bytes = client
+        .fetch_skin_png(url, max_bytes)
+        .await
+        .with_context(|| format!("refetch player texture from {url}"))?;
     validate_png_body_len(bytes.len(), max_bytes, "fetched player texture")?;
     Ok((bytes, true))
 }
@@ -1243,7 +1440,7 @@ async fn resolve_web_profile_cached(
                 return Ok(None);
             }
             let cached_name = {
-                let state = web_state
+                let mut state = web_state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.profiles.cached_name(name)
@@ -1276,11 +1473,11 @@ async fn resolve_web_profile_cached(
     };
 
     {
-        let state = web_state
+        let mut state = web_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.profiles.has_id(id) {
-            return Ok(state.profiles.get_id(id));
+        if let Some(cached) = state.profiles.cached_id(id) {
+            return Ok(cached);
         }
     }
 
@@ -1304,8 +1501,8 @@ async fn resolve_web_profile_cached(
     let mut state = web_state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.profiles.record_id(id, fetched);
-    Ok(state.profiles.get_id(id))
+    state.profiles.record_id(id, fetched.clone());
+    Ok(fetched)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1462,11 +1659,27 @@ pub fn write_validated_player_texture_cache(
     bytes: &[u8],
 ) -> Result<()> {
     let path = vanilla_profile_texture_cache_path(cache_dir, url)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create player skin cache directory {}", parent.display()))?;
+    let parent = path
+        .parent()
+        .context("cached player texture path has no parent directory")?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("create player skin cache directory {}", parent.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("texture");
+    let serial = NEXT_TEXTURE_CACHE_TEMP_SERIAL.fetch_add(1, AtomicOrdering::Relaxed);
+    let temp_path = parent.join(format!(".{file_name}.tmp-{}-{serial}", std::process::id()));
+    if let Err(err) = fs::write(&temp_path, bytes) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err)
+            .with_context(|| format!("write temporary player skin cache {}", temp_path.display()));
     }
-    fs::write(&path, bytes).with_context(|| format!("write player skin cache {}", path.display()))
+    if let Err(err) = fs::rename(&temp_path, &path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err).with_context(|| format!("publish player skin cache {}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1651,7 +1864,24 @@ mod tests {
     async fn disk_cache_reads_before_network_and_rejects_oversized_entries() {
         let root = unique_temp_dir("profile-net-disk-cache");
         let url = "https://textures.minecraft.net/texture/cached-skin";
-        let expected = b"cached-png-bytes".to_vec();
+        let expected = {
+            let mut png = Vec::new();
+            png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            png.extend_from_slice(&13u32.to_be_bytes());
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&1u32.to_be_bytes());
+            png.extend_from_slice(&1u32.to_be_bytes());
+            png.extend_from_slice(&[8, 2, 0, 0, 0]);
+            png.extend_from_slice(&[0; 4]);
+            png.extend_from_slice(&4u32.to_be_bytes());
+            png.extend_from_slice(b"IDAT");
+            png.extend_from_slice(b"data");
+            png.extend_from_slice(&[0; 4]);
+            png.extend_from_slice(&0u32.to_be_bytes());
+            png.extend_from_slice(b"IEND");
+            png.extend_from_slice(&[0; 4]);
+            png
+        };
         write_validated_player_texture_cache(&root, url, &expected).unwrap();
 
         let client = ProfileTextureHttpClient::new().unwrap();
@@ -1888,7 +2118,7 @@ mod tests {
             "https://api.mojang.com/users/profiles/minecraft/%2E"
         );
 
-        let cache = ProfileResolutionCache::default();
+        let mut cache = ProfileResolutionCache::default();
         assert_eq!(
             cache.try_lookup(&ProfileResolutionKey::Name(String::new())),
             Some(None)
@@ -1970,5 +2200,178 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("204"), "{err:#}");
+    }
+
+    #[test]
+    fn profile_cache_expires_positive_name_and_uuid_entries_after_idle_ttl() {
+        let mut cache =
+            ProfileResolutionCache::with_ttls(8, Duration::from_millis(45), Duration::from_secs(5));
+        let uuid = Uuid::from_u128(0xdead_beef);
+        let profile = ResolvedGameProfile {
+            uuid,
+            name: "Alex".into(),
+            properties: Vec::new(),
+        };
+        cache.record_name(
+            "Alex",
+            Some(NameAndId {
+                uuid,
+                name: "Alex".into(),
+            }),
+        );
+        cache.record_id(uuid, Some(profile.clone()));
+
+        // Access within TTL refreshes idle expiry (Vanilla expireAfterAccess).
+        thread::sleep(Duration::from_millis(25));
+        assert_eq!(
+            cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
+            Some(Some(profile.clone()))
+        );
+        thread::sleep(Duration::from_millis(25));
+        assert_eq!(
+            cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)),
+            Some(Some(profile))
+        );
+
+        // Staying idle past positive TTL expires both name and UUID entries.
+        thread::sleep(Duration::from_millis(60));
+        assert_eq!(
+            cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)),
+            None
+        );
+        assert_eq!(
+            cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_cached_texture_is_evicted_and_refetched_from_network() {
+        use bbb_protocol::DynamicTextureFetchKind;
+
+        // Build a minimal framed PNG (valid IHDR/IDAT/IEND framing, corrupt zlib
+        // payload) plus a second distinct body to verify both framing eviction
+        // and post-decode-failure retry eviction.
+        fn framed_png(idat: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            // IHDR: 1x1 RGB
+            out.extend_from_slice(&13u32.to_be_bytes());
+            out.extend_from_slice(b"IHDR");
+            out.extend_from_slice(&1u32.to_be_bytes());
+            out.extend_from_slice(&1u32.to_be_bytes());
+            out.extend_from_slice(&[8, 2, 0, 0, 0]);
+            out.extend_from_slice(&[0; 4]);
+            // IDAT
+            out.extend_from_slice(&(idat.len() as u32).to_be_bytes());
+            out.extend_from_slice(b"IDAT");
+            out.extend_from_slice(idat);
+            out.extend_from_slice(&[0; 4]);
+            // IEND
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(b"IEND");
+            out.extend_from_slice(&[0; 4]);
+            out
+        }
+
+        let good_png = framed_png(b"good-idat");
+        let corrupt_framed = framed_png(b"bad-idat");
+        let base_url = spawn_http_routes(vec![
+            HttpRoute {
+                path: "/texture/truncated".to_string(),
+                status: 200,
+                reason: "OK".to_string(),
+                headers: Vec::new(),
+                body: good_png.clone(),
+            },
+            HttpRoute {
+                path: "/texture/corrupt-zlib".to_string(),
+                status: 200,
+                reason: "OK".to_string(),
+                headers: Vec::new(),
+                body: good_png.clone(),
+            },
+        ]);
+
+        let temp_dir = unique_temp_dir("bbb-skin-cache-recovery");
+        let truncated_url = format!("{base_url}/texture/truncated");
+        let corrupt_url = format!("{base_url}/texture/corrupt-zlib");
+        let profile_client = MojangProfileHttpClient::with_base_urls(&base_url, &base_url).unwrap();
+        let texture_client = ProfileTextureHttpClient::new_loopback_for_test().unwrap();
+        let truncated_path =
+            texture_cache_path_for_client(&temp_dir, &texture_client, &truncated_url).unwrap();
+        let corrupt_path =
+            texture_cache_path_for_client(&temp_dir, &texture_client, &corrupt_url).unwrap();
+        fs::create_dir_all(truncated_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
+        fs::write(&truncated_path, b"\x89PNGtruncated").unwrap();
+        fs::write(&corrupt_path, &corrupt_framed).unwrap();
+        let mut service =
+            ProfileNetworkService::with_clients(temp_dir.clone(), profile_client, texture_client)
+                .unwrap();
+
+        // 1. Truncated/malformed disk entry is evicted immediately on read and refetched.
+        service.submit_texture_requests([DynamicTextureFetchRequest {
+            kind: DynamicTextureFetchKind::Skin,
+            url: truncated_url.clone(),
+            handle: 1,
+        }]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let first = loop {
+            let mut results = service.drain_texture_results();
+            if let Some(res) = results.pop() {
+                break res;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(first.from_network);
+        assert_eq!(first.png_bytes.unwrap(), good_png);
+
+        // 2. Framed-but-undecodable disk entry returns from cache first, then a
+        //    retry request from the renderer evicts the disk file and refetches from CDN.
+        let corrupt_request = DynamicTextureFetchRequest {
+            kind: DynamicTextureFetchKind::Skin,
+            url: corrupt_url.clone(),
+            handle: 2,
+        };
+        service.submit_texture_requests([corrupt_request.clone()]);
+        let cached_hit = loop {
+            let mut results = service.drain_texture_results();
+            if let Some(res) = results.pop() {
+                break res;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(!cached_hit.from_network);
+        assert_eq!(cached_hit.png_bytes.unwrap(), corrupt_framed);
+
+        service.submit_texture_requests([corrupt_request]);
+        let refetched = loop {
+            let mut results = service.drain_texture_results();
+            if let Some(res) = results.pop() {
+                break res;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(refetched.from_network);
+        assert_eq!(refetched.png_bytes.unwrap(), good_png);
+        assert!(
+            !corrupt_path.exists(),
+            "corrupt disk cache entry must be evicted before refetch"
+        );
+        // Also confirm atomic publish via write_validated_player_texture_cache leaves no temp files.
+        let vanilla_url = "https://textures.minecraft.net/texture/atomic-publish-check";
+        write_validated_player_texture_cache(&temp_dir, vanilla_url, &good_png).unwrap();
+        let published = vanilla_profile_texture_cache_path(&temp_dir, vanilla_url).unwrap();
+        assert_eq!(fs::read(&published).unwrap(), good_png);
+        let siblings: Vec<_> = fs::read_dir(published.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(siblings.len(), 1);
+        let _ = fs::remove_dir_all(temp_dir);
     }
 }

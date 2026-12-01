@@ -2010,9 +2010,7 @@ fn spectator_right_mouse_press_without_target_does_not_use_item() {
 fn custom_mod_item_and_block_do_not_swallow_use_item_or_offhand_fallback() {
     use bbb_protocol::content_registry::{
         ContentRegistryBuilder, ModBlockRegistration, ModItemRegistration,
-        BBB_CONTENT_REGISTRY_CHANNEL,
     };
-    use bbb_protocol::packets::{CustomPayload, CustomPayloadBody};
 
     let mut builder = ContentRegistryBuilder::new();
     builder.register_item(ModItemRegistration {
@@ -2041,12 +2039,7 @@ fn custom_mod_item_and_block_do_not_swallow_use_item_or_offhand_fallback() {
     let mut world = world_with_crosshair_block();
     world.begin_connection_session(false);
     world.begin_registry_configuration();
-    world.apply_custom_payload(CustomPayload {
-        id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-        payload: CustomPayloadBody::Unknown {
-            raw_payload: registry.encode_wire(),
-        },
-    });
+    world.set_content_registry(std::sync::Arc::new(registry));
     world.finish_registry_configuration().unwrap();
     assert!(world.apply_block_update(BlockUpdate {
         pos: ProtocolBlockPos { x: 0, y: 1, z: 3 },

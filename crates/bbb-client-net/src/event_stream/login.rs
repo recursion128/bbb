@@ -26,7 +26,8 @@ impl EventStreamContext {
                 )
                 .await?;
             }
-            LoginPacketStep::EnteredConfiguration => {
+            LoginPacketStep::EnteredConfiguration { profile } => {
+                emit(&self.events, NetEvent::LoginFinished { profile }).await?;
                 emit(&self.events, NetEvent::StateChanged { state: self.state }).await?;
             }
             LoginPacketStep::Unknown { packet_id, len } => {

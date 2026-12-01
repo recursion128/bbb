@@ -386,12 +386,15 @@ mod tests {
         let mut world = WorldStore::new();
         world.begin_connection_session(false);
         world.begin_registry_configuration();
-        world.apply_custom_payload(CustomPayload {
-            id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-            payload: CustomPayloadBody::Unknown {
-                raw_payload: reg.encode_wire(),
+        world.apply_content_registry_payload(
+            CustomPayload {
+                id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
+                payload: CustomPayloadBody::Unknown {
+                    raw_payload: reg.encode_wire(),
+                },
             },
-        });
+            std::sync::Arc::new(reg.clone()),
+        );
         world.apply_update_tags(UpdateTags {
             registries: vec![RegistryTags {
                 registry: "minecraft:entity_type".to_string(),
@@ -541,12 +544,15 @@ mod tests {
         let mut world = WorldStore::new();
         world.begin_connection_session(false);
         world.begin_registry_configuration();
-        world.apply_custom_payload(CustomPayload {
-            id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-            payload: CustomPayloadBody::Unknown {
-                raw_payload: reg.encode_wire(),
+        world.apply_content_registry_payload(
+            CustomPayload {
+                id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
+                payload: CustomPayloadBody::Unknown {
+                    raw_payload: reg.encode_wire(),
+                },
             },
-        });
+            std::sync::Arc::new(reg.clone()),
+        );
         world.finish_registry_configuration().unwrap();
 
         // R14-05: Login clears level-bound entities while preserving EntityStore::content_registry.

@@ -18,7 +18,7 @@ fn the_event_stream_keeps_no_chat_session_or_cipher_state() {
 #[tokio::test]
 async fn login_compression_query_and_finish_follow_vanilla_state_sequence() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -137,6 +137,16 @@ async fn login_compression_query_and_finish_follow_vanilla_state_sequence() {
     assert!(!stream.seen_code_of_conduct);
     let event = timeout(Duration::from_secs(1), events_rx.recv())
         .await
+        .expect("login-finished event should be emitted")
+        .unwrap();
+    assert!(matches!(
+        event,
+        NetEvent::LoginFinished { ref profile }
+            if profile.uuid == uuid::Uuid::from_u128(0x12345678_1234_5678_90ab_cdef12345678)
+                && profile.name == "bbb-client"
+    ));
+    let event = timeout(Duration::from_secs(1), events_rx.recv())
+        .await
         .expect("state-changed event should be emitted")
         .unwrap();
     assert!(matches!(
@@ -161,7 +171,7 @@ async fn login_compression_query_and_finish_follow_vanilla_state_sequence() {
 #[tokio::test]
 async fn configuration_control_responses_precede_finish_and_play_handoff() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -634,7 +644,7 @@ async fn configuration_select_known_packs_sends_exact_local_intersection() {
 #[tokio::test]
 async fn configuration_select_known_packs_emits_event_and_sends_empty_response() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -687,7 +697,7 @@ async fn configuration_select_known_packs_emits_event_and_sends_empty_response()
 #[tokio::test]
 async fn configuration_transfer_emits_target_and_requests_reconnect() {
     let (client, _server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -730,7 +740,7 @@ async fn configuration_transfer_emits_target_and_requests_reconnect() {
 #[tokio::test]
 async fn configuration_unknown_packets_emit_unsupported_packet_events() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -780,7 +790,7 @@ async fn configuration_unknown_packets_emit_unsupported_packet_events() {
 #[tokio::test]
 async fn login_unknown_packets_emit_unsupported_packet_events() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -830,7 +840,7 @@ async fn login_unknown_packets_emit_unsupported_packet_events() {
 #[tokio::test]
 async fn play_chunk_batch_feedback_uses_vanilla_calculator() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {
@@ -885,7 +895,7 @@ async fn play_chunk_batch_feedback_uses_vanilla_calculator() {
 #[tokio::test]
 async fn play_keep_alive_and_ping_answer_on_the_connection() {
     let (client, mut server) = raw_connection_pair().await;
-    let (events_tx, mut events_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(4);
     let (_commands_tx, commands_rx) = mpsc::channel(1);
     let mut stream = EventStreamContext {
         session: ClientProtocolSession {

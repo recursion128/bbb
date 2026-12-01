@@ -28,6 +28,11 @@ pub(super) fn apply_control_projection_event(event: &NetEvent, counters: &mut Ne
             counters.last_unsupported_packet_id = Some(*packet_id);
             counters.last_unsupported_packet_len = Some(*len);
         }
+        NetEvent::PlayBundle(events) => {
+            for bundled in events {
+                apply_control_projection_event(bundled, counters);
+            }
+        }
         _ => {}
     }
 }

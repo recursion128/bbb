@@ -24,7 +24,7 @@ use crate::{
         read_packet_or_drive_connection_with_deadline, ConnectionDrive, ConnectionDriveContext,
         IdleReadDeadline,
     },
-    play_bundle::PlayPacketBundleAssembler,
+    play_bundle::{PlayPacketBatch, PlayPacketBundleAssembler},
     session::{ClientProtocolSession, RemoteDisconnectError},
     types::{
         ConnectionOptions, ConnectionState, EventStreamExit, InboundPacketMetrics, NetCommand,
@@ -235,14 +235,16 @@ async fn drive_event_stream(
             }
             ConnectionDrive::Disconnect => return Ok(()),
         };
+        let wire_frame_len = stream.conn.last_wire_frame_len();
         let payload = stream.conn.payload();
         tracing::debug!(
             state = ?stream.state,
             packet_id,
             len = payload.len(),
+            wire_len = wire_frame_len,
             "clientbound packet"
         );
-        stream.events.record_inbound_packet(payload.len());
+        stream.events.record_inbound_packet(wire_frame_len);
 
         let packet_state = stream.state;
         let transfer = match packet_state {
@@ -266,32 +268,31 @@ async fn drive_event_stream(
             }
             ConnectionState::Play => {
                 let packet = stream.decode_play_packet(packet_id, payload)?;
-                let mut transfer = None;
-                if let Some(batch) = play_bundle.push(packet)? {
-                    for packet in batch {
-                        if transfer.is_some() {
-                            if let Some(next) =
-                                stream.handle_transfer_closing_play_packet(packet).await?
-                            {
-                                transfer = Some(next);
-                            }
-                        } else {
-                            // `ServerGamePacketListenerImpl.java:1771-1776` swaps
-                            // the server outbound encoder immediately after
-                            // sending `StartConfiguration`.
-                            if matches!(packet, packets::PlayClientbound::StartConfiguration) {
-                                inbound_paused = true;
-                            }
-                            transfer = stream
-                                .handle_play_packet_with_resource_pack_policy(
-                                    packet,
-                                    options.server_resource_pack_policy,
-                                )
-                                .await?;
+                match play_bundle.push(packet)? {
+                    Some(PlayPacketBatch::Single(packet)) => {
+                        // `ServerGamePacketListenerImpl.java:1771-1776` swaps
+                        // the server outbound encoder immediately after
+                        // sending `StartConfiguration`.
+                        if matches!(packet, packets::PlayClientbound::StartConfiguration) {
+                            inbound_paused = true;
                         }
+                        stream
+                            .handle_play_packet_with_resource_pack_policy(
+                                packet,
+                                options.server_resource_pack_policy,
+                            )
+                            .await?
                     }
+                    Some(PlayPacketBatch::Bundle(packets)) => {
+                        stream
+                            .handle_play_bundle_with_resource_pack_policy(
+                                packets,
+                                options.server_resource_pack_policy,
+                            )
+                            .await?
+                    }
+                    None => None,
                 }
-                transfer
             }
             ConnectionState::Handshake | ConnectionState::Status => {
                 unreachable!("event stream starts at login")
@@ -331,14 +332,16 @@ impl EventStreamContext {
         mut transfer: Transfer,
     ) -> Result<Transfer> {
         while let Some(packet_id) = self.conn.try_read_buffered_packet()? {
+            let wire_frame_len = self.conn.last_wire_frame_len();
             let payload = self.conn.payload();
             tracing::debug!(
                 state = ?packet_state,
                 packet_id,
                 len = payload.len(),
+                wire_len = wire_frame_len,
                 "clientbound packet during transfer close"
             );
-            self.events.record_inbound_packet(payload.len());
+            self.events.record_inbound_packet(wire_frame_len);
 
             let next = match packet_state {
                 ConnectionState::Configuration => {
@@ -408,16 +411,18 @@ impl NetEventSender {
         std::sync::Arc::clone(&self.metrics)
     }
 
-    pub(crate) fn record_inbound_packet(&self, payload_len: usize) {
-        self.metrics.record_packet(payload_len);
+    pub(crate) fn record_inbound_packet(&self, wire_frame_len: usize) {
+        self.metrics.record_packet(wire_frame_len);
     }
 
     pub async fn send(&self, event: NetEvent) -> Result<()> {
-        self.events
-            .send(event)
+        let permit = self
+            .events
+            .reserve()
             .await
             .map_err(|_| anyhow!("net event receiver dropped"))?;
         bbb_client_clock::replay::count(&bbb_client_clock::replay::NET_EVENTS_EMITTED);
+        permit.send(event);
         (self.wake)();
         Ok(())
     }

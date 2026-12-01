@@ -803,6 +803,13 @@ impl WorldStore {
             if let Some(player) = self.player_info_entry(uuid) {
                 return player.profile.name.clone();
             }
+            if let Some(profile) = self
+                .local_player_profile
+                .as_ref()
+                .filter(|profile| profile.uuid == uuid)
+            {
+                return profile.name.clone();
+            }
         }
 
         uuid.to_string()

@@ -854,14 +854,12 @@ impl PlatformEventLoopHooks for DesktopEventLoopHooks {
         &mut self,
         ctx: &mut SessionEventLoopContext,
         commands: &mut Vec<SimulationCommand>,
-        queued: &mut u64,
     ) {
         if let Some((generation, reload_locale, rx)) = self.pending_resource_reload.as_ref() {
             match rx.try_recv() {
                 Ok(prepared) => {
                     self.pending_resource_reload = None;
                     commands.extend(ctx.commit_prepared_reload(prepared));
-                    *queued += 2;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -877,7 +875,6 @@ impl PlatformEventLoopHooks for DesktopEventLoopHooks {
                         "background resource reload worker panicked".to_string(),
                     );
                     commands.push(SimulationCommand::ResourceReloadAck(Box::new(ack)));
-                    *queued += 1;
                 }
             }
         }

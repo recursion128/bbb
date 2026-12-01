@@ -968,28 +968,19 @@ fn publish_cached_archive(partial_path: &Path, archive_path: &Path, sha1: &str) 
             )
         })?;
     }
-    match std::fs::hard_link(partial_path, archive_path) {
-        Ok(()) => {
-            std::fs::remove_file(partial_path).with_context(|| {
-                format!(
-                    "remove published server pack staging file {}",
-                    partial_path.display()
-                )
-            })?;
-            Ok(false)
+    // Same-directory rename works on filesystems without hard-link support
+    // (such as exFAT) while matching Vanilla `HttpUtil.java:101-105`.
+    match std::fs::rename(partial_path, archive_path) {
+        Ok(()) => Ok(false),
+        Err(error) => {
+            if archive_path.exists() && validate_cached_archive(archive_path, sha1).is_ok() {
+                touch_cached_archive(archive_path);
+                let _ = std::fs::remove_file(partial_path);
+                return Ok(true);
+            }
+            Err(error)
+                .with_context(|| format!("publish server pack cache {}", archive_path.display()))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            validate_cached_archive(archive_path, sha1)?;
-            std::fs::remove_file(partial_path).with_context(|| {
-                format!(
-                    "remove raced server pack download {}",
-                    partial_path.display()
-                )
-            })?;
-            Ok(true)
-        }
-        Err(error) => Err(error)
-            .with_context(|| format!("publish server pack cache {}", archive_path.display())),
     }
 }
 

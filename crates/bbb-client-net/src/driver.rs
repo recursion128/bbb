@@ -148,6 +148,9 @@ pub async fn read_packet_or_eof_or_send_play_tick(
                 idle_deadline.on_fired(conn)?;
             }
             _ = tick.tick() => {
+                if let Some(slot) = conn.pending_carried_hotbar_slot_sync() {
+                    send_set_held_slot_command(conn, slot).await?;
+                }
                 let (id, payload) = packets::encode_play_client_tick_end();
                 conn.send_packet(id, &payload).await?;
             }
@@ -257,6 +260,9 @@ pub(crate) async fn read_packet_or_drive_connection_with_deadline(
             command = commands.recv() => {
                 match command {
                     Some(NetCommand::ClientTickEnd) => {
+                        if let Some(slot) = conn.pending_carried_hotbar_slot_sync() {
+                            send_set_held_slot_command(conn, slot).await?;
+                        }
                         send_client_tick_end(conn).await?;
                     }
                     Some(NetCommand::PlayerLoaded) => {

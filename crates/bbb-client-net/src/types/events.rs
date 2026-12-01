@@ -3,10 +3,12 @@ use std::sync::{
     Arc,
 };
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{
-    CustomPayload, CustomReportDetails, KnownPack, PlayClientbound, PlayerPositionUpdate,
-    RegistryData, ResourcePackPop, ResourcePackPush, ResourcePackResponseAction, ServerLinks,
-    ShowDialog, Transfer, UpdateEnabledFeatures, UpdateTags,
+    CustomPayload, CustomReportDetails, GameProfile, KnownPack, PlayClientbound,
+    PlayerPositionUpdate, RegistryData, ResourcePackPop, ResourcePackPush,
+    ResourcePackResponseAction, ServerLinks, ShowDialog, Transfer, UpdateEnabledFeatures,
+    UpdateTags,
 };
 use bbb_protocol::{ComponentStyle, StyledTextRun};
 use serde::{Deserialize, Serialize};
@@ -234,6 +236,11 @@ pub enum NetEvent {
     StateChanged {
         state: ConnectionState,
     },
+    /// Server-confirmed player profile from `ClientboundLoginFinishedPacket`
+    /// (Vanilla `ClientHandshakePacketListenerImpl.java:171-182`).
+    LoginFinished {
+        profile: GameProfile,
+    },
     /// RSA-4096 public keys acquired from the Minecraft Services key set.
     /// Property keys validate profile textures; certificate keys validate
     /// player profile keys before retaining remote chat sessions.
@@ -296,6 +303,12 @@ pub enum NetEvent {
     UpdateEnabledFeatures(UpdateEnabledFeatures),
     UpdateTags(UpdateTags),
     CustomPayload(CustomPayload),
+    /// Decoded `bbb:content_registry` configuration payload shared with the
+    /// session wire decoder so both consumers hold the same catalog.
+    ContentRegistry {
+        payload: CustomPayload,
+        registry: Arc<ContentRegistry>,
+    },
     CustomReportDetails(CustomReportDetails),
     ServerLinks(ServerLinks),
     Transfer(Transfer),
@@ -309,4 +322,8 @@ pub enum NetEvent {
     /// A decoded clientbound play packet; applied to canonical world state via
     /// `WorldStore::apply_play_packet`.
     Play(PlayClientbound),
+    /// Ordered gameplay events produced by a completed play packet bundle,
+    /// applied atomically inside a single client dispatch step
+    /// (Vanilla `ClientPacketListener.java:2441-2447`).
+    PlayBundle(Vec<NetEvent>),
 }

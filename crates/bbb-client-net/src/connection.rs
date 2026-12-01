@@ -51,6 +51,8 @@ pub struct RawConnection {
     last_inbound_at: WallMark,
     login_hello_sent: bool,
     serverbound_carried_hotbar_slot: Option<u8>,
+    received_held_hotbar_slot: Option<u8>,
+    last_wire_frame_len: usize,
     in_play_phase: bool,
     serverbound_play_ids: BTreeSet<i32>,
     pending_flush: bool,
@@ -106,6 +108,8 @@ impl RawConnection {
             last_inbound_at: WallMark::now(),
             login_hello_sent: false,
             serverbound_carried_hotbar_slot: None,
+            received_held_hotbar_slot: None,
+            last_wire_frame_len: 0,
             in_play_phase: false,
             serverbound_play_ids: BTreeSet::new(),
             pending_flush: false,
@@ -129,12 +133,16 @@ impl RawConnection {
     /// transition says so once.
     pub fn enter_play_phase(&mut self) {
         self.in_play_phase = true;
+        self.serverbound_carried_hotbar_slot = None;
+        self.received_held_hotbar_slot = None;
     }
 
     /// Records that the session left play (e.g. re-entering configuration) so
     /// subsequent configuration packets are not recorded as play-phase ids.
     pub fn exit_play_phase(&mut self) {
         self.in_play_phase = false;
+        self.serverbound_carried_hotbar_slot = None;
+        self.received_held_hotbar_slot = None;
     }
 
     /// Every distinct play-phase serverbound id this connection put on the
@@ -155,6 +163,29 @@ impl RawConnection {
 
     pub(crate) fn remember_serverbound_carried_hotbar_slot(&mut self, slot: u8) {
         self.serverbound_carried_hotbar_slot = Some(slot.min(8));
+        self.received_held_hotbar_slot = None;
+    }
+
+    pub(crate) fn observe_clientbound_held_hotbar_slot(&mut self, slot: u8) {
+        self.received_held_hotbar_slot = Some(slot.min(8));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn received_held_hotbar_slot(&self) -> Option<u8> {
+        self.received_held_hotbar_slot
+    }
+
+    pub(crate) fn clear_pending_received_held_hotbar_slot(&mut self) {
+        self.received_held_hotbar_slot = None;
+    }
+
+    /// Returns a server-selected hotbar slot that still differs from the last
+    /// transmitted `ServerboundSetCarriedItem` (Vanilla `MultiPlayerGameMode`
+    /// starts `carriedIndex` at 0 and sends updates from `ensureHasSentCarriedItem`).
+    pub(crate) fn pending_carried_hotbar_slot_sync(&self) -> Option<u8> {
+        let slot = self.received_held_hotbar_slot?;
+        let carried = self.serverbound_carried_hotbar_slot.unwrap_or(0);
+        (slot != carried).then_some(slot)
     }
 
     pub fn mark_login_hello_sent(&mut self) -> Result<()> {
@@ -255,6 +286,12 @@ impl RawConnection {
             self.read_buf.reserve(READ_BUF_RESERVE_BYTES);
             let read = self.stream.read_buf(&mut self.read_buf).await?;
             if read == 0 {
+                if !self.read_buf.is_empty() {
+                    return Err(anyhow!(
+                        "connection closed with truncated packet frame ({} trailing bytes)",
+                        self.read_buf.len()
+                    ));
+                }
                 return Ok(None);
             }
             self.last_inbound_at = WallMark::now();
@@ -277,6 +314,12 @@ impl RawConnection {
             self.read_buf.reserve(READ_BUF_RESERVE_BYTES);
             let read = self.read_socket_chunk_with_timeout().await?;
             if read == 0 {
+                if !self.read_buf.is_empty() {
+                    return Err(anyhow!(
+                        "connection closed with truncated packet frame ({} trailing bytes)",
+                        self.read_buf.len()
+                    ));
+                }
                 return Ok(None);
             }
             self.last_inbound_at = WallMark::now();
@@ -310,10 +353,12 @@ impl RawConnection {
     /// Decodes one packet that the transport has already read without waiting
     /// for more socket input.
     pub(crate) fn try_read_buffered_packet(&mut self) -> Result<Option<i32>> {
+        let before = self.read_buf.len();
         let id = self
             .decoder
             .try_read(&mut self.read_buf, self.compression_threshold)?;
         if id.is_some() {
+            self.last_wire_frame_len = before - self.read_buf.len();
             bbb_client_clock::replay::count(&bbb_client_clock::replay::NET_FRAMES_HANDED_OUT);
         }
         Ok(id)
@@ -321,6 +366,13 @@ impl RawConnection {
 
     pub(crate) fn payload(&self) -> &[u8] {
         self.decoder.payload()
+    }
+
+    /// Consumed wire-frame byte count for the most recently decoded packet,
+    /// including its VarInt length prefix and before decompression
+    /// (Vanilla `Varint21FrameDecoder.java:56-58`).
+    pub(crate) fn last_wire_frame_len(&self) -> usize {
+        self.last_wire_frame_len
     }
 
     /// Gracefully shuts down and drops the underlying transport stream,
@@ -460,5 +512,76 @@ mod tests {
             .await
             .expect_err("silent peer must trigger post-connect read timeout");
         assert!(err.to_string().contains("timed out"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn eof_with_truncated_frame_errors_while_clean_boundary_returns_none() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+
+        // Clean close at frame boundary returns Ok(None).
+        let client_stream = TcpStream::connect(address).await.unwrap();
+        let (mut server_stream, _) = listener.accept().await.unwrap();
+        let mut client = RawConnection::from_stream(client_stream, None);
+        server_stream.shutdown().await.unwrap();
+        drop(server_stream);
+        assert!(client.read_packet_or_eof().await.unwrap().is_none());
+
+        // Truncated VarInt length prefix (continuation bit set, no following byte).
+        let client_stream = TcpStream::connect(address).await.unwrap();
+        let (mut server_stream, _) = listener.accept().await.unwrap();
+        let mut client = RawConnection::from_stream(client_stream, None);
+        server_stream.write_all(&[0x80]).await.unwrap();
+        server_stream.shutdown().await.unwrap();
+        drop(server_stream);
+        let err = client
+            .read_packet_or_eof()
+            .await
+            .expect_err("truncated length prefix must fail");
+        assert!(err.to_string().contains("truncated packet frame"), "{err:#}");
+
+        // Truncated packet body (declares 5 bytes, sends only 2) via untimed reader.
+        let client_stream = TcpStream::connect(address).await.unwrap();
+        let (mut server_stream, _) = listener.accept().await.unwrap();
+        let mut client = RawConnection::from_stream(client_stream, None);
+        server_stream.write_all(&[0x05, 0x01, 0x02]).await.unwrap();
+        server_stream.shutdown().await.unwrap();
+        drop(server_stream);
+        let err = client
+            .read_packet_id_or_eof_untimed()
+            .await
+            .expect_err("truncated frame body must fail");
+        assert!(err.to_string().contains("truncated packet frame"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn last_wire_frame_len_counts_compressed_frame_and_empty_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client_stream = TcpStream::connect(address).await.unwrap();
+        let (server_stream, _) = listener.accept().await.unwrap();
+        let mut client = RawConnection::from_stream(client_stream, Some(16));
+        let mut server = RawConnection::from_stream(server_stream, Some(16));
+
+        // Empty body still has wire bytes (length prefix + data_length=0 + packet id).
+        server.send_packet(0x00, &[]).await.unwrap();
+        server.flush().await.unwrap();
+        let (id, payload) = client.read_packet().await.unwrap();
+        assert_eq!(id, 0x00);
+        assert!(payload.is_empty());
+        assert_eq!(client.last_wire_frame_len(), 3);
+
+        // Highly compressible body reports compressed wire size, not decompressed payload size.
+        let repetitive = vec![b'A'; 4096];
+        server.send_packet(0x01, &repetitive).await.unwrap();
+        server.flush().await.unwrap();
+        let (id, payload) = client.read_packet().await.unwrap();
+        assert_eq!(id, 0x01);
+        assert_eq!(payload.len(), 4096);
+        assert!(
+            client.last_wire_frame_len() < 128,
+            "expected compressed wire frame length, got {}",
+            client.last_wire_frame_len()
+        );
     }
 }

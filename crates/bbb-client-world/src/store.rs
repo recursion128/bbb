@@ -388,6 +388,10 @@ pub struct WorldStore {
     /// It is process configuration rather than server-owned snapshot state.
     #[serde(skip)]
     pub(crate) local_player_profile_id: Option<uuid::Uuid>,
+    /// Server-confirmed local player profile from `ClientboundLoginFinishedPacket`
+    /// (`ClientHandshakePacketListenerImpl.java:171-182`).
+    #[serde(skip)]
+    pub(crate) local_player_profile: Option<bbb_protocol::packets::GameProfile>,
     /// Previous local-player pose endpoint used by render interpolation. It is
     /// runtime client state rather than serialized canonical wire state.
     #[serde(skip)]
@@ -432,7 +436,7 @@ impl WorldStore {
         self.mod_custom_payloads.drain(..)
     }
 
-    pub(crate) fn set_content_registry(&mut self, registry: Arc<ContentRegistry>) {
+    pub fn set_content_registry(&mut self, registry: Arc<ContentRegistry>) {
         let wrapped = crate::registries::state::SessionContentRegistry(Arc::clone(&registry));
         self.content_registry = wrapped.clone();
         self.registries.content_registry = wrapped;

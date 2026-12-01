@@ -602,10 +602,7 @@ mod tests {
 
     #[test]
     fn registered_entity_rig_publishes_its_texture() {
-        use bbb_protocol::content_registry::{
-            ContentRegistryBuilder, ModEntityRegistration, BBB_CONTENT_REGISTRY_CHANNEL,
-        };
-        use bbb_protocol::packets::{CustomPayload, CustomPayloadBody};
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModEntityRegistration};
 
         let mut builder = ContentRegistryBuilder::new();
         builder.register_entity(ModEntityRegistration {
@@ -614,12 +611,7 @@ mod tests {
             ..Default::default()
         });
         let mut world = WorldStore::new();
-        world.apply_custom_payload(CustomPayload {
-            id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-            payload: CustomPayloadBody::Unknown {
-                raw_payload: builder.freeze().unwrap().encode_wire(),
-            },
-        });
+        world.set_content_registry(std::sync::Arc::new(builder.freeze().unwrap()));
         let mut runtime = NativeEntityVariantTextureRuntime::new(None, Default::default());
         runtime.synchronize_with_uploader(&world, &mut TestUploader::default());
         assert!(runtime

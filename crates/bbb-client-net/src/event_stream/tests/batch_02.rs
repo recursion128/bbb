@@ -92,7 +92,12 @@ async fn play_local_player_state_packets_emit_matching_events_without_responses(
     assert!(
         matches!(event, NetEvent::Play(PlayClientbound::SetHeldSlot(update)) if update == held_slot)
     );
-    assert_eq!(stream.conn.serverbound_carried_hotbar_slot(), Some(5));
+    assert_eq!(stream.conn.received_held_hotbar_slot(), Some(5));
+    assert_eq!(
+        stream.conn.serverbound_carried_hotbar_slot(),
+        None,
+        "clientbound held slot must not suppress serverbound carried-slot synchronization"
+    );
 
     let invalid_held_slot = packets::SetHeldSlot { slot: 99 };
     stream
@@ -107,10 +112,11 @@ async fn play_local_player_state_packets_emit_matching_events_without_responses(
         matches!(event, NetEvent::Play(PlayClientbound::SetHeldSlot(update)) if update == invalid_held_slot)
     );
     assert_eq!(
-        stream.conn.serverbound_carried_hotbar_slot(),
+        stream.conn.received_held_hotbar_slot(),
         Some(5),
         "vanilla ignores invalid clientbound held slots"
     );
+    assert_eq!(stream.conn.serverbound_carried_hotbar_slot(), None);
 
     let spawn = packets::SetDefaultSpawnPosition {
         dimension: "minecraft:overworld".to_string(),
@@ -2168,12 +2174,17 @@ async fn configuration_content_registry_updates_play_decoder_and_resets_on_recon
 
     assert!(!stream.content_registry().is_vanilla_only());
     assert_eq!(stream.content_registry().blocks().len(), 1);
-    assert!(matches!(
-        events_rx.recv().await,
-        Some(NetEvent::CustomPayload(payload))
-            if payload.id == BBB_CONTENT_REGISTRY_CHANNEL
-                && matches!(payload.payload, CustomPayloadBody::Unknown { ref raw_payload } if *raw_payload == wire_bytes)
-    ));
+    match events_rx.recv().await {
+        Some(NetEvent::ContentRegistry { payload, registry }) => {
+            assert_eq!(payload.id, BBB_CONTENT_REGISTRY_CHANNEL);
+            assert!(matches!(
+                payload.payload,
+                CustomPayloadBody::Unknown { ref raw_payload } if *raw_payload == wire_bytes
+            ));
+            assert!(Arc::ptr_eq(&registry, stream.content_registry()));
+        }
+        other => panic!("expected shared NetEvent::ContentRegistry, got {other:?}"),
+    }
 
     let mod_state = registry.blocks()[0].first_state_id + 1;
     let block_update = packets::BlockUpdate {
@@ -2526,7 +2537,7 @@ async fn outbound_creative_slot_and_container_click_use_session_content_registry
         timeout(Duration::from_secs(1), events_rx.recv())
             .await
             .unwrap(),
-        Some(NetEvent::CustomPayload(_))
+        Some(NetEvent::ContentRegistry { .. })
     ));
     assert!(matches!(
         timeout(Duration::from_secs(1), events_rx.recv())
@@ -2625,4 +2636,110 @@ async fn outbound_creative_slot_and_container_click_use_session_content_registry
     assert_eq!(click_dec.read_var_i32().unwrap(), 8);
 
     driver.await.unwrap();
+}
+
+#[tokio::test]
+async fn completed_play_bundle_emits_one_atomic_event_and_syncs_server_held_slot_on_tick() {
+    let (client, mut server) = raw_connection_pair().await;
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    let (commands_tx, commands_rx) = mpsc::channel(16);
+    let mut stream = EventStreamContext {
+        session: ClientProtocolSession {
+            conn: client,
+            state: ConnectionState::Play,
+            player_position_state: PlayerPositionState::default(),
+            player_movement_flags: crate::session::PlayerMovementFlags::default(),
+            chunk_batch_size: ChunkBatchSizeCalculator::new(),
+            pending_teleports: 0,
+            server_cookies: BTreeMap::new(),
+            seen_code_of_conduct: false,
+            accepted_code_of_conduct_hash: None,
+            client_information: packets::ClientInformation::default(),
+            content_registry: Arc::clone(ContentRegistry::vanilla()),
+            #[cfg(not(target_arch = "wasm32"))]
+            play_tick: None,
+        },
+        events: NetEventSender::new(events_tx, || {}),
+        commands: commands_rx,
+    };
+    let options = ConnectionOptions {
+        address: "127.0.0.1:25565".to_string(),
+        host: "127.0.0.1".to_string(),
+        port: 25565,
+        websocket_gateway: None,
+        username: "tester".to_string(),
+        profile_id: uuid::Uuid::nil(),
+        timeout: Duration::from_secs(2),
+        server_resource_pack_policy: crate::ServerResourcePackPolicy::Decline,
+        accepted_code_of_conduct_hash: None,
+        client_information: packets::ClientInformation::default(),
+        available_known_packs: Vec::new(),
+    };
+    let driver = tokio::spawn(async move { drive_event_stream(&mut stream, &options).await });
+
+    // Send a 2-packet bundle delimited by BundleDelimiter: held slot 5 + health update.
+    server
+        .send_packet(ids::play::CLIENTBOUND_BUNDLE_DELIMITER, &[])
+        .await
+        .unwrap();
+    let mut held_slot_enc = Encoder::new();
+    held_slot_enc.write_var_i32(5);
+    server
+        .send_packet(ids::play::CLIENTBOUND_SET_HELD_SLOT, &held_slot_enc.into_inner())
+        .await
+        .unwrap();
+    let mut health_enc = Encoder::new();
+    health_enc.write_f32(18.0);
+    health_enc.write_var_i32(20);
+    health_enc.write_f32(5.0);
+    server
+        .send_packet(ids::play::CLIENTBOUND_SET_HEALTH, &health_enc.into_inner())
+        .await
+        .unwrap();
+    server
+        .send_packet(ids::play::CLIENTBOUND_BUNDLE_DELIMITER, &[])
+        .await
+        .unwrap();
+    server.flush().await.unwrap();
+
+    // All bundle members arrive together inside one NetEvent::PlayBundle.
+    let event = timeout(Duration::from_secs(1), events_rx.recv())
+        .await
+        .expect("completed bundle must emit one event")
+        .unwrap();
+    match event {
+        NetEvent::PlayBundle(events) => {
+            assert_eq!(events.len(), 2);
+            assert!(matches!(
+                events[0],
+                NetEvent::Play(PlayClientbound::SetHeldSlot(packets::SetHeldSlot { slot: 5 }))
+            ));
+            assert!(matches!(
+                events[1],
+                NetEvent::Play(PlayClientbound::SetHealth(_))
+            ));
+        }
+        other => panic!("expected NetEvent::PlayBundle, got {other:?}"),
+    }
+
+    // Normal play tick synchronizes the server-driven hotbar selection via ServerboundSetCarriedItem.
+    commands_tx.send(NetCommand::ClientTickEnd).await.unwrap();
+    commands_tx.send(NetCommand::Disconnect).await.unwrap();
+
+    let (packet_id, payload) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .expect("server-driven held slot should sync on play tick")
+        .unwrap();
+    assert_eq!(packet_id, ids::play::SERVERBOUND_SET_CARRIED_ITEM);
+    let mut dec = Decoder::new(&payload);
+    assert_eq!(dec.read_i16().unwrap(), 5);
+    assert!(dec.is_empty());
+
+    let (packet_id, _) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .expect("client tick end should follow")
+        .unwrap();
+    assert_eq!(packet_id, ids::play::SERVERBOUND_CLIENT_TICK_END);
+
+    driver.await.unwrap().unwrap();
 }

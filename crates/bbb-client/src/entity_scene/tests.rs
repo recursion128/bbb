@@ -1238,7 +1238,6 @@ use model_kinds_wolves_equines_and_hooks::VANILLA_PICK_TARGET_RENDER_MODEL_ENTIT
 fn modded_entity_resolves_data_driven_rig_and_enraged_slot_from_content_registry() {
     use bbb_protocol::content_registry::{
         ContentRegistry, ContentRegistryBuilder, ModEntityRegistration, ModSynchedFieldSpec,
-        BBB_CONTENT_REGISTRY_CHANNEL,
     };
     let mut builder = ContentRegistryBuilder::new();
     builder.register_entity(ModEntityRegistration {
@@ -1252,13 +1251,9 @@ fn modded_entity_resolves_data_driven_rig_and_enraged_slot_from_content_registry
         ..Default::default()
     });
     let registry = builder.freeze().expect("freeze demo content registry");
-    let raw_payload = registry.encode_wire();
 
     let mut world = WorldStore::new();
-    world.apply_custom_payload(bbb_protocol::packets::CustomPayload {
-        id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-        payload: bbb_protocol::packets::CustomPayloadBody::Unknown { raw_payload },
-    });
+    world.set_content_registry(std::sync::Arc::new(registry));
     let mod_type_id = ContentRegistry::entity_base_id();
     assert_eq!(
         world

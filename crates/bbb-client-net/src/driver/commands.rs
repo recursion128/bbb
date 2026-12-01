@@ -213,6 +213,7 @@ pub(crate) async fn send_player_abilities_command(
 
 pub(crate) async fn send_set_held_slot_command(conn: &mut RawConnection, slot: u8) -> Result<()> {
     let slot = slot.min(8);
+    conn.clear_pending_received_held_hotbar_slot();
     if conn.serverbound_carried_hotbar_slot() == Some(slot) {
         return Ok(());
     }

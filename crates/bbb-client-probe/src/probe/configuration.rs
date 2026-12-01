@@ -27,6 +27,9 @@ impl ProbeContext {
             ConfigurationPacketStep::CustomPayload(payload) => {
                 self.world.apply_custom_payload(payload);
             }
+            ConfigurationPacketStep::ContentRegistry { payload, registry } => {
+                self.world.apply_content_registry_payload(payload, registry);
+            }
             ConfigurationPacketStep::ResourcePackPush { update, action } => {
                 let pack_id = update.id;
                 self.world.apply_resource_pack_push(update);

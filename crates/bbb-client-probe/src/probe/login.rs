@@ -16,7 +16,8 @@ impl ProbeContext {
                 self.world
                     .apply_cookie_request(key, response_payload_present);
             }
-            LoginPacketStep::EnteredConfiguration => {
+            LoginPacketStep::EnteredConfiguration { profile } => {
+                self.world.set_local_player_profile(profile);
                 self.world.begin_registry_configuration();
                 self.world.clear_client_level();
             }

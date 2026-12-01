@@ -202,249 +202,42 @@ pub(in crate::runtime) fn drain_net_events_with_sinks_and_debug(
             }
         };
         drained += 1;
-        bbb_client_clock::replay::count(&bbb_client_clock::replay::NET_EVENTS_DRAINED);
-        if let NetEvent::Disconnected {
-            reason: Some(reason),
-        } = &event
-        {
-            if let Some(output) = remote_disconnect.as_deref_mut() {
-                if output.is_none() {
-                    *output = Some(reason.clone());
-                }
-            }
-        }
-
-        if matches!(&event, NetEvent::Disconnected { .. }) {
-            if let Some(sampler) = hud_debug_network_sampler.as_deref_mut() {
-                let (packets, _) = sampler.drain_inbound_metrics();
-                counters.packets_seen = counters.packets_seen.saturating_add(packets as usize);
-            }
-        }
-        if let Some(sampler) = hud_debug_network_sampler.as_deref_mut() {
-            sampler.record_net_event(&event);
-        }
-        if let Some(sampler) = hud_debug_tps_sampler.as_deref_mut() {
-            sampler.record_net_event(&event);
-        }
-        apply_control_projection_event(&event, counters);
-
         match event {
-            NetEvent::PlayerPosition { update } => {
-                let teleport_id = update.id;
-                let mut effects = NativePlayEffects {
-                    input,
-                    counters,
-                    net_commands,
-                    audio_events: &mut audio_events,
-                    particles: &mut particles,
-                    item_runtime,
-                    server_list: &mut server_list,
-                };
-                let _ = world.apply_play_packet(
-                    bbb_protocol::packets::PlayClientbound::PlayerPosition(update),
-                    level_event_sound_random,
-                    &mut effects,
-                );
-                match world.local_player_pose().map(|pose| pose.position_state()) {
-                    Some(state) => queue_connection_answer(
-                        net_commands,
-                        NetCommand::AcceptTeleport(AcceptTeleportCommand { teleport_id, state }),
-                    ),
-                    None => tracing::error!(
-                        teleport_id,
-                        "canonical player pose missing after position correction"
-                    ),
-                }
-            }
-            NetEvent::ClearDialog => {
-                world.apply_clear_dialog();
-            }
-            NetEvent::Play(packet) => {
-                let transferring = matches!(&packet, PlayClientbound::Transfer(_));
-                let player_rotation = matches!(&packet, PlayClientbound::PlayerRotation(_));
-                let prev_content_registry = std::sync::Arc::as_ptr(world.content_registry());
-                {
-                    let mut effects = NativePlayEffects {
+            NetEvent::PlayBundle(events) => {
+                for bundled in events {
+                    dispatch_single_net_event(
+                        bundled,
                         input,
+                        world,
                         counters,
                         net_commands,
-                        audio_events: &mut audio_events,
-                        particles: &mut particles,
+                        &mut audio_events,
+                        &mut particles,
                         item_runtime,
-                        server_list: &mut server_list,
-                    };
-                    // Other connection-owned leftovers (resource-pack replies)
-                    // are already handled by the event stream.
-                    let _ = world.apply_play_packet(packet, level_event_sound_random, &mut effects);
-                }
-                if std::sync::Arc::as_ptr(world.content_registry()) != prev_content_registry {
-                    if let Some(audio_events) = audio_events.as_deref_mut() {
-                        synchronize_audio_registries_from_world(world, audio_events);
-                    }
-                }
-                if player_rotation {
-                    match world.local_player_pose() {
-                        Some(pose) => queue_connection_answer(
-                            net_commands,
-                            NetCommand::AcknowledgePlayerRotation {
-                                y_rot: pose.y_rot,
-                                x_rot: pose.x_rot,
-                            },
-                        ),
-                        None => tracing::error!(
-                            "canonical player pose missing after rotation correction"
-                        ),
-                    }
-                }
-                if transferring {
-                    apply_transfer_session_teardown(world, &mut audio_events);
+                        &mut hud_debug_network_sampler,
+                        &mut hud_debug_tps_sampler,
+                        &mut server_list,
+                        &mut remote_disconnect,
+                        level_event_sound_random,
+                    );
                 }
             }
-            NetEvent::StartConfiguration => {
-                for acknowledgement in
-                    world.flush_delayed_chat_messages(crate::runtime::monotonic_millis())
-                {
-                    queue_chat_acknowledgement(net_commands, counters, acknowledgement);
-                }
-                let command = world.take_pending_player_chat_acknowledgement();
-                queue_connection_answer(
+            other => {
+                dispatch_single_net_event(
+                    other,
+                    input,
+                    world,
+                    counters,
                     net_commands,
-                    NetCommand::AcknowledgeConfiguration {
-                        pending_chat_acknowledgement: command,
-                    },
+                    &mut audio_events,
+                    &mut particles,
+                    item_runtime,
+                    &mut hud_debug_network_sampler,
+                    &mut hud_debug_tps_sampler,
+                    &mut server_list,
+                    &mut remote_disconnect,
+                    level_event_sound_random,
                 );
-                world.clear_client_level();
-                // Vanilla routes play reconfiguration through
-                // `Minecraft.clearClientLevel`, whose engine update stops the
-                // current sound generation.  Keep this on the explicit
-                // StartConfiguration edge: the initial login -> configuration
-                // transition has no prior ClientLevel and must not fabricate a
-                // backend stop.
-                if let Some(audio_events) = audio_events.as_deref_mut() {
-                    audio_events.stop_all_sounds();
-                }
-            }
-            NetEvent::StateChanged {
-                state: ConnectionState::Login,
-            } => {
-                // The preceding Connected event atomically installed the new
-                // connection session. Play reconfiguration reaches
-                // Configuration directly and retains CommonListenerCookie.
-            }
-            NetEvent::StateChanged {
-                state: ConnectionState::Configuration,
-            } => {
-                if world.level_info().is_some() {
-                    world.clear_client_level();
-                }
-                if let Some(p) = particles.as_mut() {
-                    p.engine.clear();
-                }
-                world.begin_registry_configuration();
-            }
-            NetEvent::FinishConfiguration => match world.finish_registry_configuration() {
-                Ok(()) => {
-                    if let Some(audio_events) = audio_events.as_deref_mut() {
-                        synchronize_audio_registries_from_world(world, audio_events);
-                    }
-                    queue_connection_answer(net_commands, NetCommand::FinishConfiguration);
-                }
-                Err(_) => {
-                    queue_connection_answer(net_commands, NetCommand::Disconnect);
-                }
-            },
-            NetEvent::ServicesPublicKeys {
-                profile_property_keys,
-                player_certificate_keys,
-            } => {
-                world.replace_services_public_keys(profile_property_keys, player_certificate_keys);
-            }
-            NetEvent::CookieRequest {
-                key,
-                response_payload_present,
-            } => {
-                world.apply_cookie_request(key, response_payload_present);
-            }
-            NetEvent::StoreCookie {
-                key,
-                payload_len,
-                stored_cookie_count,
-            } => {
-                world.apply_store_cookie(key, payload_len, stored_cookie_count);
-            }
-            NetEvent::CustomReportDetails(details) => {
-                world.apply_custom_report_details(details);
-            }
-            NetEvent::CustomPayload(update) => {
-                let prev_content_registry = std::sync::Arc::as_ptr(world.content_registry());
-                world.apply_custom_payload(update);
-                if std::sync::Arc::as_ptr(world.content_registry()) != prev_content_registry {
-                    if let Some(audio_events) = audio_events.as_deref_mut() {
-                        synchronize_audio_registries_from_world(world, audio_events);
-                    }
-                }
-            }
-            NetEvent::ServerLinks(links) => {
-                world.apply_server_links(links);
-            }
-            NetEvent::Transfer(transfer) => {
-                world.apply_transfer(transfer);
-                if let Some(p) = particles.as_mut() {
-                    p.engine.clear();
-                }
-                apply_transfer_session_teardown(world, &mut audio_events);
-            }
-            NetEvent::ResetChat => {
-                world.apply_reset_chat();
-            }
-            NetEvent::UpdateEnabledFeatures(update) => {
-                world.apply_update_enabled_features(update);
-            }
-            NetEvent::SelectKnownPacks {
-                known_packs,
-                selected_packs,
-            } => {
-                world.apply_select_known_packs(known_packs, selected_packs);
-            }
-            NetEvent::CodeOfConduct { text } => {
-                world.apply_code_of_conduct(text);
-            }
-            NetEvent::UpdateTags(update) => {
-                world.apply_update_tags(update);
-            }
-            NetEvent::ShowDialog(update) => {
-                world.apply_show_dialog(update);
-            }
-            NetEvent::ResourcePackPush(update) => {
-                world.apply_resource_pack_push(update);
-            }
-            NetEvent::ResourcePackPrompt { id } => world.request_resource_pack_consent(id),
-            NetEvent::ResourcePackResponse { id, action } => {
-                world.apply_resource_pack_response(id, action);
-            }
-            NetEvent::ResourcePackPop(update) => {
-                world.apply_resource_pack_pop(update);
-            }
-            NetEvent::RegistryData(update) => {
-                let registry = update.registry.clone();
-                world.record_registry_data(update);
-                if let Some(audio_events) = audio_events.as_deref_mut() {
-                    synchronize_audio_registry_from_world(world, audio_events, &registry);
-                }
-            }
-            NetEvent::Connected => {
-                let keep_resource_packs = world.last_transfer().is_some();
-                world.begin_connection_session(keep_resource_packs);
-                if let Some(store) = server_list.as_deref() {
-                    world.set_resource_pack_preference(store.pack_preference());
-                }
-            }
-            NetEvent::Disconnected { .. } => {}
-            NetEvent::StateChanged { .. }
-            | NetEvent::CompressionSet { .. }
-            | NetEvent::InboundMetrics(_)
-            | NetEvent::UnsupportedPacket { .. } => {
-                // Runtime/control projection events have no canonical world mutation here.
             }
         }
         let requests = world.screen_requests();
@@ -484,11 +277,302 @@ pub(in crate::runtime) fn drain_net_events_with_sinks_and_debug(
     if pending_resource_pack_prompt_refresh {
         input.refresh_resource_pack_prompt(world, item_runtime);
     }
+    bbb_client_clock::replay::add(
+        &bbb_client_clock::replay::NET_EVENTS_DRAINED,
+        drained as u64,
+    );
     if let Some(sampler) = hud_debug_network_sampler {
         let (packets, _) = sampler.drain_inbound_metrics();
         counters.packets_seen = counters.packets_seen.saturating_add(packets as usize);
     }
     drained
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_single_net_event(
+    event: NetEvent,
+    input: &mut crate::input::ClientInputState,
+    world: &mut WorldStore,
+    counters: &mut NetCounters,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    audio_events: &mut Option<&mut dyn AudioEventSink>,
+    particles: &mut Option<ParticleTarget<'_>>,
+    item_runtime: Option<&NativeItemRuntime>,
+    hud_debug_network_sampler: &mut Option<&mut HudDebugNetworkSampler>,
+    hud_debug_tps_sampler: &mut Option<&mut HudDebugTpsSampler>,
+    server_list: &mut Option<&mut ServerListPersistence>,
+    remote_disconnect: &mut Option<&mut Option<DisconnectReason>>,
+    level_event_sound_random: &mut LevelEventSoundRandomState,
+) {
+    if let NetEvent::Disconnected {
+        reason: Some(reason),
+    } = &event
+    {
+        if let Some(output) = remote_disconnect.as_deref_mut() {
+            if output.is_none() {
+                *output = Some(reason.clone());
+            }
+        }
+    }
+
+    if matches!(&event, NetEvent::Disconnected { .. }) {
+        if let Some(sampler) = hud_debug_network_sampler.as_deref_mut() {
+            let (packets, _) = sampler.drain_inbound_metrics();
+            counters.packets_seen = counters.packets_seen.saturating_add(packets as usize);
+        }
+    }
+    if let Some(sampler) = hud_debug_network_sampler.as_deref_mut() {
+        sampler.record_net_event(&event);
+    }
+    if let Some(sampler) = hud_debug_tps_sampler.as_deref_mut() {
+        sampler.record_net_event(&event);
+    }
+    apply_control_projection_event(&event, counters);
+
+    match event {
+        NetEvent::PlayBundle(events) => {
+            for bundled in events {
+                dispatch_single_net_event(
+                    bundled,
+                    input,
+                    world,
+                    counters,
+                    net_commands,
+                    audio_events,
+                    particles,
+                    item_runtime,
+                    hud_debug_network_sampler,
+                    hud_debug_tps_sampler,
+                    server_list,
+                    remote_disconnect,
+                    level_event_sound_random,
+                );
+            }
+        }
+        NetEvent::LoginFinished { profile } => {
+            world.set_local_player_profile(profile);
+        }
+        NetEvent::PlayerPosition { update } => {
+            let teleport_id = update.id;
+            let mut effects = NativePlayEffects {
+                input,
+                counters,
+                net_commands,
+                audio_events,
+                particles,
+                item_runtime,
+                server_list,
+            };
+            let _ = world.apply_play_packet(
+                bbb_protocol::packets::PlayClientbound::PlayerPosition(update),
+                level_event_sound_random,
+                &mut effects,
+            );
+            match world.local_player_pose().map(|pose| pose.position_state()) {
+                Some(state) => queue_connection_answer(
+                    net_commands,
+                    NetCommand::AcceptTeleport(AcceptTeleportCommand { teleport_id, state }),
+                ),
+                None => tracing::error!(
+                    teleport_id,
+                    "canonical player pose missing after position correction"
+                ),
+            }
+        }
+        NetEvent::ClearDialog => {
+            world.apply_clear_dialog();
+        }
+        NetEvent::Play(packet) => {
+            let transferring = matches!(&packet, PlayClientbound::Transfer(_));
+            let player_rotation = matches!(&packet, PlayClientbound::PlayerRotation(_));
+            {
+                let mut effects = NativePlayEffects {
+                    input,
+                    counters,
+                    net_commands,
+                    audio_events,
+                    particles,
+                    item_runtime,
+                    server_list,
+                };
+                // Other connection-owned leftovers (resource-pack replies)
+                // are already handled by the event stream.
+                let _ = world.apply_play_packet(packet, level_event_sound_random, &mut effects);
+            }
+            if player_rotation {
+                match world.local_player_pose() {
+                    Some(pose) => queue_connection_answer(
+                        net_commands,
+                        NetCommand::AcknowledgePlayerRotation {
+                            y_rot: pose.y_rot,
+                            x_rot: pose.x_rot,
+                        },
+                    ),
+                    None => tracing::error!(
+                        "canonical player pose missing after rotation correction"
+                    ),
+                }
+            }
+            if transferring {
+                apply_transfer_session_teardown(world, audio_events);
+            }
+        }
+        NetEvent::StartConfiguration => {
+            for acknowledgement in
+                world.flush_delayed_chat_messages(crate::runtime::monotonic_millis())
+            {
+                queue_chat_acknowledgement(net_commands, counters, acknowledgement);
+            }
+            let command = world.take_pending_player_chat_acknowledgement();
+            queue_connection_answer(
+                net_commands,
+                NetCommand::AcknowledgeConfiguration {
+                    pending_chat_acknowledgement: command,
+                },
+            );
+            world.clear_client_level();
+            // Vanilla routes play reconfiguration through
+            // `Minecraft.clearClientLevel`, whose engine update stops the
+            // current sound generation.  Keep this on the explicit
+            // StartConfiguration edge: the initial login -> configuration
+            // transition has no prior ClientLevel and must not fabricate a
+            // backend stop.
+            if let Some(audio_events) = audio_events.as_deref_mut() {
+                audio_events.stop_all_sounds();
+            }
+        }
+        NetEvent::StateChanged {
+            state: ConnectionState::Login,
+        } => {
+            // The preceding Connected event atomically installed the new
+            // connection session. Play reconfiguration reaches
+            // Configuration directly and retains CommonListenerCookie.
+        }
+        NetEvent::StateChanged {
+            state: ConnectionState::Configuration,
+        } => {
+            if world.level_info().is_some() {
+                world.clear_client_level();
+            }
+            if let Some(p) = particles.as_mut() {
+                p.engine.clear();
+            }
+            let prev_content_registry = std::sync::Arc::as_ptr(world.content_registry());
+            world.begin_registry_configuration();
+            if std::sync::Arc::as_ptr(world.content_registry()) != prev_content_registry {
+                if let Some(audio_events) = audio_events.as_deref_mut() {
+                    synchronize_audio_registries_from_world(world, audio_events);
+                }
+            }
+        }
+        NetEvent::FinishConfiguration => match world.finish_registry_configuration() {
+            Ok(()) => {
+                if let Some(audio_events) = audio_events.as_deref_mut() {
+                    synchronize_audio_registries_from_world(world, audio_events);
+                }
+                queue_connection_answer(net_commands, NetCommand::FinishConfiguration);
+            }
+            Err(_) => {
+                queue_connection_answer(net_commands, NetCommand::Disconnect);
+            }
+        },
+        NetEvent::ServicesPublicKeys {
+            profile_property_keys,
+            player_certificate_keys,
+        } => {
+            world.replace_services_public_keys(profile_property_keys, player_certificate_keys);
+        }
+        NetEvent::CookieRequest {
+            key,
+            response_payload_present,
+        } => {
+            world.apply_cookie_request(key, response_payload_present);
+        }
+        NetEvent::StoreCookie {
+            key,
+            payload_len,
+            stored_cookie_count,
+        } => {
+            world.apply_store_cookie(key, payload_len, stored_cookie_count);
+        }
+        NetEvent::CustomReportDetails(details) => {
+            world.apply_custom_report_details(details);
+        }
+        NetEvent::CustomPayload(update) => {
+            world.apply_custom_payload(update);
+        }
+        NetEvent::ContentRegistry { payload, registry } => {
+            let prev_content_registry = std::sync::Arc::as_ptr(world.content_registry());
+            world.apply_content_registry_payload(payload, registry);
+            if std::sync::Arc::as_ptr(world.content_registry()) != prev_content_registry {
+                if let Some(audio_events) = audio_events.as_deref_mut() {
+                    synchronize_audio_registries_from_world(world, audio_events);
+                }
+            }
+        }
+        NetEvent::ServerLinks(links) => {
+            world.apply_server_links(links);
+        }
+        NetEvent::Transfer(transfer) => {
+            world.apply_transfer(transfer);
+            if let Some(p) = particles.as_mut() {
+                p.engine.clear();
+            }
+            apply_transfer_session_teardown(world, audio_events);
+        }
+        NetEvent::ResetChat => {
+            world.apply_reset_chat();
+        }
+        NetEvent::UpdateEnabledFeatures(update) => {
+            world.apply_update_enabled_features(update);
+        }
+        NetEvent::SelectKnownPacks {
+            known_packs,
+            selected_packs,
+        } => {
+            world.apply_select_known_packs(known_packs, selected_packs);
+        }
+        NetEvent::CodeOfConduct { text } => {
+            world.apply_code_of_conduct(text);
+        }
+        NetEvent::UpdateTags(update) => {
+            world.apply_update_tags(update);
+        }
+        NetEvent::ShowDialog(update) => {
+            world.apply_show_dialog(update);
+        }
+        NetEvent::ResourcePackPush(update) => {
+            world.apply_resource_pack_push(update);
+        }
+        NetEvent::ResourcePackPrompt { id } => world.request_resource_pack_consent(id),
+        NetEvent::ResourcePackResponse { id, action } => {
+            world.apply_resource_pack_response(id, action);
+        }
+        NetEvent::ResourcePackPop(update) => {
+            world.apply_resource_pack_pop(update);
+        }
+        NetEvent::RegistryData(update) => {
+            let registry = update.registry.clone();
+            world.record_registry_data(update);
+            if let Some(audio_events) = audio_events.as_deref_mut() {
+                synchronize_audio_registry_from_world(world, audio_events, &registry);
+            }
+        }
+        NetEvent::Connected => {
+            let keep_resource_packs = world.last_transfer().is_some();
+            world.begin_connection_session(keep_resource_packs);
+            if let Some(store) = server_list.as_deref() {
+                world.set_resource_pack_preference(store.pack_preference());
+            }
+        }
+        NetEvent::Disconnected { .. } => {}
+        NetEvent::StateChanged { .. }
+        | NetEvent::CompressionSet { .. }
+        | NetEvent::InboundMetrics(_)
+        | NetEvent::UnsupportedPacket { .. } => {
+            // Runtime/control projection events have no canonical world mutation here.
+        }
+    }
 }
 
 fn apply_transfer_session_teardown(

@@ -1517,7 +1517,6 @@ impl WebEventLoopHooks {
         ctx: &mut SessionEventLoopContext,
         prepared: PreparedServerResourcePackReload,
         commands: &mut Vec<SimulationCommand>,
-        queued: &mut u64,
     ) {
         if self.pending_gpu_reload.is_some() {
             self.queued_prepared_reloads.push_back(prepared);
@@ -1531,7 +1530,6 @@ impl WebEventLoopHooks {
             }
             Err(ack_commands) => {
                 commands.extend(ack_commands);
-                *queued += 2;
             }
         }
     }
@@ -1542,8 +1540,7 @@ impl WebEventLoopHooks {
         prepared: PreparedServerResourcePackReload,
     ) {
         let mut commands = Vec::new();
-        let mut queued = 0;
-        self.stage_or_queue_prepared_reload(ctx, prepared, &mut commands, &mut queued);
+        self.stage_or_queue_prepared_reload(ctx, prepared, &mut commands);
         for command in commands {
             ctx.command_queue.push(command);
         }
@@ -1693,7 +1690,6 @@ impl PlatformEventLoopHooks for WebEventLoopHooks {
         &mut self,
         ctx: &mut SessionEventLoopContext,
         commands: &mut Vec<SimulationCommand>,
-        queued: &mut u64,
     ) {
         if let Some(request) = self
             .pack_controls
@@ -1730,14 +1726,13 @@ impl PlatformEventLoopHooks for WebEventLoopHooks {
         {
             if let Some(staged) = self.pending_gpu_reload.take() {
                 commands.extend(ctx.finish_staged_reload(staged));
-                *queued += 2;
             }
         }
         while self.pending_gpu_reload.is_none() {
             let Some(next) = self.queued_prepared_reloads.pop_front() else {
                 break;
             };
-            self.stage_or_queue_prepared_reload(ctx, next, commands, queued);
+            self.stage_or_queue_prepared_reload(ctx, next, commands);
         }
         if let Some(prepared) = self
             .pending_resource_reload
@@ -1745,7 +1740,7 @@ impl PlatformEventLoopHooks for WebEventLoopHooks {
             .and_then(|rx| rx.try_recv().ok())
         {
             self.pending_resource_reload = None;
-            self.stage_or_queue_prepared_reload(ctx, prepared, commands, queued);
+            self.stage_or_queue_prepared_reload(ctx, prepared, commands);
         }
         if POINTER_LOCK_ACQUIRED.with(|c| c.replace(false)) && dom_has_pointer_lock() {
             if !web_screen_is_open(&ctx.core.input) {

@@ -1382,12 +1382,15 @@ fn content_registry_payload_populates_custom_sound_events_and_allows_mod_finish_
         state: ConnectionState::Configuration,
     })
     .unwrap();
-    tx.try_send(NetEvent::CustomPayload(CustomPayload {
-        id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-        payload: CustomPayloadBody::Unknown {
-            raw_payload: registry.encode_wire(),
+    tx.try_send(NetEvent::ContentRegistry {
+        payload: CustomPayload {
+            id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
+            payload: CustomPayloadBody::Unknown {
+                raw_payload: registry.encode_wire(),
+            },
         },
-    }))
+        registry: std::sync::Arc::new(registry),
+    })
     .unwrap();
     tx.try_send(NetEvent::FinishConfiguration).unwrap();
 

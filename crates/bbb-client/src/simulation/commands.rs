@@ -259,11 +259,12 @@ pub(crate) fn command_queue(wake: Arc<LoopWake>) -> (CommandQueue, CommandInbox)
 impl CommandQueue {
     /// Queues `command` for the next step; `false` once the loop is gone.
     pub(crate) fn push(&self, command: SimulationCommand) -> bool {
+        replay::count(&replay::COMMANDS_QUEUED);
         if self.sender.send(command).is_err() {
+            replay::COMMANDS_QUEUED.fetch_sub(1, Ordering::AcqRel);
             return false;
         }
         self.pending.fetch_add(1, Ordering::AcqRel);
-        replay::count(&replay::COMMANDS_QUEUED);
         self.wake.wake();
         true
     }
@@ -271,17 +272,18 @@ impl CommandQueue {
 
 impl CommandInbox {
     /// Takes every queued command in FIFO order. The returned count is the
-    /// lockstep queue counter to publish once these commands are applied.
+    /// exact number of channel commands drained, to add to `COMMANDS_APPLIED`
+    /// after applying them.
     pub(crate) fn drain(&self) -> (Vec<SimulationCommand>, u64) {
         self.wake.rearm();
-        let queued = replay::get(&replay::COMMANDS_QUEUED);
         let commands = self
             .receiver
             .iter()
             .flat_map(|receiver| receiver.try_iter())
             .collect::<Vec<_>>();
+        let drained = commands.len() as u64;
         self.pending.fetch_sub(commands.len(), Ordering::AcqRel);
-        (commands, queued)
+        (commands, drained)
     }
 
     pub(crate) fn close(&mut self) {

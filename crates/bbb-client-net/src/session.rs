@@ -68,7 +68,9 @@ pub enum LoginPacketStep {
         key: String,
         response_payload_present: bool,
     },
-    EnteredConfiguration,
+    EnteredConfiguration {
+        profile: packets::GameProfile,
+    },
     Unknown {
         packet_id: i32,
         len: usize,
@@ -80,6 +82,10 @@ pub enum LoginPacketStep {
 pub enum ConfigurationPacketStep {
     Finish,
     CustomPayload(CustomPayload),
+    ContentRegistry {
+        payload: CustomPayload,
+        registry: Arc<ContentRegistry>,
+    },
     ResourcePackPush {
         update: packets::ResourcePackPush,
         action: Option<ResourcePackResponseAction>,
@@ -308,7 +314,7 @@ impl ClientProtocolSession {
                     response_payload_present: payload_present,
                 })
             }
-            LoginClientbound::LoginFinished { .. } => {
+            LoginClientbound::LoginFinished { profile } => {
                 let (id, payload) = packets::encode_login_acknowledged();
                 self.conn.send_packet(id, &payload).await?;
                 self.state = ConnectionState::Configuration;
@@ -321,7 +327,7 @@ impl ClientProtocolSession {
 
                 let (id, payload) = packets::encode_client_information(&self.client_information)?;
                 self.conn.send_packet(id, &payload).await?;
-                Ok(LoginPacketStep::EnteredConfiguration)
+                Ok(LoginPacketStep::EnteredConfiguration { profile })
             }
             LoginClientbound::Unknown { packet_id, len } => {
                 Ok(LoginPacketStep::Unknown { packet_id, len })
@@ -350,7 +356,12 @@ impl ClientProtocolSession {
                     if let CustomPayloadBody::Unknown { raw_payload } = &update.payload {
                         let decoded = ContentRegistry::decode_wire(raw_payload)
                             .context("decode bbb:content_registry configuration payload")?;
-                        self.content_registry = Arc::new(decoded);
+                        let registry = Arc::new(decoded);
+                        self.content_registry = Arc::clone(&registry);
+                        return Ok(ConfigurationPacketStep::ContentRegistry {
+                            payload: update,
+                            registry,
+                        });
                     }
                 }
                 Ok(ConfigurationPacketStep::CustomPayload(update))
@@ -572,8 +583,7 @@ impl ClientProtocolSession {
 
     pub fn observe_play_set_held_slot(&mut self, slot: i32) {
         if (0..=8).contains(&slot) {
-            self.conn
-                .remember_serverbound_carried_hotbar_slot(slot as u8);
+            self.conn.observe_clientbound_held_hotbar_slot(slot as u8);
         }
     }
 

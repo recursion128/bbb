@@ -335,9 +335,7 @@ mod tests {
 
     #[test]
     fn dynamic_lights_respects_content_registry_entity_color() {
-        use bbb_protocol::content_registry::{
-            ContentRegistryBuilder, ModEntityRegistration, BBB_CONTENT_REGISTRY_CHANNEL,
-        };
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModEntityRegistration};
         let mut builder = ContentRegistryBuilder::new();
         builder.register_entity(ModEntityRegistration {
             resource_id: "bbb_demo:azure_wisp".to_string(),
@@ -360,12 +358,7 @@ mod tests {
             .id;
 
         let mut world = WorldStore::new();
-        world.apply_custom_payload(bbb_protocol::packets::CustomPayload {
-            id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
-            payload: bbb_protocol::packets::CustomPayloadBody::Unknown {
-                raw_payload: registry.encode_wire(),
-            },
-        });
+        world.set_content_registry(std::sync::Arc::new(registry));
         world.apply_add_entity(bbb_protocol::packets::AddEntity {
             id: 201,
             uuid: uuid::Uuid::from_u128(201),

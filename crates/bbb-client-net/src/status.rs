@@ -13,13 +13,16 @@ use crate::{
 pub async fn status_ping(address: &str) -> Result<StatusPing> {
     let (host, port) = split_host_port(address)?;
     let mut conn = RawConnection::connect(address, None).await?;
+    // Vanilla `ServerStatusPinger.java:56-62,157` dials the SRV-resolved target
+    // but sends the original logical host and port in the status handshake.
+    status_ping_on_connection(&mut conn, &host, port).await
+}
 
-    let (handshake_host, handshake_port) = conn
-        .srv_redirect
-        .as_ref()
-        .map_or((host.as_str(), port), |(redirect_host, redirect_port)| {
-            (redirect_host.as_str(), *redirect_port)
-        });
+async fn status_ping_on_connection(
+    conn: &mut RawConnection,
+    handshake_host: &str,
+    handshake_port: u16,
+) -> Result<StatusPing> {
     let (id, payload) =
         packets::encode_handshake(handshake_host, handshake_port, ClientIntent::Status)?;
     conn.send_packet(id, &payload).await?;
@@ -175,5 +178,65 @@ mod tests {
             assert!(error.to_string().contains(expected), "{error:#}");
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn status_ping_sends_logical_address_instead_of_srv_redirect_target() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut connection = RawConnection::from_stream(stream, None);
+
+            let (packet_id, payload) = connection.read_packet().await.unwrap();
+            assert_eq!(packet_id, ids::handshake::SERVERBOUND_CLIENT_INTENTION);
+            let mut decoder = Decoder::new(&payload);
+            assert_eq!(decoder.read_var_i32().unwrap(), PROTOCOL_VERSION);
+            assert_eq!(decoder.read_string(255).unwrap(), "play.example.invalid");
+            assert_eq!(decoder.read_u16().unwrap(), 25565);
+            assert_eq!(decoder.read_var_i32().unwrap(), ClientIntent::Status as i32);
+            assert!(decoder.is_empty());
+
+            let (packet_id, _) = connection.read_packet().await.unwrap();
+            assert_eq!(packet_id, ids::status::SERVERBOUND_STATUS_REQUEST);
+
+            let mut response = Encoder::new();
+            response.write_string(r#"{"version":{"name":"26.1"}}"#);
+            connection
+                .stream
+                .write_all(&encode_packet(
+                    ids::status::CLIENTBOUND_STATUS_RESPONSE,
+                    &response.into_inner(),
+                ))
+                .await
+                .unwrap();
+
+            let (packet_id, payload) = connection.read_packet().await.unwrap();
+            assert_eq!(packet_id, ids::status::SERVERBOUND_PING_REQUEST);
+            connection
+                .stream
+                .write_all(&encode_packet(
+                    ids::status::CLIENTBOUND_PONG_RESPONSE,
+                    &payload,
+                ))
+                .await
+                .unwrap();
+        });
+
+        let client_stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut conn = RawConnection::from_boxed_stream(
+            Box::new(client_stream),
+            Some(("backend.example.internal".to_string(), address.port())),
+            None,
+        );
+        let result = timeout(
+            Duration::from_secs(2),
+            status_ping_on_connection(&mut conn, "play.example.invalid", 25565),
+        )
+        .await
+        .expect("status ping should not hang")
+        .unwrap();
+        assert_eq!(result.json, r#"{"version":{"name":"26.1"}}"#);
+        server.await.unwrap();
     }
 }

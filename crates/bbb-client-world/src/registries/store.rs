@@ -50,6 +50,12 @@ impl WorldStore {
     }
 
     pub fn begin_registry_configuration(&mut self) {
+        // Mirror `ClientProtocolSession`'s configuration lifecycle so a
+        // Vanilla-only reconfiguration that omits `bbb:content_registry` does
+        // not leave the world on a stale custom catalog.
+        self.set_content_registry(std::sync::Arc::clone(
+            bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        ));
         self.begin_known_pack_configuration();
         self.registries.pending = Some(PendingRegistryCollection::default());
     }

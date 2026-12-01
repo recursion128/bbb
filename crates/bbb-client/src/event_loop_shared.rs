@@ -944,7 +944,6 @@ pub(crate) trait PlatformEventLoopHooks {
         &mut self,
         ctx: &mut SessionEventLoopContext,
         commands: &mut Vec<SimulationCommand>,
-        queued: &mut u64,
     );
 
     fn step_simulation(
@@ -1143,16 +1142,16 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
             }
         }
         Event::AboutToWait => {
-            bbb_client_clock::replay::flag(&bbb_client_clock::replay::SIMULATION_IDLE, false);
+            bbb_client_clock::replay::begin_simulation_step();
             bbb_client_clock::replay::observe_virtual_clock();
             let now = bbb_client_clock::now();
-            let (commands, mut queued) = ctx.command_inbox.drain();
+            let (commands, drained_commands) = ctx.command_inbox.drain();
             let mut commands = pointer_input::resolve_control_pointer(
                 commands,
                 &ctx.renderer,
                 &mut ctx.state.event_cursor_position,
             );
-            hooks.collect_pre_step_commands(ctx, &mut commands, &mut queued);
+            hooks.collect_pre_step_commands(ctx, &mut commands);
             if !commands.is_empty() {
                 ctx.state.input_latency.applied(now);
             }
@@ -1224,7 +1223,10 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
                     hooks.on_published_generation(published_gen);
                 }
             }
-            bbb_client_clock::replay::set(&bbb_client_clock::replay::COMMANDS_APPLIED, queued);
+            bbb_client_clock::replay::add(
+                &bbb_client_clock::replay::COMMANDS_APPLIED,
+                drained_commands,
+            );
             if ctx.state.platform_exit_requested || !ctx.core.running() {
                 target.exit();
                 return;
@@ -1247,7 +1249,7 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
                 poll_when_uncapped,
                 poll_reload_interval,
             );
-            bbb_client_clock::replay::flag(&bbb_client_clock::replay::SIMULATION_IDLE, true);
+            bbb_client_clock::replay::end_simulation_step();
         }
         _ => {}
     }

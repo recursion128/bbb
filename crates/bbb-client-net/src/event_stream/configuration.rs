@@ -38,6 +38,13 @@ impl EventStreamContext {
             ConfigurationPacketStep::CustomPayload(update) => {
                 emit(&self.events, NetEvent::CustomPayload(update)).await?;
             }
+            ConfigurationPacketStep::ContentRegistry { payload, registry } => {
+                emit(
+                    &self.events,
+                    NetEvent::ContentRegistry { payload, registry },
+                )
+                .await?;
+            }
             ConfigurationPacketStep::ResourcePackPush { update, action } => {
                 let pack_id = update.id;
                 if should_forward_resource_pack_push(update.required, action) {

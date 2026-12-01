@@ -708,6 +708,7 @@ struct AsyncDynamicTextureEntry {
     state: AsyncDynamicTextureState,
     last_used: u64,
     delivery_pending: bool,
+    retried_after_cache_decode_failure: bool,
 }
 
 /// One bounded process owner for every remote profile texture request. Exact
@@ -843,6 +844,7 @@ impl AsyncDynamicTextureRuntime {
                 state: AsyncDynamicTextureState::Pending,
                 last_used: self.sequence,
                 delivery_pending: false,
+                retried_after_cache_decode_failure: false,
             },
         );
         self.pending_entries = self.pending_entries.saturating_add(1);
@@ -882,6 +884,7 @@ impl AsyncDynamicTextureRuntime {
             }
             self.pending_entries = self.pending_entries.saturating_sub(1);
 
+            let cache_hit_bytes = !result.from_network && result.png_bytes.is_ok();
             let decoded = result.png_bytes.and_then(|raw_bytes| {
                 let decoded = match key.kind {
                     DynamicTextureFetchKind::Skin => {
@@ -928,13 +931,31 @@ impl AsyncDynamicTextureRuntime {
                     }
                 }
                 Err(_) => {
-                    let entry = self
-                        .entries
-                        .get_mut(&key)
-                        .expect("failed dynamic texture entry");
-                    entry.state = AsyncDynamicTextureState::Failed;
-                    entry.delivery_pending = self.accepting_requests;
-                    self.failed_entries = self.failed_entries.saturating_add(1);
+                    let retry_from_network = {
+                        let entry = self
+                            .entries
+                            .get_mut(&key)
+                            .expect("failed dynamic texture entry");
+                        if cache_hit_bytes && !entry.retried_after_cache_decode_failure {
+                            entry.retried_after_cache_decode_failure = true;
+                            entry.state = AsyncDynamicTextureState::Pending;
+                            true
+                        } else {
+                            entry.state = AsyncDynamicTextureState::Failed;
+                            entry.delivery_pending = self.accepting_requests;
+                            false
+                        }
+                    };
+                    if retry_from_network {
+                        self.pending_entries = self.pending_entries.saturating_add(1);
+                        self.outbound_requests.push(DynamicTextureFetchRequest {
+                            kind: key.kind,
+                            url: key.identity,
+                            handle: key.handle,
+                        });
+                    } else {
+                        self.failed_entries = self.failed_entries.saturating_add(1);
+                    }
                 }
             }
         }
@@ -1366,6 +1387,40 @@ mod tests {
         assert_eq!(obs.resident_bytes, 0);
         assert_eq!(obs.resident_rejections, 1);
         assert_eq!(obs.peak_worker_result_bytes, image_bytes);
+    }
+
+    #[test]
+    fn corrupt_disk_cache_hit_retries_once_from_network_before_failing() {
+        let mut runtime = AsyncDynamicTextureRuntime::new(0);
+        let url = "https://textures.minecraft.net/texture/corrupt-cache-retry";
+        let valid_png = rgba_png(64, 64, |x, y| [x as u8, y as u8, 42, 255]);
+
+        assert!(runtime.queue_skin(0x88, url));
+        // Corrupt bytes returned from disk cache (from_network: false) must re-queue once.
+        let validated = fulfill_requests(&mut runtime, b"corrupt-cache", false);
+        assert!(validated.is_empty());
+        assert!(runtime.drain_skin_results().is_empty());
+        assert_eq!(runtime.observation().pending, 1);
+        assert_eq!(runtime.observation().failed, 0);
+
+        // Retry completes from network with valid PNG and publishes it for disk cache overwrite.
+        let validated = fulfill_requests(&mut runtime, &valid_png, true);
+        assert_eq!(validated, vec![(url.to_string(), valid_png)]);
+        let delivered = runtime.drain_skin_results();
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].skin.is_some());
+
+        // A second failure on the retry must mark failed instead of looping forever.
+        let bad_url = "https://textures.minecraft.net/texture/still-corrupt";
+        assert!(runtime.queue_skin(0x89, bad_url));
+        assert!(fulfill_requests(&mut runtime, b"corrupt-cache", false).is_empty());
+        assert_eq!(runtime.observation().pending, 1);
+        assert!(fulfill_requests(&mut runtime, b"still-corrupt", false).is_empty());
+        assert_eq!(runtime.observation().pending, 0);
+        assert_eq!(runtime.observation().failed, 1);
+        let delivered = runtime.drain_skin_results();
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].skin.is_none());
     }
 
     fn rgba_png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {

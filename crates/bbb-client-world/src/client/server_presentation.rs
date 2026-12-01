@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bbb_protocol::content_registry::{ContentRegistry, BBB_CONTENT_REGISTRY_CHANNEL};
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{
     CustomPayload as ProtocolCustomPayload, CustomPayloadBody as ProtocolCustomPayloadBody,
     CustomReportDetails as ProtocolCustomReportDetails, ResourcePackPop as ProtocolResourcePackPop,
@@ -264,24 +264,34 @@ impl WorldStore {
         self.seen_insecure_chat_warning = false;
     }
 
+    /// Installs a `bbb:content_registry` catalog decoded once by the session
+    /// owner and records the custom-payload presentation state.
+    pub fn apply_content_registry_payload(
+        &mut self,
+        packet: ProtocolCustomPayload,
+        registry: Arc<ContentRegistry>,
+    ) -> &CustomPayloadState {
+        self.counters.custom_payload_packets += 1;
+        self.set_content_registry(registry);
+        self.record_custom_payload_presentation(packet)
+    }
+
     pub fn apply_custom_payload(&mut self, packet: ProtocolCustomPayload) -> &CustomPayloadState {
         self.counters.custom_payload_packets += 1;
         if let ProtocolCustomPayloadBody::Unknown { raw_payload } = &packet.payload {
-            if packet.id == BBB_CONTENT_REGISTRY_CHANNEL {
-                match ContentRegistry::decode_wire(raw_payload) {
-                    Ok(registry) => self.set_content_registry(Arc::new(registry)),
-                    Err(error) => {
-                        self.record_apply_error("content_registry", error.to_string());
-                    }
-                }
-            } else {
-                while self.mod_custom_payloads.len() >= 256 {
-                    self.mod_custom_payloads.pop_front();
-                }
-                self.mod_custom_payloads
-                    .push_back((packet.id.clone(), raw_payload.clone()));
+            while self.mod_custom_payloads.len() >= 256 {
+                self.mod_custom_payloads.pop_front();
             }
+            self.mod_custom_payloads
+                .push_back((packet.id.clone(), raw_payload.clone()));
         }
+        self.record_custom_payload_presentation(packet)
+    }
+
+    fn record_custom_payload_presentation(
+        &mut self,
+        packet: ProtocolCustomPayload,
+    ) -> &CustomPayloadState {
         let state = CustomPayloadState::from_packet(packet);
         if let Some(brand) = &state.brand {
             self.counters.custom_payload_brand_packets += 1;

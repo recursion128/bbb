@@ -423,6 +423,15 @@ impl WorldStore {
         self.local_player_profile_id = Some(profile_id);
     }
 
+    pub fn set_local_player_profile(&mut self, profile: bbb_protocol::packets::GameProfile) {
+        self.local_player_profile_id = Some(profile.uuid);
+        self.local_player_profile = Some(profile);
+    }
+
+    pub fn local_player_profile(&self) -> Option<&bbb_protocol::packets::GameProfile> {
+        self.local_player_profile.as_ref()
+    }
+
     pub fn local_player_profile_id(&self) -> Option<Uuid> {
         self.local_player_profile_id
     }

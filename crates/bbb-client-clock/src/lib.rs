@@ -183,14 +183,17 @@ pub mod replay {
     pub static NET_FRAMES_WRITTEN: AtomicU64 = AtomicU64::new(0);
     pub static NET_EVENTS_EMITTED: AtomicU64 = AtomicU64::new(0);
     pub static NET_EVENTS_DRAINED: AtomicU64 = AtomicU64::new(0);
-    /// Commands queued for the client loop, counted after they are sent.
+    /// Commands queued for the client loop, counted before they are enqueued.
     pub static COMMANDS_QUEUED: AtomicU64 = AtomicU64::new(0);
-    /// `COMMANDS_QUEUED` as the loop read it before draining and applying.
+    /// Commands drained from the queue and applied by the simulation loop.
     pub static COMMANDS_APPLIED: AtomicU64 = AtomicU64::new(0);
     pub static CLIENT_TICKS: AtomicU64 = AtomicU64::new(0);
     pub static FRAMES_RENDERED: AtomicU64 = AtomicU64::new(0);
     /// False while the loop runs a simulation step.
     pub static SIMULATION_IDLE: AtomicBool = AtomicBool::new(false);
+    /// Monotonic counter bumped at the start and end of every simulation step
+    /// so `status()` can detect reads that straddle a step boundary.
+    pub static SIMULATION_STEP_SEQ: AtomicU64 = AtomicU64::new(0);
     /// Virtual time the loop saw when it last started a step; behind
     /// `virtual_nanos` while a `sim.step` has not been picked up yet.
     pub static SIMULATION_SEEN_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -200,6 +203,12 @@ pub mod replay {
 
     pub fn count(counter: &AtomicU64) {
         counter.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn add(counter: &AtomicU64, delta: u64) {
+        if delta > 0 {
+            counter.fetch_add(delta, Ordering::AcqRel);
+        }
     }
 
     pub fn get(counter: &AtomicU64) -> u64 {
@@ -212,6 +221,19 @@ pub mod replay {
 
     pub fn flag(flag: &AtomicBool, value: bool) {
         flag.store(value, Ordering::Release);
+    }
+
+    /// Marks the start of one simulation step before draining queues or
+    /// observing the virtual clock.
+    pub fn begin_simulation_step() {
+        SIMULATION_IDLE.store(false, Ordering::SeqCst);
+        SIMULATION_STEP_SEQ.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Marks the end of one simulation step after all drained work is applied.
+    pub fn end_simulation_step() {
+        SIMULATION_STEP_SEQ.fetch_add(1, Ordering::SeqCst);
+        SIMULATION_IDLE.store(true, Ordering::SeqCst);
     }
 
     /// Called by the loop after clearing `SIMULATION_IDLE` and before reading
@@ -257,37 +279,109 @@ pub mod replay {
         }
     }
 
-    /// Loads follow the writers' release order (net read → emit → drain,
-    /// queue → apply → idle → render) so a quiescent answer is never built
-    /// from a stale earlier stage.
+    /// Captures a consistent progress snapshot across producer, simulation, and
+    /// render counters. Retries briefly if a simulation step or upstream queue
+    /// publication straddles the read, and marks the snapshot non-idle if
+    /// concurrent activity persists across retries.
     pub fn status() -> Status {
-        let net_frames_read = NET_FRAMES_READ.load(Ordering::Acquire);
-        let net_frames_written = NET_FRAMES_WRITTEN.load(Ordering::Acquire);
-        let net_events_emitted = NET_EVENTS_EMITTED.load(Ordering::Acquire);
-        let commands_queued = COMMANDS_QUEUED.load(Ordering::Acquire);
-        let net_events_drained = NET_EVENTS_DRAINED.load(Ordering::Acquire);
-        let commands_applied = COMMANDS_APPLIED.load(Ordering::Acquire);
-        let simulation_seen_nanos = SIMULATION_SEEN_NANOS.load(Ordering::Acquire);
-        let simulation_idle = SIMULATION_IDLE.load(Ordering::Acquire);
-        let client_ticks = CLIENT_TICKS.load(Ordering::Acquire);
-        let state_unrendered = STATE_UNRENDERED.load(Ordering::Acquire);
-        let render_work_pending = RENDER_WORK_PENDING.load(Ordering::Acquire);
-        Status {
-            // Last: the clock only moves forward, so a seen value equal to
-            // this one was current for the whole read.
-            virtual_nanos: super::VIRTUAL_NANOS.load(Ordering::Acquire),
-            net_frames_read,
-            net_frames_written,
-            net_events_emitted,
-            net_events_drained,
-            commands_queued,
-            commands_applied,
-            client_ticks,
-            frames_rendered: FRAMES_RENDERED.load(Ordering::Acquire),
-            simulation_seen_nanos,
-            simulation_idle,
-            state_unrendered,
-            render_work_pending,
+        const MAX_CONSISTENT_ATTEMPTS: usize = 8;
+        let mut last = None;
+        for _ in 0..MAX_CONSISTENT_ATTEMPTS {
+            let step_before = SIMULATION_STEP_SEQ.load(Ordering::SeqCst);
+            let virtual_nanos = super::VIRTUAL_NANOS.load(Ordering::SeqCst);
+            let net_frames_handed_out = NET_FRAMES_HANDED_OUT.load(Ordering::SeqCst);
+            let net_frames_read = NET_FRAMES_READ.load(Ordering::SeqCst);
+            let net_frames_written = NET_FRAMES_WRITTEN.load(Ordering::SeqCst);
+            let net_events_emitted = NET_EVENTS_EMITTED.load(Ordering::SeqCst);
+            let commands_queued = COMMANDS_QUEUED.load(Ordering::SeqCst);
+            let net_events_drained = NET_EVENTS_DRAINED.load(Ordering::SeqCst);
+            let commands_applied = COMMANDS_APPLIED.load(Ordering::SeqCst);
+            let simulation_seen_nanos = SIMULATION_SEEN_NANOS.load(Ordering::SeqCst);
+            let simulation_idle = SIMULATION_IDLE.load(Ordering::SeqCst);
+            let client_ticks = CLIENT_TICKS.load(Ordering::SeqCst);
+            let frames_rendered = FRAMES_RENDERED.load(Ordering::SeqCst);
+            let state_unrendered = STATE_UNRENDERED.load(Ordering::SeqCst);
+            let render_work_pending = RENDER_WORK_PENDING.load(Ordering::SeqCst);
+
+            let consistent = SIMULATION_STEP_SEQ.load(Ordering::SeqCst) == step_before
+                && super::VIRTUAL_NANOS.load(Ordering::SeqCst) == virtual_nanos
+                && NET_FRAMES_HANDED_OUT.load(Ordering::SeqCst) == net_frames_handed_out
+                && NET_EVENTS_EMITTED.load(Ordering::SeqCst) == net_events_emitted
+                && COMMANDS_QUEUED.load(Ordering::SeqCst) == commands_queued
+                && FRAMES_RENDERED.load(Ordering::SeqCst) == frames_rendered;
+
+            let snapshot = Status {
+                virtual_nanos,
+                net_frames_read,
+                net_frames_written,
+                net_events_emitted,
+                net_events_drained,
+                commands_queued,
+                commands_applied,
+                client_ticks,
+                frames_rendered,
+                simulation_seen_nanos,
+                simulation_idle,
+                state_unrendered,
+                render_work_pending,
+            };
+            if consistent {
+                return snapshot;
+            }
+            last = Some(snapshot);
+        }
+        let mut snapshot = last.expect("at least one status read attempt");
+        snapshot.simulation_idle = false;
+        snapshot
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::Mutex;
+
+        use super::*;
+
+        static REPLAY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+        fn reset_replay_counters() {
+            NET_FRAMES_HANDED_OUT.store(0, Ordering::SeqCst);
+            NET_FRAMES_READ.store(0, Ordering::SeqCst);
+            NET_FRAMES_WRITTEN.store(0, Ordering::SeqCst);
+            NET_EVENTS_EMITTED.store(0, Ordering::SeqCst);
+            NET_EVENTS_DRAINED.store(0, Ordering::SeqCst);
+            COMMANDS_QUEUED.store(0, Ordering::SeqCst);
+            COMMANDS_APPLIED.store(0, Ordering::SeqCst);
+            CLIENT_TICKS.store(0, Ordering::SeqCst);
+            FRAMES_RENDERED.store(0, Ordering::SeqCst);
+            SIMULATION_IDLE.store(false, Ordering::SeqCst);
+            SIMULATION_STEP_SEQ.store(0, Ordering::SeqCst);
+            SIMULATION_SEEN_NANOS.store(0, Ordering::SeqCst);
+            STATE_UNRENDERED.store(false, Ordering::SeqCst);
+            RENDER_WORK_PENDING.store(false, Ordering::SeqCst);
+            super::super::VIRTUAL_NANOS.store(0, Ordering::SeqCst);
+        }
+
+        #[test]
+        fn status_reports_quiescent_only_after_queued_work_is_applied_and_step_ends() {
+            let _guard = REPLAY_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            reset_replay_counters();
+
+            end_simulation_step();
+            assert!(status().simulation_quiescent());
+
+            // Pre-enqueue count prevents reporting quiescence before work is applied.
+            count(&COMMANDS_QUEUED);
+            assert!(!status().simulation_quiescent());
+
+            begin_simulation_step();
+            add(&COMMANDS_APPLIED, 1);
+            assert!(!status().simulation_quiescent());
+
+            end_simulation_step();
+            assert!(status().simulation_quiescent());
+            reset_replay_counters();
         }
     }
 }

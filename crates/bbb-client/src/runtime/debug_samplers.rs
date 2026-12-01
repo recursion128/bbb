@@ -69,6 +69,11 @@ impl HudDebugNetworkSampler {
             NetEvent::Play(bbb_protocol::packets::PlayClientbound::PongResponse(response)) => {
                 self.record_pong_response(response.time, wall_clock_millis_i64());
             }
+            NetEvent::PlayBundle(events) => {
+                for bundled in events {
+                    self.record_net_event(bundled);
+                }
+            }
             NetEvent::Disconnected { .. } => {
                 self.reset();
             }
@@ -249,6 +254,11 @@ impl HudDebugTpsSampler {
                 if sample.sample_type == RemoteDebugSampleType::TickTime =>
             {
                 self.record_debug_sample(&sample.sample);
+            }
+            NetEvent::PlayBundle(events) => {
+                for bundled in events {
+                    self.record_net_event(bundled);
+                }
             }
             NetEvent::Disconnected { .. } => {
                 self.reset();
