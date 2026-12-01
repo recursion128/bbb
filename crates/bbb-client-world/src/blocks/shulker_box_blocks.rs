@@ -84,6 +84,17 @@ impl ShulkerBoxFacing {
             _ => None,
         }
     }
+
+    pub(crate) fn step(self) -> [i32; 3] {
+        match self {
+            Self::Down => [0, -1, 0],
+            Self::Up => [0, 1, 0],
+            Self::North => [0, 0, -1],
+            Self::South => [0, 0, 1],
+            Self::West => [-1, 0, 0],
+            Self::East => [1, 0, 0],
+        }
+    }
 }
 
 /// Vanilla `ShulkerBoxBlockEntity.AnimationStatus`.
@@ -204,56 +215,97 @@ impl WorldStore {
     }
 
     /// Advances every tracked shulker box lid by `ticks` client ticks,
-    /// transcribing `ShulkerBoxBlockEntity.updateAnimation` (java:66-101):
-    /// `progressOld = progress`, then step `0.1` toward the status target —
-    /// `OPENING` latches `OPENED` at `1.0`, `CLOSING` latches `CLOSED` at
-    /// `0.0` (the neighbour updates and collided-entity pushes on those
-    /// transitions are server/physics side and not modelled). Entries whose
-    /// block is no longer a shulker box (destroyed or unloaded — vanilla
-    /// drops the block entity with the block/chunk) and entries fully at rest
-    /// closed are pruned so the tracker only holds animating or open lids.
+    /// transcribing `ShulkerBoxBlockEntity.updateAnimation`
+    /// (`ShulkerBoxBlockEntity.java:70-101`) and `moveCollidedEntities`
+    /// (`ShulkerBoxBlockEntity.java:112-132`): `progressOld = progress`, then
+    /// step `0.1` toward the status target — `OPENING` latches `OPENED` at
+    /// `1.0` and displaces intersecting non-spectator entities in the swept
+    /// volume, while `CLOSING` latches `CLOSED` at `0.0`. Entries whose block
+    /// is no longer a shulker box (destroyed or unloaded — vanilla drops the
+    /// block entity with the block/chunk) and entries fully at rest closed are
+    /// pruned so the tracker only holds animating or open lids.
     pub fn advance_shulker_box_lid_ticks(&mut self, ticks: u32) {
         if ticks == 0 || self.shulker_box_lids.is_empty() {
             return;
         }
+        let initial_len = self.shulker_box_lids.len();
         let mut lids = std::mem::take(&mut self.shulker_box_lids);
-        lids.retain(|lid| {
-            self.block_view(lid.pos)
-                .and_then(|probe| probe.block_name)
-                .and_then(shulker_box_color_for_block_name)
-                .is_some()
-        });
+        lids.retain(|lid| self.shulker_box_facing_at(lid.pos).is_some());
+        let pruned_before = lids.len() != initial_len;
+        self.shulker_box_lids = lids;
+        if pruned_before {
+            self.shulker_box_lid_index
+                .rebuild(&self.shulker_box_lids, |lid| lid.pos);
+        } else {
+            self.shulker_box_lid_index
+                .sync_if_stale(&self.shulker_box_lids, |lid| lid.pos);
+        }
+
         let steps = ticks.min(SHULKER_BOX_SATURATION_TICKS);
-        for lid in &mut lids {
-            for _ in 0..steps {
-                lid.o_progress = lid.progress;
-                match lid.status {
-                    ShulkerBoxAnimationStatus::Closed => lid.progress = 0.0,
-                    ShulkerBoxAnimationStatus::Opened => lid.progress = 1.0,
-                    ShulkerBoxAnimationStatus::Opening => {
-                        lid.progress += VANILLA_SHULKER_BOX_PROGRESS_STEP;
-                        if lid.progress >= 1.0 {
-                            lid.status = ShulkerBoxAnimationStatus::Opened;
-                            lid.progress = 1.0;
+        for _ in 0..steps {
+            for index in 0..self.shulker_box_lids.len() {
+                let (pos, progress_old, progress, opening_tick) = {
+                    let lid = &mut self.shulker_box_lids[index];
+                    lid.o_progress = lid.progress;
+                    let mut opening_tick = false;
+                    match lid.status {
+                        ShulkerBoxAnimationStatus::Closed => lid.progress = 0.0,
+                        ShulkerBoxAnimationStatus::Opened => lid.progress = 1.0,
+                        ShulkerBoxAnimationStatus::Opening => {
+                            lid.progress += VANILLA_SHULKER_BOX_PROGRESS_STEP;
+                            if lid.progress >= 1.0 {
+                                lid.status = ShulkerBoxAnimationStatus::Opened;
+                                lid.progress = 1.0;
+                            }
+                            opening_tick = true;
+                        }
+                        ShulkerBoxAnimationStatus::Closing => {
+                            lid.progress -= VANILLA_SHULKER_BOX_PROGRESS_STEP;
+                            if lid.progress <= 0.0 {
+                                lid.status = ShulkerBoxAnimationStatus::Closed;
+                                lid.progress = 0.0;
+                            }
                         }
                     }
-                    ShulkerBoxAnimationStatus::Closing => {
-                        lid.progress -= VANILLA_SHULKER_BOX_PROGRESS_STEP;
-                        if lid.progress <= 0.0 {
-                            lid.status = ShulkerBoxAnimationStatus::Closed;
-                            lid.progress = 0.0;
-                        }
+                    (lid.pos, lid.o_progress, lid.progress, opening_tick)
+                };
+                if opening_tick {
+                    if let Some(facing) = self.shulker_box_facing_at(pos) {
+                        self.move_entities_for_shulker_box_tick(
+                            pos,
+                            facing,
+                            progress_old,
+                            progress,
+                        );
                     }
                 }
             }
         }
-        lids.retain(|lid| {
+
+        let len_before_close_prune = self.shulker_box_lids.len();
+        self.shulker_box_lids.retain(|lid| {
             lid.status != ShulkerBoxAnimationStatus::Closed
                 || lid.progress > 0.0
                 || lid.o_progress > 0.0
         });
-        self.shulker_box_lid_index.rebuild(&lids, |lid| lid.pos);
-        self.shulker_box_lids = lids;
+        if self.shulker_box_lids.len() != len_before_close_prune {
+            self.shulker_box_lid_index
+                .rebuild(&self.shulker_box_lids, |lid| lid.pos);
+        }
+    }
+
+    fn shulker_box_facing_at(&self, pos: BlockPos) -> Option<ShulkerBoxFacing> {
+        let probe = self.block_view(pos)?;
+        let block_state = self.registries.block_state(probe.block_state_id)?;
+        shulker_box_color_for_block_name(&block_state.name)?;
+        // Vanilla `state.getValue(ShulkerBoxBlock.FACING)` (default `UP`).
+        Some(
+            block_state
+                .properties
+                .get("facing")
+                .and_then(|value| ShulkerBoxFacing::parse(value))
+                .unwrap_or(ShulkerBoxFacing::Up),
+        )
     }
 
     /// Vanilla `ShulkerBoxBlockEntity.getProgress(partialTick)`:
@@ -584,6 +636,104 @@ mod tests {
         assert_eq!(world.shulker_box_lid_states().len(), 1);
         world.apply_login(&login_packet());
         assert!(world.shulker_box_lid_states().is_empty());
+    }
+
+    #[test]
+    fn opening_shulker_box_lifts_local_player_and_clips_against_ceiling() {
+        let mut world = world_with_air_chunk();
+        let pos = BlockPos { x: 3, y: 4, z: 5 };
+        set_shulker_box(&mut world, pos, "minecraft:shulker_box", "up");
+        // Solid stone ceiling at y = 7 leaves 0.2 blocks headroom above a standing player at y = 5.0 (top 6.8).
+        set_block(&mut world, BlockPos { x: 3, y: 7, z: 5 }, "minecraft:stone", &[]);
+        world.local_player.pose = Some(crate::LocalPlayerPoseState {
+            position: bbb_protocol::packets::Vec3d {
+                x: 3.5,
+                y: 5.0,
+                z: 5.5,
+            },
+            on_ground: true,
+            ..Default::default()
+        });
+
+        send_block_event(&mut world, pos, 1, 1);
+        world.advance_shulker_box_lid_ticks(1);
+        let after_one = world.local_player_pose().unwrap();
+        assert!((after_one.position.y - 5.11).abs() < 1e-5, "y={}", after_one.position.y);
+
+        // Second opening tick lifts up to the stone ceiling at y = 7.0 (player feet at 5.20).
+        world.advance_shulker_box_lid_ticks(1);
+        let after_two = world.local_player_pose().unwrap();
+        assert!((after_two.position.y - 5.20).abs() < 1e-5, "y={}", after_two.position.y);
+
+        // Closing never displaces entities.
+        send_block_event(&mut world, pos, 1, 0);
+        world.advance_shulker_box_lid_ticks(1);
+        let after_close = world.local_player_pose().unwrap();
+        assert!((after_close.position.y - after_two.position.y).abs() < 1e-9);
+    }
+
+    #[test]
+    fn opening_shulker_box_skips_spectator_and_push_reaction_ignore_entities() {
+        let mut world = world_with_air_chunk();
+        world.apply_game_event(bbb_protocol::packets::GameEvent {
+            event_id: 3, // CHANGE_GAME_MODE
+            param: 3.0, // Spectator
+        });
+        let pos = BlockPos { x: 3, y: 4, z: 5 };
+        set_shulker_box(&mut world, pos, "minecraft:shulker_box", "up");
+        world.local_player.pose = Some(crate::LocalPlayerPoseState {
+            position: bbb_protocol::packets::Vec3d {
+                x: 3.5,
+                y: 5.0,
+                z: 5.5,
+            },
+            on_ground: false,
+            ..Default::default()
+        });
+
+        // Pushable pig and PushReaction.IGNORE text display both sit in the swept volume above the box.
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 100,
+            uuid: uuid::Uuid::from_u128(100),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PIG_ID,
+            position: bbb_protocol::packets::Vec3d {
+                x: 3.5,
+                y: 5.0,
+                z: 5.5,
+            },
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 101,
+            uuid: uuid::Uuid::from_u128(101),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_TEXT_DISPLAY_ID,
+            position: bbb_protocol::packets::Vec3d {
+                x: 3.5,
+                y: 5.05,
+                z: 5.5,
+            },
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+
+        send_block_event(&mut world, pos, 1, 1);
+        world.advance_shulker_box_lid_ticks(1);
+
+        // Spectator local player is excluded by Level.getEntities(null, aabb) (NO_SPECTATORS).
+        assert!((world.local_player_pose().unwrap().position.y - 5.0).abs() < 1e-9);
+        // Pushable pig moves up by 0.1 + 0.01 = 0.11.
+        let pig_y = world.probe_entity(100).unwrap().position.y;
+        assert!((pig_y - 5.11).abs() < 1e-5, "pig_y={pig_y}");
+        // TextDisplay has PushReaction.IGNORE and does not move.
+        let display_y = world.probe_entity(101).unwrap().position.y;
+        assert!((display_y - 5.05).abs() < 1e-9, "display_y={display_y}");
     }
 
     fn login_packet() -> bbb_protocol::packets::PlayLogin {

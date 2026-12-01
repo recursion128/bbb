@@ -589,6 +589,202 @@ impl WorldStore {
             }
         }
     }
+
+    /// Vanilla `ShulkerBoxBlockEntity.moveCollidedEntities`
+    /// (`ShulkerBoxBlockEntity.java:112-132`): displaces non-spectator entities
+    /// intersecting `Shulker.getProgressDeltaAabb` (`Shulker.java:250-263`)
+    /// along the shulker box's facing direction via `MoverType.SHULKER_BOX`.
+    pub(crate) fn move_entities_for_shulker_box_tick(
+        &mut self,
+        pos: BlockPos,
+        facing: crate::ShulkerBoxFacing,
+        progress_old: f32,
+        progress: f32,
+    ) {
+        let aabb = shulker_progress_delta_aabb(pos, facing, progress_old, progress);
+        let [step_x, step_y, step_z] = facing.step();
+        let displacement = [
+            (aabb.max[0] - aabb.min[0] + 0.01) * f64::from(step_x),
+            (aabb.max[1] - aabb.min[1] + 0.01) * f64::from(step_y),
+            (aabb.max[2] - aabb.min[2] + 0.01) * f64::from(step_z),
+        ];
+
+        // Vanilla `EntityGetter.getEntities(null, aabb)` (`EntityGetter.java:29-30`)
+        // filters with `EntitySelector.NO_SPECTATORS`.
+        let move_local_player = !self.local_player_is_spectator()
+            && self.local_player_pose().is_some_and(|pose| {
+                world_collision_boxes_intersect(aabb, self.local_player_bounds(pose))
+            });
+
+        let local_id = self.local_player_id();
+        let mut remote_ids = Vec::new();
+        for transform in self.entity_transforms() {
+            if local_id == Some(transform.id) {
+                continue;
+            }
+            if transform.entity_type_id == VANILLA_ENTITY_TYPE_PLAYER_ID
+                && self
+                    .player_info_entry(transform.uuid)
+                    .is_some_and(|info| info.is_spectator())
+            {
+                continue;
+            }
+            if entity_ignores_shulker_box_push(self, transform.id, transform.entity_type_id) {
+                continue;
+            }
+            let Some(relative) = self.probe_entity_pick_bounds(transform.id) else {
+                continue;
+            };
+            let bounds = WorldCollisionBox {
+                min: [
+                    transform.position.x + f64::from(relative.min[0]),
+                    transform.position.y + f64::from(relative.min[1]),
+                    transform.position.z + f64::from(relative.min[2]),
+                ],
+                max: [
+                    transform.position.x + f64::from(relative.max[0]),
+                    transform.position.y + f64::from(relative.max[1]),
+                    transform.position.z + f64::from(relative.max[2]),
+                ],
+            };
+            if world_collision_boxes_intersect(aabb, bounds) {
+                remote_ids.push(transform.id);
+            }
+        }
+
+        if move_local_player {
+            move_local_player_by_shulker_box(self, displacement);
+        }
+        for entity_id in remote_ids {
+            let _ = self.entities.with_transform_mut(entity_id, |transform| {
+                transform.position.x += displacement[0];
+                transform.position.y += displacement[1];
+                transform.position.z += displacement[2];
+            });
+        }
+    }
+}
+
+/// Vanilla `Shulker.getProgressDeltaAabb(1.0F, direction, progressOld, progress, pos.getBottomCenter())`
+/// (`Shulker.java:250-263`).
+fn shulker_progress_delta_aabb(
+    pos: BlockPos,
+    facing: crate::ShulkerBoxFacing,
+    progress_old: f32,
+    progress: f32,
+) -> WorldCollisionBox {
+    let [step_x, step_y, step_z] = facing.step();
+    let max_movement = f64::from(progress_old.max(progress));
+    let min_movement = f64::from(progress_old.min(progress));
+    let expand = [
+        f64::from(step_x) * max_movement,
+        f64::from(step_y) * max_movement,
+        f64::from(step_z) * max_movement,
+    ];
+    let contract = [
+        -f64::from(step_x) * (1.0 + min_movement),
+        -f64::from(step_y) * (1.0 + min_movement),
+        -f64::from(step_z) * (1.0 + min_movement),
+    ];
+    let mut min = [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)];
+    let mut max = [min[0] + 1.0, min[1] + 1.0, min[2] + 1.0];
+    for axis in 0..3 {
+        if expand[axis] < 0.0 {
+            min[axis] += expand[axis];
+        } else if expand[axis] > 0.0 {
+            max[axis] += expand[axis];
+        }
+        if contract[axis] < 0.0 {
+            min[axis] -= contract[axis];
+        } else if contract[axis] > 0.0 {
+            max[axis] -= contract[axis];
+        }
+    }
+    WorldCollisionBox { min, max }
+}
+
+fn entity_ignores_shulker_box_push(world: &WorldStore, entity_id: i32, entity_type_id: i32) -> bool {
+    if piston_entity_ignores_movement(entity_type_id) {
+        return true;
+    }
+    if entity_type_id == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ARMOR_STAND_ID {
+        return world
+            .entities
+            .metadata_byte(
+                entity_id,
+                crate::VANILLA_ARMOR_STAND_CLIENT_FLAGS_DATA_ID,
+                0,
+            )
+            .is_some_and(|flags| flags & crate::VANILLA_ARMOR_STAND_CLIENT_FLAG_MARKER != 0);
+    }
+    false
+}
+
+/// Vanilla `Entity.move(MoverType.SHULKER_BOX, delta)` (`Entity.java:723-781`).
+fn move_local_player_by_shulker_box(world: &mut WorldStore, mut requested: [f64; 3]) {
+    let Some(mut pose) = world.local_player.pose else {
+        return;
+    };
+    if let Some(id) = world.local_player_id {
+        if let Some(multiplier) = world
+            .entities
+            .consume_block_effect_stuck_speed_multiplier(id)
+        {
+            requested[0] *= multiplier.x;
+            requested[1] *= multiplier.y;
+            requested[2] *= multiplier.z;
+            pose.delta_movement = bbb_protocol::packets::Vec3d::default();
+        }
+    }
+    let margin = requested[0]
+        .abs()
+        .max(requested[1].abs())
+        .max(requested[2].abs())
+        + 2.0;
+    let entity_collision_targets = world
+        .entities
+        .client_movement_entity_collision_targets_in_aabb(
+            [
+                pose.position.x - margin,
+                pose.position.y - margin,
+                pose.position.z - margin,
+            ],
+            [
+                pose.position.x + margin,
+                pose.position.y + margin,
+                pose.position.z + margin,
+            ],
+        );
+    let step_height = super::super::local_player_movement::local_player_step_height(world);
+    let clipped = world.clip_local_player_collision_movement_with_piston_noclip(
+        pose,
+        requested,
+        step_height as f32,
+        world.local_player.shift_key_down,
+        &entity_collision_targets,
+        None,
+    );
+    let requested_len_sq =
+        requested[0] * requested[0] + requested[1] * requested[1] + requested[2] * requested[2];
+    let clipped_len_sq =
+        clipped[0] * clipped[0] + clipped[1] * clipped[1] + clipped[2] * clipped[2];
+    if clipped_len_sq > 1.0e-7 || requested_len_sq - clipped_len_sq < 1.0e-7 {
+        pose.position.x += clipped[0];
+        pose.position.y += clipped[1];
+        pose.position.z += clipped[2];
+    }
+    let x_collision = (requested[0] - clipped[0]).abs() >= 1.0e-5;
+    let z_collision = (requested[2] - clipped[2]).abs() >= 1.0e-5;
+    if x_collision {
+        pose.delta_movement.x = 0.0;
+    }
+    if z_collision {
+        pose.delta_movement.z = 0.0;
+    }
+    if requested[1] != 0.0 {
+        pose.on_ground = clipped[1] != requested[1] && requested[1] < 0.0;
+    }
+    world.local_player.pose = Some(pose);
 }
 
 #[derive(Debug, Clone, Copy)]

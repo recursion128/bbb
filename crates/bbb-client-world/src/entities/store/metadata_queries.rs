@@ -522,7 +522,7 @@ impl EntityStore {
         )
     }
 
-    pub(in crate::entities) fn metadata_byte(
+    pub(crate) fn metadata_byte(
         &self,
         id: i32,
         data_id: u8,
