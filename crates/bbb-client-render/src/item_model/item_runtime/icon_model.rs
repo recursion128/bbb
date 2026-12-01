@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use bbb_client_assets::{
     BlockModelDisplayContext, BlockModelDisplayTransform, BlockModelDisplayTransforms,

@@ -22,24 +22,6 @@ fn next(seed: &mut u64) -> u64 {
     *seed
 }
 
-fn fluid_box(height: u8) -> TerrainRenderShape {
-    let mut face_uvs = [[0, 0, 16, 16]; 6];
-    for face in [2, 3, 4, 5] {
-        face_uvs[face] = [0, 16 - height, 16, 16];
-    }
-    TerrainRenderShape::Box {
-        from: [0, 0, 0],
-        to: [16, height, 16],
-        face_present: [true; 6],
-        face_uvs,
-        face_uv_rotations: [0; 6],
-        face_shade: [true; 6],
-        face_light_emission: [0; 6],
-        face_cull: TerrainFace::ALL.map(Some),
-        face_transparency: [TerrainTransparency::OPAQUE; 6],
-    }
-}
-
 fn slab() -> TerrainRenderShape {
     TerrainRenderShape::Box {
         from: [0, 0, 0],
@@ -80,8 +62,7 @@ fn tints() -> [TerrainTint; 6] {
 }
 
 fn water(amount: u8, falling: bool) -> TerrainCell {
-    let height = ((amount as u16 * 16 + 4) / 9).clamp(1, 16) as u8;
-    TerrainCell::with_shape(TerrainMaterialClass::Fluid, 6, fluid_box(height))
+    TerrainCell::with_texture(TerrainMaterialClass::Fluid, 6)
         .with_fluid_render_data(
             TerrainFluid::new(TerrainFluidKind::Water, amount, falling),
             [6, 6, 7, 7, 7, 7],
@@ -184,7 +165,7 @@ fn golden_cell(kind: u64, light: TerrainLight) -> TerrainCell {
         17 => TerrainCell::with_texture(TerrainMaterialClass::Opaque, 2)
             .with_state_light(9, true)
             .with_fluid_overlay_neighbor(),
-        18 => TerrainCell::with_shape(TerrainMaterialClass::Fluid, 6, fluid_box(14))
+        18 => TerrainCell::with_texture(TerrainMaterialClass::Fluid, 6)
             .with_fluid_render_data(
                 TerrainFluid::new(TerrainFluidKind::Lava, 7, false),
                 [6, 6, 7, 7, 7, 7],
@@ -371,7 +352,7 @@ fn section_meshes_match_the_pre_rewrite_output_exactly() {
         [
             0x8df83aa33eb537aa,
             0x0b43077399437956,
-            0xbb657e6244902884,
+            0x2adf6883be3723e8,
             0x8908f668195b36a9,
         ]
     );
@@ -380,7 +361,7 @@ fn section_meshes_match_the_pre_rewrite_output_exactly() {
         [
             0x8df83aa33eb537aa,
             0x0b43077399437956,
-            0x251698e3a546e1ac,
+            0x71793d8f341c22e0,
             0x8908f668195b36a9,
         ]
     );
@@ -398,7 +379,7 @@ fn section_meshes_match_the_pre_rewrite_output_exactly() {
         [
             0x222b8e91b845a132,
             0xa2139958e83b3036,
-            0x52d50f996a6b5e18,
+            0x6dce87388ea6a5fc,
             0x8908f668195b36a9,
         ]
     );

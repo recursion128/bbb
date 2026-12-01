@@ -191,9 +191,10 @@ impl Renderer {
     ) {
         let clouds_were_visible = self.has_cloud_draws();
         let (pose_changed, sort_position_changed) = self.replace_camera_frame_inputs(camera);
-        if pose_changed {
-            self.resort_translucent_terrain_for_camera();
-        }
+        // Vanilla `LevelRenderer.compileSections` (`LevelRenderer.java:1005,1264`) schedules
+        // translucent section resorts every frame even when the camera is stationary so queued
+        // sections finish draining.
+        self.resort_translucent_terrain_for_camera();
         if entities_changed
             || (pose_changed
                 && self.pack.entity_model_texture_atlas.is_some()

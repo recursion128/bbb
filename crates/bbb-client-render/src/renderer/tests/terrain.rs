@@ -857,6 +857,46 @@ fn translucent_camera_resort_drains_block_boundary_work_over_updates() {
 }
 
 #[test]
+fn translucent_camera_resort_drains_while_camera_is_stationary() {
+    let Some(mut renderer) = crate::Renderer::new_offscreen(16, 16) else {
+        return;
+    };
+    let revisions = [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)];
+    renderer.synchronize_terrain_section_mesh_layer_refs(
+        5,
+        [(
+            chunk(0),
+            &revisions[..],
+            &translucent_layers(0..5),
+            [0.5, 32.5, -4.0],
+        )],
+    );
+    let owners: Vec<_> = (0..5).map(|section_y| section(0, section_y)).collect();
+    renderer.set_terrain_section_states(1, &visible(&owners, 1.0));
+
+    let fixed_frame = crate::RendererCameraFrame {
+        pose: Some(CameraPose {
+            position: [0.5, 32.5, 4.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        }),
+        ..crate::RendererCameraFrame::default()
+    };
+    let mut completed = 0;
+    for _ in 0..6 {
+        renderer.set_camera_frame(fixed_frame);
+        let resorts = renderer.counters().terrain_translucent_resort_owners;
+        assert!(resorts <= 1, "one resort per camera frame");
+        completed += resorts;
+    }
+    assert_eq!(
+        completed, 5,
+        "queued translucent resorts must keep draining even while the camera is stationary"
+    );
+}
+
+#[test]
 fn translucent_point_of_view_matches_section_coordinates() {
     let owner = TerrainSectionMeshOwner {
         chunk: TerrainChunkMeshOwner {

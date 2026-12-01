@@ -191,7 +191,7 @@ pub(super) struct ItemTextureState {
     pub(super) atlas: AtlasImage,
     pub(super) texture_indices: HashMap<String, u32>,
     pub(super) texture_ids: Vec<Arc<str>>,
-    pub(super) alpha_masks: Vec<SpriteAlphaMask>,
+    pub(super) alpha_masks: Vec<crate::item_render::SpriteAlphaFrames>,
     pub(super) fallback_index: u32,
     animation: Option<ItemTextureAnimation>,
 }
@@ -264,7 +264,7 @@ impl ItemTextureState {
             .sprites
             .iter()
             .zip(images)
-            .map(|(sprite, image)| sprite_alpha_mask(sprite, image))
+            .map(|(sprite, image)| sprite_alpha_frames(sprite, image))
             .collect::<Result<Vec<_>>>()?;
         let animation = ItemTextureAnimation::new(&atlas.layout, images)?;
         Ok(Self {
@@ -372,18 +372,20 @@ impl ItemTextureState {
         Some(item_uv_rect(&self.atlas.layout, sprite))
     }
 
-    /// Returns the immutable alpha silhouette built once with the atlas.
-    pub(super) fn alpha_mask(&self, texture_index: u32) -> Option<SpriteAlphaMask> {
+    /// Returns the immutable per-frame alpha masks built once with the atlas.
+    pub(super) fn alpha_mask(&self, texture_index: u32) -> Option<crate::item_render::SpriteAlphaFrames> {
         self.alpha_masks.get(texture_index as usize).cloned()
     }
 }
 
-fn sprite_alpha_mask(sprite: &AtlasSprite, image: &SpriteImage) -> Result<SpriteAlphaMask> {
-    let mut opaque = Vec::with_capacity((sprite.content.width * sprite.content.height) as usize);
-    opaque.resize(
-        (sprite.content.width * sprite.content.height) as usize,
-        false,
-    );
+/// Builds one alpha mask per unique animation frame so generated-item side faces follow
+/// Vanilla `ItemModelGenerator.getSideFaces` (`ItemModelGenerator.java:169`) without merging
+/// alternating silhouettes across frames.
+fn sprite_alpha_frames(
+    sprite: &AtlasSprite,
+    image: &SpriteImage,
+) -> Result<crate::item_render::SpriteAlphaFrames> {
+    let pixel_count = (sprite.content.width * sprite.content.height) as usize;
     let frame_indices = image
         .animation
         .as_ref()
@@ -395,6 +397,7 @@ fn sprite_alpha_mask(sprite: &AtlasSprite, image: &SpriteImage) -> Result<Sprite
                 .collect::<BTreeSet<_>>()
         })
         .unwrap_or_else(|| BTreeSet::from([0]));
+    let mut frames = Vec::with_capacity(frame_indices.len().max(1));
     for frame_index in frame_indices {
         let rgba = image.frame_rgba(frame_index).ok_or_else(|| {
             anyhow::anyhow!(
@@ -403,27 +406,23 @@ fn sprite_alpha_mask(sprite: &AtlasSprite, image: &SpriteImage) -> Result<Sprite
                 frame_index
             )
         })?;
-        for (pixel, alpha) in opaque
-            .iter_mut()
-            .zip(rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[3]))
-        {
-            *pixel |= alpha != 0;
-        }
+        let mut opaque = Vec::with_capacity(pixel_count);
+        opaque.extend(rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[3] != 0));
+        frames.push(SpriteAlphaMask::new(
+            sprite.content.width,
+            sprite.content.height,
+            opaque,
+        ));
     }
-    Ok(SpriteAlphaMask::new(
-        sprite.content.width,
-        sprite.content.height,
-        opaque,
-    ))
+    Ok(crate::item_render::SpriteAlphaFrames::new(frames))
 }
 
 pub(super) fn generated_icon_layers(
     model: &ItemCuboidModel,
-    model_tints: &HashMap<String, Vec<ItemTintSource>>,
+    tints: &[ItemTintSource],
     colormaps: Option<&TerrainColorMaps>,
     textures: &ItemTextureState,
 ) -> Option<Vec<ItemIconTextureLayer>> {
-    let tints = model_tints.get(&model.id);
     let mut layers = Vec::new();
     for layer_index in 0..ITEM_GENERATED_MAX_LAYERS {
         let Some(texture) = model.texture_slots.get(&format!("layer{layer_index}")) else {
@@ -435,7 +434,7 @@ pub(super) fn generated_icon_layers(
             translucent: texture.force_translucent
                 || textures.texture_has_translucent(texture_index),
             tint: tints
-                .and_then(|tints| tints.get(layer_index))
+                .get(layer_index)
                 .map(|tint| item_tint_source(tint, colormaps))
                 .unwrap_or(ItemIconTint::Static(ITEM_TINT_WHITE)),
         });
@@ -464,62 +463,6 @@ pub(super) fn first_icon_layer(
         translucent: force_translucent || textures.texture_has_translucent(texture_index),
         tint: ItemIconTint::Static(ITEM_TINT_WHITE),
     })
-}
-
-pub(super) fn model_tints_for_definition(
-    model: &ItemModelDefinition,
-) -> HashMap<String, Vec<ItemTintSource>> {
-    let mut tints = HashMap::new();
-    collect_model_tints(model, &mut tints);
-    tints
-}
-
-pub(super) fn collect_model_tints(
-    model: &ItemModelDefinition,
-    tints_by_model: &mut HashMap<String, Vec<ItemTintSource>>,
-) {
-    match model {
-        ItemModelDefinition::Empty | ItemModelDefinition::BundleSelectedItem => {}
-        ItemModelDefinition::Model { model, tints, .. } => {
-            tints_by_model
-                .entry(model.clone())
-                .or_insert_with(|| tints.clone());
-        }
-        ItemModelDefinition::Condition {
-            on_true, on_false, ..
-        } => {
-            collect_model_tints(on_true, tints_by_model);
-            collect_model_tints(on_false, tints_by_model);
-        }
-        ItemModelDefinition::RangeDispatch {
-            entries, fallback, ..
-        } => {
-            for entry in entries {
-                collect_model_tints(&entry.model, tints_by_model);
-            }
-            if let Some(fallback) = fallback {
-                collect_model_tints(fallback, tints_by_model);
-            }
-        }
-        ItemModelDefinition::Select {
-            cases, fallback, ..
-        } => {
-            for case in cases {
-                collect_model_tints(&case.model, tints_by_model);
-            }
-            if let Some(fallback) = fallback {
-                collect_model_tints(fallback, tints_by_model);
-            }
-        }
-        ItemModelDefinition::Composite { models, .. } => {
-            for model in models {
-                collect_model_tints(model, tints_by_model);
-            }
-        }
-        ItemModelDefinition::Special { base, .. } => {
-            tints_by_model.entry(base.clone()).or_default();
-        }
-    }
 }
 
 pub(super) fn item_tint_source_default_color(

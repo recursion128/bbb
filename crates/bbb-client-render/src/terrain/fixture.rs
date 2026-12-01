@@ -2,9 +2,7 @@
 //! interned into a block render table the production mesher reads.
 
 use super::{
-    block_table::{
-        fluid_shape_height, smooth_lit, TerrainBlockState, TerrainStateModel, TerrainStateVariants,
-    },
+    block_table::{smooth_lit, TerrainBlockState, TerrainStateModel, TerrainStateVariants},
     build_terrain_section_meshes, TerrainBlockRenderTable, TerrainCardinalLighting,
     TerrainChunkSnapshot, TerrainFluid, TerrainLight, TerrainMaterialClass, TerrainRenderShape,
     TerrainSectionMeshLayers, TerrainSkipRendering, TerrainTextureAtlas, TerrainTint,
@@ -191,10 +189,14 @@ impl TerrainCell {
     }
 
     pub(crate) fn block_state_and_model(&self) -> (TerrainBlockState, TerrainStateModel) {
-        let fluid_overlay =
-            self.fluid.is_some() && !matches!(self.material, TerrainMaterialClass::Fluid);
+        let fluid_overlay = self.fluid.is_some();
+        let surface_material = if matches!(self.material, TerrainMaterialClass::Fluid) {
+            TerrainMaterialClass::Empty
+        } else {
+            self.material
+        };
         let model = TerrainStateModel::new(
-            self.material,
+            surface_material,
             fluid_overlay,
             self.texture_indices,
             self.tint,
@@ -205,7 +207,7 @@ impl TerrainCell {
         let has_no_mesh = model.route == 0;
         let state = TerrainBlockState {
             model_offset_limits: [0.0; 2],
-            material: self.material,
+            material: surface_material,
             is_air: self.is_air,
             has_no_mesh,
             solid_render: self.solid_render,
@@ -217,7 +219,6 @@ impl TerrainCell {
             light_dampening: self.light_dampening,
             shade_brightness: self.shade_brightness,
             fluid: self.fluid,
-            fluid_shape_height: fluid_shape_height(&self.render_shape),
             fluid_texture_indices: self.fluid_texture_indices,
             fluid_overlay_texture_index: self.fluid_overlay_texture_index,
             fluid_overlay_neighbor: self.fluid_overlay_neighbor,

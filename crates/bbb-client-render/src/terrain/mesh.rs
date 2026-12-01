@@ -92,15 +92,9 @@ pub(super) fn build_section_mesh_layers(
         .or_else(|| snapshot.section_view(section_y))?;
     let atlas = table.atlas();
     let cardinal = snapshot.cardinal_lighting;
-    let biome_at = |position: BlockRenderPosition| lookup.biome_id(position);
-    let sample_quart_biome = |world_x: i32, qy: usize, world_z: i32| {
-        lookup.biome_id(BlockRenderPosition {
-            x: world_x,
-            y: section_min_y + (qy as i32) * 4,
-            z: world_z,
-        })
+    let sample_noise_biome = |quart_x: i32, quart_y: i32, quart_z: i32| {
+        lookup.noise_biome_id_at_quart(quart_x, quart_y, quart_z)
     };
-    let uniform_qy = lookup.quart_y_uniform_flags(section_min_y);
     thread_local! {
         static TINT_CACHE: std::cell::RefCell<SectionBiomeTintCache> =
             std::cell::RefCell::new(SectionBiomeTintCache::default());
@@ -108,14 +102,14 @@ pub(super) fn build_section_mesh_layers(
     TINT_CACHE.with_borrow_mut(|tint_cache| {
         tint_cache.begin_section(
             snapshot.chunk_x,
+            section_y,
             snapshot.chunk_z,
+            snapshot.biome_zoom_seed,
             table.biome_blend_radius(),
         );
         let mut tint_access = SectionTintAccess {
             cache: tint_cache,
-            uniform_qy,
-            sample_quart_biome: &sample_quart_biome,
-            fallback_biome_at: &biome_at,
+            sample_noise_biome: &sample_noise_biome,
         };
         for y in start_y..end_y {
             let world_y = snapshot.min_y + y as i32;
@@ -142,13 +136,11 @@ pub(super) fn build_section_mesh_layers(
                     if route == 0 {
                         continue;
                     }
-                    let quart_index = ((local_y >> 2) << 4) | ((z >> 2) << 2) | (x >> 2);
                     let cell = EmitCell {
                         state,
                         render: table.cell_render_in_section(
                             state,
                             model,
-                            center_view.biome_id_at(quart_index),
                             position,
                             &mut tint_access,
                         ),
@@ -266,13 +258,13 @@ fn emit_cell(
                 state.skip_rendering,
                 state.face_occlusion_shape_indices,
                 state.collision_full_block,
-                state.fluid,
+                None,
                 cell.light,
                 state.state_light_emission,
                 state.emissive_rendering,
                 face_tints,
                 model.texture_indices,
-                state.fluid_overlay_texture_index,
+                None,
                 atlas,
                 *from,
                 *to,
@@ -299,7 +291,7 @@ fn emit_cell(
                     state.skip_rendering,
                     state.face_occlusion_shape_indices,
                     state.collision_full_block,
-                    state.fluid,
+                    None,
                     cell.light,
                     state.state_light_emission,
                     state.emissive_rendering,
@@ -307,7 +299,7 @@ fn emit_cell(
                         render.shape_tint(element, face, model_box.tint[face])
                     }),
                     model_box.texture_indices,
-                    state.fluid_overlay_texture_index,
+                    None,
                     atlas,
                     model_box.from,
                     model_box.to,
@@ -467,6 +459,9 @@ fn emit_fluid_overlay(
     cardinal: super::TerrainCardinalLighting,
 ) {
     let state = cell.state;
+    let Some(fluid) = state.fluid else {
+        return;
+    };
     let face_cull = TerrainFace::ALL.map(Some);
     emit_box(
         out,
@@ -477,7 +472,7 @@ fn emit_fluid_overlay(
         TerrainSkipRendering::NONE,
         state.face_occlusion_shape_indices,
         false,
-        state.fluid,
+        Some(fluid),
         cell.light,
         state.state_light_emission,
         state.emissive_rendering,
@@ -786,30 +781,22 @@ impl<'a> TerrainChunkLookup<'a> {
         ))
     }
 
-    fn biome_id(&self, position: BlockRenderPosition) -> Option<i32> {
-        let chunk_slot = self.slot(position.x.div_euclid(16), position.z.div_euclid(16))?;
+    /// Vanilla `ChunkAccess.getNoiseBiome` (`ChunkAccess.java:427-433`).
+    fn noise_biome_id_at_quart(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<i32> {
+        let chunk_slot = self.slot(quart_x >> 2, quart_z >> 2)?;
         let snapshot = self.chunks[chunk_slot]?;
-        if !snapshot.contains_world_y(position.y) {
+        if snapshot.height == 0 {
             return None;
         }
-        let section_y = position.y.div_euclid(16);
+        let quart_min_y = snapshot.min_y >> 2;
+        let quart_max_y = (snapshot.min_y + snapshot.height as i32 - 1) >> 2;
+        let clamped_quart_y = quart_y.clamp(quart_min_y, quart_max_y);
+        let section_y = clamped_quart_y >> 2;
         let view = self.section_view_at(chunk_slot, snapshot, section_y)?;
-        let local_x = position.x.rem_euclid(16) as usize;
-        let local_y = position.y.rem_euclid(16) as usize;
-        let local_z = position.z.rem_euclid(16) as usize;
-        let quart_index = ((local_y >> 2) << 4) | ((local_z >> 2) << 2) | (local_x >> 2);
+        let quart_index = (((clamped_quart_y & 3) as usize) << 4)
+            | (((quart_z & 3) as usize) << 2)
+            | ((quart_x & 3) as usize);
         view.biome_id_at(quart_index)
-    }
-
-    fn quart_y_uniform_flags(&self, section_min_y: i32) -> [bool; 4] {
-        std::array::from_fn(|qy| {
-            let y0 = section_min_y + (qy as i32) * 4;
-            let y1 = y0 + 4;
-            self.chunks.iter().flatten().all(|snapshot| {
-                let top = snapshot.min_y + snapshot.height as i32;
-                !(snapshot.min_y > y0 && snapshot.min_y < y1) && !(top > y0 && top < y1)
-            })
-        })
     }
 }
 

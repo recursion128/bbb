@@ -96,7 +96,10 @@ pub use crate::entity_models::{
     ENTITY_FLAME_FIRE_1_SPRITE, ENTITY_FULL_BRIGHT_LIGHT_COORDS, ENTITY_SHADOW_TEXTURE_PATH,
     PLAYER_MODEL_PARTS_ALL_HIDDEN, PLAYER_MODEL_PARTS_ALL_VISIBLE,
 };
-pub use crate::generated_item::{bake_generated_item_quads, ItemSpriteRect, SpriteAlphaMask};
+pub use crate::generated_item::{
+    bake_generated_item_quads, bake_generated_item_quads_for_frames, ItemSpriteRect,
+    SpriteAlphaFrames, SpriteAlphaMask,
+};
 pub use crate::gpu_timing::{RendererGpuStageProfile, RendererGpuTimingProfile};
 pub use crate::hud::HudTutorialToastLines;
 pub use crate::hud::GUI_TEXTURES;

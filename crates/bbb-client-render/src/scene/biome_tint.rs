@@ -254,61 +254,216 @@ pub(crate) trait BiomeTintResolver {
     ) -> [u8; 3];
 }
 
+// Vanilla `LinearCongruentialGenerator.next` (`LinearCongruentialGenerator.java:4-10`).
+#[inline]
+fn lcg_next(rval: i64, salt: i64) -> i64 {
+    rval.wrapping_mul(
+        rval.wrapping_mul(6364136223846793005_i64)
+            .wrapping_add(1442695040888963407_i64),
+    )
+    .wrapping_add(salt)
+}
+
+// Vanilla `BiomeManager.getFiddle` (`BiomeManager.java:103-106`).
+#[inline]
+fn biome_fiddle(rval: i64) -> f64 {
+    let uniform = (rval >> 24).rem_euclid(1024) as f64 / 1024.0;
+    (uniform - 0.5) * 0.9
+}
+
+// Vanilla `BiomeManager.getFiddledDistance` (`BiomeManager.java:85-101`).
+#[inline]
+fn fiddled_distance(
+    seed: i64,
+    qx: i32,
+    qy: i32,
+    qz: i32,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> f64 {
+    let mut rval = seed;
+    rval = lcg_next(rval, i64::from(qx));
+    rval = lcg_next(rval, i64::from(qy));
+    rval = lcg_next(rval, i64::from(qz));
+    rval = lcg_next(rval, i64::from(qx));
+    rval = lcg_next(rval, i64::from(qy));
+    rval = lcg_next(rval, i64::from(qz));
+    let fx = biome_fiddle(rval);
+    rval = lcg_next(rval, seed);
+    let fy = biome_fiddle(rval);
+    rval = lcg_next(rval, seed);
+    let fz = biome_fiddle(rval);
+    let rx = dx + fx;
+    let ry = dy + fy;
+    let rz = dz + fz;
+    rz * rz + ry * ry + rx * rx
+}
+
+/// Vanilla `BiomeManager.getBiome` (`BiomeManager.java:31-65`) Voronoi quart selection.
+pub(crate) fn fuzzy_biome_quart(seed: i64, x: i32, y: i32, z: i32) -> [i32; 3] {
+    let abs_x = x.wrapping_sub(2);
+    let abs_y = y.wrapping_sub(2);
+    let abs_z = z.wrapping_sub(2);
+    let parent_x = abs_x >> 2;
+    let parent_y = abs_y >> 2;
+    let parent_z = abs_z >> 2;
+    let fract_x = f64::from(abs_x & 3) / 4.0;
+    let fract_y = f64::from(abs_y & 3) / 4.0;
+    let fract_z = f64::from(abs_z & 3) / 4.0;
+    let mut min_i = 0_u8;
+    let mut min_dist = f64::INFINITY;
+    for i in 0..8_u8 {
+        let x_even = (i & 4) == 0;
+        let y_even = (i & 2) == 0;
+        let z_even = (i & 1) == 0;
+        let corner_x = if x_even {
+            parent_x
+        } else {
+            parent_x.wrapping_add(1)
+        };
+        let corner_y = if y_even {
+            parent_y
+        } else {
+            parent_y.wrapping_add(1)
+        };
+        let corner_z = if z_even {
+            parent_z
+        } else {
+            parent_z.wrapping_add(1)
+        };
+        let dist_x = if x_even { fract_x } else { fract_x - 1.0 };
+        let dist_y = if y_even { fract_y } else { fract_y - 1.0 };
+        let dist_z = if z_even { fract_z } else { fract_z - 1.0 };
+        let next = fiddled_distance(seed, corner_x, corner_y, corner_z, dist_x, dist_y, dist_z);
+        if min_dist > next {
+            min_i = i;
+            min_dist = next;
+        }
+    }
+    [
+        if (min_i & 4) == 0 {
+            parent_x
+        } else {
+            parent_x.wrapping_add(1)
+        },
+        if (min_i & 2) == 0 {
+            parent_y
+        } else {
+            parent_y.wrapping_add(1)
+        },
+        if (min_i & 1) == 0 {
+            parent_z
+        } else {
+            parent_z.wrapping_add(1)
+        },
+    ]
+}
+
+const QUART_XZ_OFFSET: i32 = 3;
+const QUART_XZ_SIZE: usize = 10;
+const QUART_Y_OFFSET: i32 = 1;
+const QUART_Y_SIZE: usize = 6;
+const SECTION_PLANE_COUNT: usize = 16 * BiomeTintChannel::COUNT;
+
 /// Reusable per-section 2D prefix-sum cache for biome-blended terrain tints.
 ///
-/// Each 4-block Y-layer (`qy = local_y >> 2`) and tint channel lazily builds a
+/// Each Y-layer (`local_y in 0..16`) and tint channel lazily builds a
 /// `(16 + 2r + 1)^2` summed-area table of `[r, g, b, valid_count]` on first use,
-/// turning every block's `(2r + 1) x (2r + 1)` blend into 4 table reads.
+/// using Vanilla `BiomeManager.getBiome` Voronoi selection over a cached
+/// `10 x 6 x 10` noise-biome quart neighborhood.
 pub(crate) struct SectionBiomeTintCache {
     base_x: i32,
+    base_y: i32,
     base_z: i32,
+    base_qx: i32,
+    base_qy: i32,
+    base_qz: i32,
+    biome_zoom_seed: i64,
     radius: usize,
     quart_mask: u8,
-    built_mask: u16,
-    quart_biomes: [[Option<i32>; 64]; 4],
-    planes: [Vec<[u32; 4]>; 4 * BiomeTintChannel::COUNT],
+    built_mask: u64,
+    quart_biomes: [[Option<i32>; QUART_XZ_SIZE * QUART_XZ_SIZE]; QUART_Y_SIZE],
+    planes: Box<[Vec<[u32; 4]>; SECTION_PLANE_COUNT]>,
 }
 
 impl Default for SectionBiomeTintCache {
     fn default() -> Self {
         Self {
             base_x: 0,
+            base_y: 0,
             base_z: 0,
+            base_qx: 0,
+            base_qy: 0,
+            base_qz: 0,
+            biome_zoom_seed: 0,
             radius: 0,
             quart_mask: 0,
             built_mask: 0,
-            quart_biomes: [[None; 64]; 4],
-            planes: Default::default(),
+            quart_biomes: [[None; QUART_XZ_SIZE * QUART_XZ_SIZE]; QUART_Y_SIZE],
+            planes: Box::new(std::array::from_fn(|_| Vec::new())),
         }
     }
 }
 
 impl SectionBiomeTintCache {
-    pub(crate) fn begin_section(&mut self, chunk_x: i32, chunk_z: i32, blend_radius: u32) {
+    pub(crate) fn begin_section(
+        &mut self,
+        chunk_x: i32,
+        section_y: i32,
+        chunk_z: i32,
+        biome_zoom_seed: i64,
+        blend_radius: u32,
+    ) {
         self.base_x = chunk_x.wrapping_mul(16);
+        self.base_y = section_y.wrapping_mul(16);
         self.base_z = chunk_z.wrapping_mul(16);
+        self.base_qx = chunk_x.wrapping_mul(4);
+        self.base_qy = section_y.wrapping_mul(4);
+        self.base_qz = chunk_z.wrapping_mul(4);
+        self.biome_zoom_seed = biome_zoom_seed;
         self.radius = (blend_radius as usize).min(MAX_BIOME_BLEND_RADIUS as usize);
         self.quart_mask = 0;
         self.built_mask = 0;
+    }
+
+    pub(crate) fn resolve_biome(
+        &mut self,
+        local_x: usize,
+        local_y: usize,
+        local_z: usize,
+        sample_noise_biome: &dyn Fn(i32, i32, i32) -> Option<i32>,
+    ) -> Option<i32> {
+        debug_assert!(local_x < 16 && local_y < 16 && local_z < 16);
+        let qy0 = (((local_y as i32 - 2) >> 2) + QUART_Y_OFFSET) as usize;
+        self.ensure_quart_slice(qy0, sample_noise_biome);
+        self.ensure_quart_slice(qy0 + 1, sample_noise_biome);
+        let px = (((local_x as i32 - 2) >> 2) + QUART_XZ_OFFSET) as usize;
+        let pz = (((local_z as i32 - 2) >> 2) + QUART_XZ_OFFSET) as usize;
+        let world_x = self.base_x.wrapping_add(local_x as i32);
+        let world_y = self.base_y.wrapping_add(local_y as i32);
+        let world_z = self.base_z.wrapping_add(local_z as i32);
+        self.biome_from_cached_quarts(world_x, world_y, world_z, px, qy0, pz)
     }
 
     pub(crate) fn resolve_blended_tint(
         &mut self,
         local_cell: [usize; 3],
         channel: BiomeTintChannel,
-        center_biome: Option<i32>,
         center_position: BlockRenderPosition,
-        sample_quart_biome: &dyn Fn(i32, usize, i32) -> Option<i32>,
+        sample_noise_biome: &dyn Fn(i32, i32, i32) -> Option<i32>,
         resolver: &impl BiomeTintResolver,
     ) -> TerrainTint {
-        let [local_x, qy, local_z] = local_cell;
-        debug_assert!(qy < 4 && local_x < 16 && local_z < 16);
-        let bit = qy * BiomeTintChannel::COUNT + channel as usize;
+        let [local_x, local_y, local_z] = local_cell;
+        debug_assert!(local_x < 16 && local_y < 16 && local_z < 16);
+        let bit = local_y * BiomeTintChannel::COUNT + channel as usize;
         let r = self.radius;
         let stride = 16 + 2 * r + 1;
-        if (self.built_mask & (1u16 << bit)) == 0 {
-            self.ensure_quart_biomes(qy, sample_quart_biome);
-            self.build_plane(qy, bit, channel, resolver);
+        if (self.built_mask & (1u64 << bit)) == 0 {
+            let qy0 = (((local_y as i32 - 2) >> 2) + QUART_Y_OFFSET) as usize;
+            self.ensure_quart_slice(qy0, sample_noise_biome);
+            self.ensure_quart_slice(qy0 + 1, sample_noise_biome);
+            self.build_plane(local_y, qy0, bit, channel, resolver);
         }
         let plane = &self.planes[bit];
         let diameter = 2 * r + 1;
@@ -324,7 +479,7 @@ impl SectionBiomeTintCache {
         if count == 0 {
             return terrain_tint_from_rgb(resolver.resolve_rgb(
                 channel,
-                center_biome,
+                None,
                 Some(center_position),
             ));
         }
@@ -335,33 +490,76 @@ impl SectionBiomeTintCache {
     }
 
     #[inline(never)]
-    fn ensure_quart_biomes(
+    fn ensure_quart_slice(
         &mut self,
-        qy: usize,
-        sample_quart_biome: &dyn Fn(i32, usize, i32) -> Option<i32>,
+        qy_idx: usize,
+        sample_noise_biome: &dyn Fn(i32, i32, i32) -> Option<i32>,
     ) {
-        if (self.quart_mask & (1 << qy)) != 0 {
+        if (self.quart_mask & (1 << qy_idx)) != 0 {
             return;
         }
         let r = self.radius as i32;
-        let min_q = ((8 - r) >> 2) as usize;
-        let max_q = ((8 + 15 + r) >> 2) as usize;
-        let quarts = &mut self.quart_biomes[qy];
+        let min_q = (((-r - 2) >> 2) + QUART_XZ_OFFSET) as usize;
+        let max_q = (((13 + r) >> 2) + 1 + QUART_XZ_OFFSET) as usize;
+        let quart_y = self.base_qy.wrapping_add(qy_idx as i32 - QUART_Y_OFFSET);
+        let quarts = &mut self.quart_biomes[qy_idx];
         for qz_idx in min_q..=max_q {
-            let world_z = self.base_z + (qz_idx as i32 - 2) * 4;
-            let row_base = qz_idx * 8;
+            let quart_z = self.base_qz.wrapping_add(qz_idx as i32 - QUART_XZ_OFFSET);
+            let row_base = qz_idx * QUART_XZ_SIZE;
             for qx_idx in min_q..=max_q {
-                let world_x = self.base_x + (qx_idx as i32 - 2) * 4;
-                quarts[row_base + qx_idx] = sample_quart_biome(world_x, qy, world_z);
+                let quart_x = self.base_qx.wrapping_add(qx_idx as i32 - QUART_XZ_OFFSET);
+                quarts[row_base + qx_idx] = sample_noise_biome(quart_x, quart_y, quart_z);
             }
         }
-        self.quart_mask |= 1 << qy;
+        self.quart_mask |= 1 << qy_idx;
+    }
+
+    #[inline]
+    fn uniform_cube_biome(&self, px: usize, qy0: usize, pz: usize) -> Option<Option<i32>> {
+        let s0 = &self.quart_biomes[qy0];
+        let s1 = &self.quart_biomes[qy0 + 1];
+        let r0 = pz * QUART_XZ_SIZE + px;
+        let r1 = r0 + QUART_XZ_SIZE;
+        let b = s0[r0];
+        if s0[r0 + 1] == b
+            && s0[r1] == b
+            && s0[r1 + 1] == b
+            && s1[r0] == b
+            && s1[r0 + 1] == b
+            && s1[r1] == b
+            && s1[r1 + 1] == b
+        {
+            Some(b)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn biome_from_cached_quarts(
+        &self,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+        px: usize,
+        qy0: usize,
+        pz: usize,
+    ) -> Option<i32> {
+        if let Some(uniform) = self.uniform_cube_biome(px, qy0, pz) {
+            return uniform;
+        }
+        let [cx, cy, cz] = fuzzy_biome_quart(self.biome_zoom_seed, world_x, world_y, world_z);
+        let qx_idx = (cx.wrapping_sub(self.base_qx) + QUART_XZ_OFFSET) as usize;
+        let qy_idx = (cy.wrapping_sub(self.base_qy) + QUART_Y_OFFSET) as usize;
+        let qz_idx = (cz.wrapping_sub(self.base_qz) + QUART_XZ_OFFSET) as usize;
+        self.quart_biomes[qy_idx][qz_idx * QUART_XZ_SIZE + qx_idx]
     }
 
     #[inline(never)]
     fn build_plane(
         &mut self,
-        qy: usize,
+        local_y: usize,
+        qy0: usize,
         plane_index: usize,
         channel: BiomeTintChannel,
         resolver: &impl BiomeTintResolver,
@@ -370,56 +568,99 @@ impl SectionBiomeTintCache {
         let r_i32 = r as i32;
         let grid = 16 + 2 * r;
         let stride = grid + 1;
-        let min_q = ((8 - r_i32) >> 2) as usize;
-        let max_q = ((8 + 15 + r_i32) >> 2) as usize;
-        let quarts = &self.quart_biomes[qy];
+        let min_p = (((-r_i32 - 2) >> 2) + QUART_XZ_OFFSET) as usize;
+        let max_p = (((13 + r_i32) >> 2) + QUART_XZ_OFFSET) as usize;
 
-        // Most biomes (everything except swamp grass) resolve to one RGB per 4x4 quart.
-        let mut quart_values = [None; 64];
-        for qz_idx in min_q..=max_q {
-            for qx_idx in min_q..=max_q {
-                let qi = qz_idx * 8 + qx_idx;
-                let Some(biome) = quarts[qi] else {
-                    quart_values[qi] = Some([0u32; 4]);
+        // When all 8 surrounding noise-biome quarts agree (true for almost every interior block),
+        // skip `fuzzy_biome_quart`, and for non-swamp biomes resolve RGB once per parent cube.
+        let mut cube_values = [None; 9 * 9];
+        for pz in min_p..=max_p {
+            for px in min_p..=max_p {
+                let Some(uniform_biome) = self.uniform_cube_biome(px, qy0, pz) else {
+                    continue;
+                };
+                let ci = pz * 9 + px;
+                let Some(biome) = uniform_biome else {
+                    cube_values[ci] = Some([0u32; 4]);
                     continue;
                 };
                 if resolver.is_quart_constant(channel, Some(biome)) {
                     let rgb = resolver.resolve_rgb(channel, Some(biome), None);
-                    quart_values[qi] =
+                    cube_values[ci] =
                         Some([u32::from(rgb[0]), u32::from(rgb[1]), u32::from(rgb[2]), 1]);
                 }
             }
         }
 
+        let world_x0 = self.base_x.wrapping_sub(r_i32);
+        let world_y = self.base_y.wrapping_add(local_y as i32);
+        let world_z0 = self.base_z.wrapping_sub(r_i32);
+        let base_qx = self.base_qx;
+        let base_qy = self.base_qy;
+        let base_qz = self.base_qz;
+        let seed = self.biome_zoom_seed;
+        let quart_biomes = &self.quart_biomes;
+
         let plane = &mut self.planes[plane_index];
         plane.resize(stride * stride, [0; 4]);
         plane[..stride].fill([0; 4]);
-        let world_x0 = self.base_x - r_i32;
-        let world_z0 = self.base_z - r_i32;
 
         for gz in 0..grid {
-            let qz_idx = ((gz as i32 - r_i32 + 8) >> 2) as usize;
-            let world_z = world_z0 + gz as i32;
+            let pz = (((gz as i32 - r_i32 - 2) >> 2) + QUART_XZ_OFFSET) as usize;
+            let world_z = world_z0.wrapping_add(gz as i32);
             let row_base = (gz + 1) * stride;
             let prev_row_base = gz * stride;
             plane[row_base] = [0; 4];
             let mut row_acc = [0u32; 4];
             for gx in 0..grid {
-                let qx_idx = ((gx as i32 - r_i32 + 8) >> 2) as usize;
-                let qi = qz_idx * 8 + qx_idx;
-                let cell_val = match quart_values[qi] {
+                let px = (((gx as i32 - r_i32 - 2) >> 2) + QUART_XZ_OFFSET) as usize;
+                let ci = pz * 9 + px;
+                let cell_val = match cube_values[ci] {
                     Some(val) => val,
                     None => {
-                        let rgb = resolver.resolve_rgb(
-                            channel,
-                            quarts[qi],
-                            Some(BlockRenderPosition {
-                                x: world_x0 + gx as i32,
-                                y: 0,
-                                z: world_z,
-                            }),
-                        );
-                        [u32::from(rgb[0]), u32::from(rgb[1]), u32::from(rgb[2]), 1]
+                        let world_x = world_x0.wrapping_add(gx as i32);
+                        let biome = {
+                            let s0 = &quart_biomes[qy0];
+                            let s1 = &quart_biomes[qy0 + 1];
+                            let r0 = pz * QUART_XZ_SIZE + px;
+                            let r1 = r0 + QUART_XZ_SIZE;
+                            let b = s0[r0];
+                            if s0[r0 + 1] == b
+                                && s0[r1] == b
+                                && s0[r1 + 1] == b
+                                && s1[r0] == b
+                                && s1[r0 + 1] == b
+                                && s1[r1] == b
+                                && s1[r1 + 1] == b
+                            {
+                                b
+                            } else {
+                                let [cx, cy, cz] =
+                                    fuzzy_biome_quart(seed, world_x, world_y, world_z);
+                                let qx_idx =
+                                    (cx.wrapping_sub(base_qx) + QUART_XZ_OFFSET) as usize;
+                                let qy_idx =
+                                    (cy.wrapping_sub(base_qy) + QUART_Y_OFFSET) as usize;
+                                let qz_idx =
+                                    (cz.wrapping_sub(base_qz) + QUART_XZ_OFFSET) as usize;
+                                quart_biomes[qy_idx][qz_idx * QUART_XZ_SIZE + qx_idx]
+                            }
+                        };
+                        match biome {
+                            Some(b) => {
+                                let rgb = resolver.resolve_rgb(
+                                    channel,
+                                    Some(b),
+                                    Some(BlockRenderPosition {
+                                        x: world_x,
+                                        y: world_y,
+                                        z: world_z,
+                                    }),
+                                );
+                                [u32::from(rgb[0]), u32::from(rgb[1]), u32::from(rgb[2]), 1]
+                            }
+                            None => [0u32; 4],
+                        }
                     }
                 };
                 row_acc[0] += cell_val[0];
@@ -435,7 +676,7 @@ impl SectionBiomeTintCache {
                 ];
             }
         }
-        self.built_mask |= 1u16 << plane_index;
+        self.built_mask |= 1u64 << plane_index;
     }
 }
 
@@ -573,24 +814,27 @@ mod tests {
     #[test]
     fn section_prefix_cache_matches_build_biome_blend_across_radii_and_swamp_edges() {
         let resolver = MockTintResolver;
-        let sample_quart = |x: i32, qy: usize, z: i32| -> Option<i32> {
+        let sample_noise_biome = |qx: i32, qy: i32, qz: i32| -> Option<i32> {
             // Leave far east/south edges unloaded (`None`) and place Swamp (`9`) near the middle.
-            if x >= 24 || z < -20 {
+            if qx >= 6 || qz < -5 {
                 return None;
             }
-            let qx = x >> 2;
-            let qz = z >> 2;
-            Some(match (qx + qz * 3 + qy as i32) % 5 {
+            Some(match (qx + qz * 3 + qy).rem_euclid(5) {
                 0 => 9,
-                v => v.abs() + 1,
+                v => v + 1,
             })
+        };
+        let seed = 0x517cc1b727220a95_i64;
+        let sample_pos_biome = |p: BlockRenderPosition| {
+            let [qx, qy, qz] = fuzzy_biome_quart(seed, p.x, p.y, p.z);
+            sample_noise_biome(qx, qy, qz)
         };
 
         for radius in [0_u32, 2, 7] {
             for (chunk_x, chunk_z) in [(1, -1), (0, 0)] {
                 let mut cache = SectionBiomeTintCache::default();
-                cache.begin_section(chunk_x, chunk_z, radius);
-                for qy in 0..4 {
+                cache.begin_section(chunk_x, 4, chunk_z, seed, radius);
+                for local_y in [0_usize, 1, 2, 7, 14, 15] {
                     for channel in [
                         BiomeTintChannel::Grass,
                         BiomeTintChannel::Foliage,
@@ -601,20 +845,26 @@ mod tests {
                             for local_x in 0..16 {
                                 let pos = BlockRenderPosition {
                                     x: chunk_x * 16 + local_x as i32,
-                                    y: 64 + qy as i32 * 4 + (local_x as i32 & 3),
+                                    y: 64 + local_y as i32,
                                     z: chunk_z * 16 + local_z as i32,
                                 };
-                                let center_biome = sample_quart(pos.x, qy, pos.z);
+                                assert_eq!(
+                                    cache.resolve_biome(
+                                        local_x,
+                                        local_y,
+                                        local_z,
+                                        &sample_noise_biome
+                                    ),
+                                    sample_pos_biome(pos)
+                                );
                                 let actual = cache.resolve_blended_tint(
-                                    [local_x, qy, local_z],
+                                    [local_x, local_y, local_z],
                                     channel,
-                                    center_biome,
                                     pos,
-                                    &sample_quart,
+                                    &sample_noise_biome,
                                     &resolver,
                                 );
-                                let blend =
-                                    build_biome_blend(pos, radius, |p| sample_quart(p.x, qy, p.z));
+                                let blend = build_biome_blend(pos, radius, sample_pos_biome);
                                 let mut sum = [0u32; 3];
                                 let mut count = 0u32;
                                 for (b, sample_pos) in blend.samples() {
@@ -633,7 +883,7 @@ mod tests {
                                 let expected = match std::num::NonZeroU32::new(count) {
                                     None => terrain_tint_from_rgb(resolver.resolve_rgb(
                                         channel,
-                                        center_biome,
+                                        None,
                                         Some(pos),
                                     )),
                                     Some(count) => {
@@ -647,7 +897,7 @@ mod tests {
                                 };
                                 assert_eq!(
                                     actual, expected,
-                                    "mismatch at radius={radius} chunk=({chunk_x},{chunk_z}) qy={qy} {channel:?} ({local_x},{local_z})"
+                                    "mismatch at radius={radius} chunk=({chunk_x},{chunk_z}) y={local_y} {channel:?} ({local_x},{local_z})"
                                 );
                             }
                         }
@@ -660,12 +910,11 @@ mod tests {
     #[test]
     fn section_prefix_cache_falls_back_when_all_samples_are_unloaded() {
         let mut cache = SectionBiomeTintCache::default();
-        cache.begin_section(0, 0, 2);
+        cache.begin_section(0, 4, 0, 0, 2);
         let pos = BlockRenderPosition { x: 4, y: 64, z: 4 };
         let tint = cache.resolve_blended_tint(
             [4, 0, 4],
             BiomeTintChannel::Water,
-            Some(3),
             pos,
             &|_, _, _| None,
             &MockTintResolver,
@@ -674,9 +923,30 @@ mod tests {
             tint,
             terrain_tint_from_rgb(MockTintResolver.resolve_rgb(
                 BiomeTintChannel::Water,
-                Some(3),
+                None,
                 Some(pos)
             ))
+        );
+    }
+
+    #[test]
+    fn seeded_biome_lookup_shifts_border_block_selection_with_biome_zoom_seed() {
+        // Two adjacent biome quarts at qx=0 (biome 1) and qx=1 (biome 2); block x=3 lies on
+        // the Voronoi boundary between them so different seeds pick different biomes.
+        let sample_noise = |qx: i32, _qy: i32, _qz: i32| Some(if qx <= 0 { 1 } else { 2 });
+        let mut saw_1 = false;
+        let mut saw_2 = false;
+        for seed in 0..32_i64 {
+            let [qx, qy, qz] = fuzzy_biome_quart(seed, 3, 64, 3);
+            match sample_noise(qx, qy, qz) {
+                Some(1) => saw_1 = true,
+                Some(2) => saw_2 = true,
+                other => panic!("unexpected biome {other:?}"),
+            }
+        }
+        assert!(
+            saw_1 && saw_2,
+            "seeded Voronoi lookup should shift border blocks across biome quarts"
         );
     }
 }

@@ -126,6 +126,10 @@ pub struct TerrainBlockRenderState<'a> {
     pub block_name: Option<&'a str>,
     pub block_properties: &'static BTreeMap<String, String>,
     pub material: TerrainMaterialClass,
+    /// Vanilla `BlockState.getRenderShape() == RenderShape.MODEL` (`SectionCompiler.java:99`),
+    /// kept independent of `fluid` so standalone fluids emit no block model while waterlogged
+    /// blocks emit both fluid and block geometry.
+    pub has_block_model: bool,
     pub solid_render: bool,
     pub legacy_solid: bool,
     pub blocks_motion: bool,
@@ -216,9 +220,16 @@ impl TerrainBlockRenderContext {
                     block_name,
                     Some("minecraft:cobweb" | "minecraft:bamboo_sapling")
                 );
+            let has_block_model = matches!(
+                material,
+                TerrainMaterialClass::Opaque
+                    | TerrainMaterialClass::Cutout
+                    | TerrainMaterialClass::Translucent
+            );
             return TerrainBlockRenderState {
                 block_state_id,
                 material,
+                has_block_model,
                 solid_render: support_facts.is_some_and(|facts| facts.solid_render()),
                 legacy_solid,
                 blocks_motion,
@@ -256,11 +267,18 @@ impl TerrainBlockRenderContext {
             let (material, fluid) =
                 (self.base_state_facts)(block_state_id).unwrap_or((default_material, None));
             let solid_cube = full_cube && matches!(material, TerrainMaterialClass::Opaque);
+            let has_block_model = matches!(
+                material,
+                TerrainMaterialClass::Opaque
+                    | TerrainMaterialClass::Cutout
+                    | TerrainMaterialClass::Translucent
+            );
             return TerrainBlockRenderState {
                 block_state_id,
                 block_name: Some(spec.resource_id()),
                 block_properties: &NO_BLOCK_PROPERTIES,
                 material,
+                has_block_model,
                 solid_render: solid_cube,
                 legacy_solid: full_cube,
                 blocks_motion: full_cube,
@@ -286,9 +304,16 @@ impl TerrainBlockRenderContext {
         let (material, fluid) =
             (self.base_state_facts)(block_state_id).unwrap_or((TerrainMaterialClass::Opaque, None));
         let legacy_solid = matches!(material, TerrainMaterialClass::Opaque);
+        let has_block_model = matches!(
+            material,
+            TerrainMaterialClass::Opaque
+                | TerrainMaterialClass::Cutout
+                | TerrainMaterialClass::Translucent
+        );
         TerrainBlockRenderState {
             block_state_id,
             material,
+            has_block_model,
             solid_render: false,
             legacy_solid,
             blocks_motion: legacy_solid,

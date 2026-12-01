@@ -20,15 +20,16 @@ fn unit_cube_bottom_center_to_antenna_center() -> Mat4 {
         * Mat4::from_translation(Vec3::splat(-0.5))
 }
 
-/// World transform for vanilla `BlockDecorationLayer` on a copper golem's antenna block.
+/// World transform for vanilla `BlockDecorationLayer` (`BlockDecorationLayer.java:33`) on a
+/// copper golem's antenna block.
 ///
 /// The returned matrix expects block quads normalized to the `0..1` unit cube. It includes
 /// `CopperGolemModel.applyBlockOnAntennaTransform`: `root -> body -> head`, translate `(0, -1.75, 0)`,
 /// then the layer's shared unit-cube-bottom-center-to-antenna-center transform.
+/// `LivingEntityRenderer.submit` (`LivingEntityRenderer.java:99`) submits layers independently of
+/// body visibility, so invisibility does not hide the antenna decoration.
 pub fn copper_golem_antenna_block_transform(instance: &EntityModelInstance) -> Option<Mat4> {
-    if !matches!(instance.kind, EntityModelKind::CopperGolem { .. })
-        || instance.render_state.invisible
-    {
+    if !matches!(instance.kind, EntityModelKind::CopperGolem { .. }) {
         return None;
     }
     let model = copper_golem_model(instance);
@@ -40,15 +41,15 @@ pub fn copper_golem_antenna_block_transform(instance: &EntityModelInstance) -> O
     )
 }
 
-/// World transform for vanilla `CarriedBlockLayer` on endermen.
+/// World transform for vanilla `CarriedBlockLayer` (`CarriedBlockLayer.java:25`) on endermen.
 ///
 /// The returned matrix expects block quads normalized to the `0..1` unit cube. Vanilla applies this
 /// layer from the entity model root, not from the arms: translate `(0, 0.6875, -0.75)`, rotate X 20°,
 /// rotate Y 45°, translate `(0.25, 0.1875, 0.25)`, scale `(-0.5, -0.5, 0.5)`, then rotate Y 90°.
+/// Submitted independently of body visibility (`LivingEntityRenderer.java:99`).
 pub fn enderman_carried_block_transform(instance: &EntityModelInstance) -> Option<Mat4> {
     if !matches!(instance.kind, EntityModelKind::Enderman)
         || !instance.render_state.kind.enderman().carrying
-        || instance.render_state.invisible
     {
         return None;
     }
@@ -63,17 +64,18 @@ pub fn enderman_carried_block_transform(instance: &EntityModelInstance) -> Optio
     )
 }
 
-/// World transform for vanilla `IronGolemFlowerLayer`'s held poppy block model.
+/// World transform for vanilla `IronGolemFlowerLayer`'s held poppy block model
+/// (`IronGolemFlowerLayer.java:25`).
 ///
 /// The returned matrix expects block quads normalized to the `0..1` unit cube, matching
 /// [`crate::ItemModelMesh::append_quads`]. It includes the posed right-arm bone and the vanilla layer
 /// transform after `getFlowerHoldingArm().translateAndRotate`: translate `(-1.1875, 1.0625,
 /// -0.9375)`, translate to the block center, scale by `0.5`, rotate X by `-90°`, then translate the
-/// block origin by `(-0.5, -0.5, -0.5)`.
+/// block origin by `(-0.5, -0.5, -0.5)`. Submitted independently of body visibility
+/// (`LivingEntityRenderer.java:99`).
 pub fn iron_golem_flower_block_transform(instance: &EntityModelInstance) -> Option<Mat4> {
     if !matches!(instance.kind, EntityModelKind::IronGolem { .. })
         || instance.render_state.kind.iron_golem().offer_flower_tick <= 0
-        || instance.render_state.invisible
     {
         return None;
     }
@@ -294,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn enderman_carried_block_is_gated_on_kind_visibility_and_carry_state() {
+    fn enderman_carried_block_is_gated_on_kind_and_carry_state_even_when_invisible() {
         let enderman = EntityModelInstance::enderman(41, [0.0, 64.0, 0.0], 0.0)
             .with(|s| s.kind.enderman_mut().carrying = true);
         assert!(enderman_carried_block_transform(&enderman).is_some());
@@ -303,7 +305,7 @@ mod tests {
         assert!(enderman_carried_block_transform(&empty).is_none());
 
         let invisible = enderman.with_invisible(true);
-        assert!(enderman_carried_block_transform(&invisible).is_none());
+        assert!(enderman_carried_block_transform(&invisible).is_some());
 
         let creeper =
             EntityModelInstance::new(100, EntityModelKind::Creeper, [0.0, 64.0, 0.0], 0.0)
@@ -332,10 +334,10 @@ mod tests {
     }
 
     #[test]
-    fn copper_golem_antenna_block_is_gated_on_kind_and_visibility() {
+    fn copper_golem_antenna_block_stays_visible_when_invisible() {
         assert!(copper_golem_antenna_block_transform(&copper_golem()).is_some());
         assert!(
-            copper_golem_antenna_block_transform(&copper_golem().with_invisible(true)).is_none()
+            copper_golem_antenna_block_transform(&copper_golem().with_invisible(true)).is_some()
         );
         assert!(copper_golem_antenna_block_transform(&snow_golem()).is_none());
     }
@@ -356,14 +358,14 @@ mod tests {
     }
 
     #[test]
-    fn iron_golem_flower_block_is_gated_on_kind_visibility_and_offer_state() {
+    fn iron_golem_flower_block_is_gated_on_kind_and_offer_state_even_when_invisible() {
         assert!(iron_golem_flower_block_transform(&iron_golem()).is_some());
 
         let idle = iron_golem().with(|s| s.kind.iron_golem_mut().offer_flower_tick = 0);
         assert!(iron_golem_flower_block_transform(&idle).is_none());
 
         let invisible = iron_golem().with_invisible(true);
-        assert!(iron_golem_flower_block_transform(&invisible).is_none());
+        assert!(iron_golem_flower_block_transform(&invisible).is_some());
 
         let creeper =
             EntityModelInstance::new(100, EntityModelKind::Creeper, [0.0, 64.0, 0.0], 0.0)

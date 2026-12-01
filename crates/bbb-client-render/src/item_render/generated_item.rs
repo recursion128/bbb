@@ -8,9 +8,59 @@
 //! bake step normalizes triangle index order from each submitted normal so generated faces can run
 //! through the vanilla-default back-face-culled item pipeline.
 
+use std::sync::Arc;
+
 use crate::item_render::item_models::ItemModelQuad;
 
 pub use bbb_render_types::{ItemSpriteRect, SpriteAlphaMask};
+
+/// Per-frame alpha masks of one sprite for generated-item extrusion
+/// (`ItemModelGenerator.getSideFaces`, `ItemModelGenerator.java:169`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpriteAlphaFrames {
+    frames: Arc<[SpriteAlphaMask]>,
+}
+
+impl SpriteAlphaFrames {
+    pub fn from_single(mask: SpriteAlphaMask) -> Self {
+        Self {
+            frames: Arc::from([mask]),
+        }
+    }
+
+    pub fn new(frames: Vec<SpriteAlphaMask>) -> Self {
+        assert!(
+            !frames.is_empty(),
+            "sprite alpha frames must contain at least one frame"
+        );
+        let (width, height) = (frames[0].width(), frames[0].height());
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.width() == width && frame.height() == height),
+            "all sprite animation frames must share identical dimensions"
+        );
+        Self {
+            frames: Arc::from(frames),
+        }
+    }
+
+    pub fn frames(&self) -> &[SpriteAlphaMask] {
+        &self.frames
+    }
+
+    pub fn width(&self) -> u32 {
+        self.frames[0].width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.frames[0].height()
+    }
+
+    pub fn is_transparent(&self, x: i32, y: i32) -> bool {
+        self.frames.iter().all(|frame| frame.is_transparent(x, y))
+    }
+}
 
 /// Vanilla `MIN_Z` / `MAX_Z`: the slab spans `7.5..=8.5` in model space (a `1/16` depth centered on the
 /// flat sprite plane).
@@ -151,6 +201,18 @@ pub fn bake_generated_item_quads(
     tint: [f32; 4],
     translucent: bool,
 ) -> Vec<ItemModelQuad> {
+    bake_generated_item_quads_for_frames(std::slice::from_ref(mask), rect, tint, translucent)
+}
+
+/// Bakes a generated (flat) item layer across all unique animation `frames`
+/// (`ItemModelGenerator.getSideFaces`, `ItemModelGenerator.java:169`): side-face transitions are
+/// detected within each frame and deduplicated so changing silhouettes never drop shared edges.
+pub fn bake_generated_item_quads_for_frames(
+    frames: &[SpriteAlphaMask],
+    rect: ItemSpriteRect,
+    tint: [f32; 4],
+    translucent: bool,
+) -> Vec<ItemModelQuad> {
     let mut quads = Vec::new();
     // Front (SOUTH) over the whole sprite, then back (NORTH) with its U mirrored.
     quads.push(bake_face(
@@ -171,22 +233,25 @@ pub fn bake_generated_item_quads(
         tint,
         translucent,
     ));
-    bake_side_faces(&mut quads, mask, rect, tint, translucent);
+    bake_side_faces(&mut quads, frames, rect, tint, translucent);
     quads
 }
 
 /// Vanilla `bakeSideFaces`: walk the silhouette and emit a `1px` edge quad for every opaque pixel that
-/// borders a transparent one.
+/// borders a transparent one in any unique animation frame.
 fn bake_side_faces(
     quads: &mut Vec<ItemModelQuad>,
-    mask: &SpriteAlphaMask,
+    frames: &[SpriteAlphaMask],
     rect: ItemSpriteRect,
     tint: [f32; 4],
     translucent: bool,
 ) {
-    let x_scale = 16.0 / mask.width() as f32;
-    let y_scale = 16.0 / mask.height() as f32;
-    for (side, px, py) in side_faces(mask) {
+    let Some(first) = frames.first() else {
+        return;
+    };
+    let x_scale = 16.0 / first.width() as f32;
+    let y_scale = 16.0 / first.height() as f32;
+    for (side, px, py) in side_faces_for_frames(frames) {
         let x = px as f32;
         let y = py as f32;
         let u0 = x + UV_SHRINK;
@@ -238,18 +303,44 @@ fn bake_side_faces(
     }
 }
 
-/// Vanilla `getSideFaces`: every opaque pixel that borders a transparent pixel (or the sprite edge)
-/// contributes a side face on that border. Uses frame 0 of the sprite.
-fn side_faces(mask: &SpriteAlphaMask) -> Vec<(SideDirection, i32, i32)> {
+/// Vanilla `ItemModelGenerator.getSideFaces` (`ItemModelGenerator.java:169`): every opaque pixel
+/// that borders a transparent pixel (or the sprite edge) in any unique animation frame contributes
+/// a deduplicated side face on that border.
+fn side_faces_for_frames(frames: &[SpriteAlphaMask]) -> Vec<(SideDirection, i32, i32)> {
+    let Some(first) = frames.first() else {
+        return Vec::new();
+    };
+    let width = first.width() as i32;
+    let height = first.height() as i32;
+    let mut exposed = vec![0u8; (first.width() as usize) * (first.height() as usize)];
+    for mask in frames {
+        for y in 0..height {
+            let row = (y as usize) * (width as usize);
+            for x in 0..width {
+                if mask.is_transparent(x, y) {
+                    continue;
+                }
+                let mut bits = 0u8;
+                for (bit, side) in SIDE_DIRECTIONS.iter().enumerate() {
+                    let (dx, dy) = side.neighbor_offset();
+                    if mask.is_transparent(x + dx, y + dy) {
+                        bits |= 1u8 << bit;
+                    }
+                }
+                exposed[row + x as usize] |= bits;
+            }
+        }
+    }
     let mut faces = Vec::new();
-    for y in 0..mask.height() as i32 {
-        for x in 0..mask.width() as i32 {
-            if mask.is_transparent(x, y) {
+    for y in 0..height {
+        let row = (y as usize) * (width as usize);
+        for x in 0..width {
+            let bits = exposed[row + x as usize];
+            if bits == 0 {
                 continue;
             }
-            for side in SIDE_DIRECTIONS {
-                let (dx, dy) = side.neighbor_offset();
-                if mask.is_transparent(x + dx, y + dy) {
+            for (bit, &side) in SIDE_DIRECTIONS.iter().enumerate() {
+                if (bits & (1u8 << bit)) != 0 {
                     faces.push((side, x, y));
                 }
             }

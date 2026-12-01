@@ -1241,15 +1241,19 @@ fn snapshot_chunk_from_world(
     cardinal_lighting: TerrainCardinalLighting,
 ) -> Option<Arc<TerrainChunkSnapshot>> {
     let (min_y, height, source_min_section_y, source) = world.extract_terrain_chunk_source(pos)?;
-    Some(Arc::new(TerrainChunkSnapshot::from_source(
-        pos.x,
-        pos.z,
-        min_y,
-        height,
-        source_min_section_y,
-        source,
-        cardinal_lighting,
-    )))
+    let biome_zoom_seed = world.level_info().map_or(0, |level| level.biome_zoom_seed);
+    Some(Arc::new(
+        TerrainChunkSnapshot::from_source(
+            pos.x,
+            pos.z,
+            min_y,
+            height,
+            source_min_section_y,
+            source,
+            cardinal_lighting,
+        )
+        .with_biome_zoom_seed(biome_zoom_seed),
+    ))
 }
 
 #[cfg(test)]

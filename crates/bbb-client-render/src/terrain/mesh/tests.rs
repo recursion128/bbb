@@ -420,10 +420,9 @@ fn fluid_box_extends_to_above_fluid_without_internal_top_face() {
 #[test]
 fn fluid_faces_use_flat_vanilla_light_without_ambient_occlusion() {
     let mut cells = vec![TerrainCell::EMPTY; 16 * 3 * 16];
-    cells[cell_index(1, 1, 2, 3)] =
-        TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(16))
-            .with_light(TerrainLight { sky: 4, block: 2 })
-            .with_ambient_occlusion(true);
+    cells[cell_index(1, 1, 2, 3)] = water_cell(8)
+        .with_light(TerrainLight { sky: 4, block: 2 })
+        .with_ambient_occlusion(true);
     cells[cell_index(1, 2, 2, 3)] = TerrainCell::EMPTY
         .with_light(TerrainLight { sky: 15, block: 1 })
         .with_state_light(12, false);
@@ -439,8 +438,23 @@ fn fluid_faces_use_flat_vanilla_light_without_ambient_occlusion() {
     let mesh = translucent(&layers);
 
     assert_face_light(mesh, [1, 1, 2], UP, [12.0 / 15.0, 1.0]);
-    assert_face_light(mesh, [1, 1, 2], NORTH, [12.0 / 15.0, 1.0]);
-    assert_face_light(mesh, [1, 1, 2], DOWN, [10.0 / 15.0, 4.0 / 15.0]);
+    let north_front: Vec<_> = face_vertices(mesh, [1, 1, 2], NORTH)
+        .into_iter()
+        .filter(|vertex| vertex.position[2] < 2.1)
+        .collect();
+    assert_eq!(north_front.len(), 4);
+    assert!(north_front.iter().all(|vertex| {
+        (vertex.light[0] - 12.0 / 15.0).abs() < 0.0001 && (vertex.light[1] - 1.0).abs() < 0.0001
+    }));
+    let down_bottom: Vec<_> = face_vertices(mesh, [1, 1, 2], DOWN)
+        .into_iter()
+        .filter(|vertex| vertex.position[1] < 1.1)
+        .collect();
+    assert_eq!(down_bottom.len(), 4);
+    assert!(down_bottom.iter().all(|vertex| {
+        (vertex.light[0] - 10.0 / 15.0).abs() < 0.0001
+            && (vertex.light[1] - 4.0 / 15.0).abs() < 0.0001
+    }));
     assert!(face_vertices(mesh, [1, 1, 2], UP)
         .iter()
         .all(|vertex| vertex.color == color(TerrainTint::WHITE, 1.0, 1.0)));
@@ -448,20 +462,19 @@ fn fluid_faces_use_flat_vanilla_light_without_ambient_occlusion() {
 
 #[test]
 fn fluid_top_face_averages_corner_heights_from_adjacent_fluids() {
-    let mut cells = vec![TerrainCell::EMPTY; 16 * 16];
-    cells[cell_index(1, 0, 2, 1)] =
-        TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(8));
-    cells[cell_index(1, 0, 1, 1)] =
-        TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(16));
-    cells[cell_index(0, 0, 2, 1)] =
-        TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(16));
-    let layers = build(chunk(1, cells));
+    let mut cells = vec![TerrainCell::EMPTY; 16 * 2 * 16];
+    cells[cell_index(1, 0, 2, 2)] = water_cell(4);
+    cells[cell_index(1, 0, 1, 2)] = water_cell(8);
+    cells[cell_index(1, 1, 1, 2)] = water_cell(8);
+    cells[cell_index(0, 0, 2, 2)] = water_cell(8);
+    cells[cell_index(0, 1, 2, 2)] = water_cell(8);
+    let layers = build(chunk(2, cells));
     let top = face_vertices(translucent(&layers), [1, 0, 2], UP);
 
     assert_float_eq(vertex_at_xz(&top, 1.0, 2.0).position[1], 0.999);
     assert_float_eq(vertex_at_xz(&top, 2.0, 2.0).position[1], 0.999);
     assert_float_eq(vertex_at_xz(&top, 1.0, 3.0).position[1], 0.999);
-    assert_float_eq(vertex_at_xz(&top, 2.0, 3.0).position[1], 1.0 / 6.0 - 0.001);
+    assert_float_eq(vertex_at_xz(&top, 2.0, 3.0).position[1], 4.0 / 27.0 - 0.001);
 }
 
 #[test]
@@ -483,22 +496,21 @@ fn fluid_top_height_uses_vanilla_own_height() {
 
 #[test]
 fn fluid_side_uvs_follow_corner_heights() {
-    let mut cells = vec![TerrainCell::EMPTY; 16 * 16];
-    cells[cell_index(1, 0, 2, 1)] =
-        TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(8));
-    cells[cell_index(0, 0, 2, 1)] =
-        TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(16));
-    let layers = build(chunk(1, cells));
+    let mut cells = vec![TerrainCell::EMPTY; 16 * 2 * 16];
+    cells[cell_index(1, 0, 2, 2)] = water_cell(4);
+    cells[cell_index(0, 0, 2, 2)] = water_cell(8);
+    cells[cell_index(0, 1, 2, 2)] = water_cell(8);
+    let layers = build(chunk(2, cells));
     let north = face_vertices(translucent(&layers), [1, 0, 2], NORTH);
 
     let east_bottom = vertex_at_approx(&north, [2.0, 0.001, 2.001]);
-    let east_top = vertex_at_approx(&north, [2.0, 1.0 / 6.0 - 0.001, 2.001]);
+    let east_top = vertex_at_approx(&north, [2.0, 4.0 / 27.0 - 0.001, 2.001]);
     let west_top = vertex_at_approx(&north, [1.0, 0.999, 2.001]);
     let west_bottom = vertex_at_approx(&north, [1.0, 0.001, 2.001]);
 
     assert_eq!(east_bottom.uv, [0.5, 0.5]);
     assert_float_eq(east_top.uv[0], 0.5);
-    assert_float_eq(east_top.uv[1], 5.0 / 12.0 + 0.0005);
+    assert_float_eq(east_top.uv[1], 23.0 / 54.0 + 0.0005);
     assert_uv_eq(west_top.uv, [0.0, 0.0005]);
     assert_eq!(west_bottom.uv, [0.0, 0.5]);
 }
@@ -1571,6 +1583,31 @@ fn terrain_diffuse_uses_vanilla_nether_cardinal_shade() {
 }
 
 #[test]
+fn fluid_diffuse_scales_nether_side_faces_by_up_shade() {
+    // Vanilla `FluidRenderer.tesselate` (`FluidRenderer.java:169,205,306-307`) multiplies
+    // horizontal fluid face shade by `upShade` (`0.9` in Nether -> `0.72` N/S, `0.54` E/W).
+    let mut cells = vec![TerrainCell::EMPTY; 16 * 16];
+    cells[cell_index(1, 0, 2, 1)] = lava_cell(8);
+    let layers = build(chunk(1, cells).with_cardinal_lighting(TerrainCardinalLighting::Nether));
+    let mesh = translucent(&layers);
+
+    for (normal, expected_count, shade) in [
+        (UP, 4, 0.9),
+        (DOWN, 8, 0.9),
+        (NORTH, 8, 0.9 * 0.8),
+        (SOUTH, 8, 0.9 * 0.8),
+        (WEST, 8, 0.9 * 0.6),
+        (EAST, 8, 0.9 * 0.6),
+    ] {
+        let vertices = face_vertices(mesh, [1, 0, 2], normal);
+        assert_eq!(vertices.len(), expected_count);
+        assert!(vertices
+            .iter()
+            .all(|vertex| vertex.color == color(TerrainTint::WHITE, shade, 1.0)));
+    }
+}
+
+#[test]
 fn ambient_occlusion_darkens_cubic_face_corners_from_outer_neighbors() {
     let mut cells = vec![TerrainCell::EMPTY; 16 * 2 * 16];
     cells[cell_index(1, 0, 2, 2)] = cube(TerrainMaterialClass::Opaque);
@@ -1674,14 +1711,14 @@ fn layers_split_opaque_cutout_and_translucent_faces() {
     cells[cell_index(1, 0, 2, 1)] = cube(TerrainMaterialClass::Opaque);
     cells[cell_index(3, 0, 2, 1)] = cube(TerrainMaterialClass::Cutout);
     cells[cell_index(5, 0, 2, 1)] = cube(TerrainMaterialClass::Translucent);
-    cells[cell_index(7, 0, 2, 1)] = cube(TerrainMaterialClass::Fluid);
+    cells[cell_index(7, 0, 2, 1)] = water_cell(8);
     let layers = build(chunk(1, cells));
     let faces = |mesh: &TerrainMesh| (mesh.opaque_faces, mesh.cutout_faces, mesh.translucent_faces);
 
     assert_eq!(layers.source_sections, 1);
     assert_eq!(faces(opaque(&layers)), (6, 0, 0));
     assert_eq!(faces(cutout(&layers)), (0, 6, 0));
-    assert_eq!(faces(translucent(&layers)), (0, 0, 12));
+    assert_eq!(faces(translucent(&layers)), (0, 0, 17));
 }
 
 #[test]
@@ -2001,29 +2038,6 @@ fn stair_boxes_shape() -> TerrainRenderShape {
     ]))
 }
 
-fn fluid_box_shape(height: u8) -> TerrainRenderShape {
-    let mut face_uvs = [[0, 0, 16, 16]; 6];
-    for face in [
-        TerrainFace::North,
-        TerrainFace::South,
-        TerrainFace::West,
-        TerrainFace::East,
-    ] {
-        face_uvs[face.index()] = [0, 16 - height, 16, 16];
-    }
-    TerrainRenderShape::Box {
-        from: [0, 0, 0],
-        to: [16, height, 16],
-        face_present: [true; 6],
-        face_uvs,
-        face_uv_rotations: [0; 6],
-        face_shade: [true; 6],
-        face_light_emission: [0; 6],
-        face_cull: all_face_cull(),
-        face_transparency: [TerrainTransparency::OPAQUE; 6],
-    }
-}
-
 fn water_cell(amount: u8) -> TerrainCell {
     fluid_cell(TerrainFluidKind::Water, amount)
 }
@@ -2034,11 +2048,11 @@ fn lava_cell(amount: u8) -> TerrainCell {
 
 fn fluid_cell(kind: TerrainFluidKind, amount: u8) -> TerrainCell {
     let amount = amount.clamp(1, 8);
-    let height = ((amount as u16 * 16 + 4) / 9).clamp(1, 16) as u8;
-    let mut cell = TerrainCell::with_shape(TerrainMaterialClass::Fluid, 0, fluid_box_shape(height))
-        .with_fluid(TerrainFluid::new(kind, amount, false));
-    cell.texture_indices = [1, 1, 2, 2, 2, 2];
-    cell
+    TerrainCell::with_texture(TerrainMaterialClass::Fluid, 0).with_fluid_render_data(
+        TerrainFluid::new(kind, amount, false),
+        [1, 1, 2, 2, 2, 2],
+        [TerrainTint::WHITE; 6],
+    )
 }
 
 fn all_face_cull() -> [Option<TerrainFace>; 6] {

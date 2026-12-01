@@ -189,7 +189,7 @@ pub(super) fn bake_geometry(
 
 pub(super) fn parts_from_baked_geometry(
     baked: &BakedCuboidGeometry,
-    tints: Option<&Vec<ItemTintSource>>,
+    tints: &[ItemTintSource],
     colormaps: Option<&TerrainColorMaps>,
 ) -> (Vec<ItemIconTint>, Arc<[CuboidPart]>) {
     let resolved_tints: Vec<ItemIconTint> = baked
@@ -198,7 +198,7 @@ pub(super) fn parts_from_baked_geometry(
         .map(|group| {
             group
                 .tint_index
-                .and_then(|i| tints.and_then(|tints| tints.get(i as usize)))
+                .and_then(|i| usize::try_from(i).ok().and_then(|i| tints.get(i)))
                 .map(|source| item_tint_source(source, colormaps))
                 .unwrap_or(ItemIconTint::Static(ITEM_TINT_WHITE))
         })
@@ -222,7 +222,7 @@ pub(super) fn parts_from_baked_geometry(
 
 pub(super) fn bake_model(
     model: &ItemCuboidModel,
-    tints: Option<&Vec<ItemTintSource>>,
+    tints: &[ItemTintSource],
     colormaps: Option<&TerrainColorMaps>,
     textures: &ItemTextureState,
 ) -> Arc<[CuboidPart]> {

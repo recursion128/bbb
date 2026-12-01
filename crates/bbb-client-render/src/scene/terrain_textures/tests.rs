@@ -71,48 +71,6 @@ fn terrain_generation_retains_the_selected_biome_blend_radius_for_reload() {
 }
 
 #[test]
-fn fluid_height_units_follow_vanilla_legacy_level_amounts() {
-    assert_eq!(fluid_height_units(0), 14);
-    assert_eq!(fluid_height_units(1), 12);
-    assert_eq!(fluid_height_units(2), 11);
-    assert_eq!(fluid_height_units(3), 9);
-    assert_eq!(fluid_height_units(4), 7);
-    assert_eq!(fluid_height_units(5), 5);
-    assert_eq!(fluid_height_units(6), 4);
-    assert_eq!(fluid_height_units(7), 2);
-    assert_eq!(fluid_height_units(8), 14);
-    assert_eq!(fluid_height_units(15), 14);
-}
-
-#[test]
-fn water_level_shape_uses_cropped_fluid_box() {
-    let shape = fluid_render_shape("minecraft:water", &properties([("level", "3")]))
-        .expect("water has a fluid render shape");
-
-    assert_eq!(
-        shape,
-        TerrainRenderShape::Box {
-            from: [0, 0, 0],
-            to: [16, 9, 16],
-            face_present: [true; 6],
-            face_uvs: [
-                [0, 0, 16, 16],
-                [0, 0, 16, 16],
-                [0, 7, 16, 16],
-                [0, 7, 16, 16],
-                [0, 7, 16, 16],
-                [0, 7, 16, 16],
-            ],
-            face_uv_rotations: [0; 6],
-            face_shade: [true; 6],
-            face_light_emission: [0; 6],
-            face_cull: all_terrain_face_cull(),
-            face_transparency: [TerrainTransparency::OPAQUE; 6],
-        }
-    );
-}
-
-#[test]
 fn fluid_render_data_uses_still_top_and_flowing_sides() {
     let images = vec![
         sprite("minecraft:block/water_still"),
@@ -127,22 +85,14 @@ fn fluid_render_data_uses_still_top_and_flowing_sides() {
         .unwrap();
     let textures = TerrainTextureState::from_layout(&atlas.layout, None, None, None);
 
-    let (water, _, _, _, _) = textures.block_render_data(
-        Some("minecraft:water"),
-        &properties([("level", "0")]),
-        bbb_render_types::TerrainMaterialClass::Fluid,
-        None,
-        None,
-        None,
-    );
     let water_still = textures.texture_index("minecraft:block/water_still");
     let water_flow = textures.texture_index("minecraft:block/water_flow");
     let water_overlay = textures.texture_index("minecraft:block/water_overlay");
-    assert_eq!(water[0], water_still);
-    assert_eq!(water[1], water_still);
-    assert_eq!(water[2..], [water_flow; 4]);
     let water_fluid = fluid_state(&textures, TerrainFluidKind::Water);
-    assert_eq!(water_fluid.texture_indices, water);
+    assert_eq!(
+        water_fluid.texture_indices,
+        [water_still, water_still, water_flow, water_flow, water_flow, water_flow]
+    );
     assert_eq!(water_fluid.overlay_texture_index, Some(water_overlay));
     assert_eq!(
         textures.resolve_tint(
@@ -154,21 +104,13 @@ fn fluid_render_data_uses_still_top_and_flowing_sides() {
         TerrainTint::from_rgb_u8(0x3f, 0x76, 0xe4)
     );
 
-    let (lava, _, _, _, _) = textures.block_render_data(
-        Some("minecraft:lava"),
-        &properties([("level", "0")]),
-        bbb_render_types::TerrainMaterialClass::Fluid,
-        None,
-        None,
-        None,
-    );
     let lava_still = textures.texture_index("minecraft:block/lava_still");
     let lava_flow = textures.texture_index("minecraft:block/lava_flow");
-    assert_eq!(lava[0], lava_still);
-    assert_eq!(lava[1], lava_still);
-    assert_eq!(lava[2..], [lava_flow; 4]);
     let lava_fluid = fluid_state(&textures, TerrainFluidKind::Lava);
-    assert_eq!(lava_fluid.texture_indices, lava);
+    assert_eq!(
+        lava_fluid.texture_indices,
+        [lava_still, lava_still, lava_flow, lava_flow, lava_flow, lava_flow]
+    );
     assert_eq!(lava_fluid.overlay_texture_index, None);
     assert_eq!(
         textures.resolve_tint(
@@ -621,20 +563,14 @@ fn box_face_transparency_uses_model_uv_crop() {
     let mut transparent_crop = opaque_crop.clone();
     transparent_crop.face_uvs[north] = [8, 0, 16, 8];
 
-    let opaque_shape = textures.terrain_render_shape_for_block(
-        "minecraft:test_block",
-        &BTreeMap::new(),
-        bbb_render_types::TerrainMaterialClass::Opaque,
+    let opaque_shape = textures.terrain_render_shape(
         BlockModelShape::Box(opaque_crop),
         [0; 6],
         [TerrainTint::WHITE; 6],
         [TerrainTransparency::OPAQUE; 6],
         &|_| TerrainTint::WHITE,
     );
-    let transparent_shape = textures.terrain_render_shape_for_block(
-        "minecraft:test_block",
-        &BTreeMap::new(),
-        bbb_render_types::TerrainMaterialClass::Opaque,
+    let transparent_shape = textures.terrain_render_shape(
         BlockModelShape::Box(transparent_crop),
         [0; 6],
         [TerrainTint::WHITE; 6],
@@ -697,10 +633,7 @@ fn box_face_transparency_uses_all_animation_frames_for_model_uv_crop() {
     );
     animated_crop.face_uvs[north] = [8, 0, 16, 8];
 
-    let shape = textures.terrain_render_shape_for_block(
-        "minecraft:test_block",
-        &BTreeMap::new(),
-        bbb_render_types::TerrainMaterialClass::Opaque,
+    let shape = textures.terrain_render_shape(
         BlockModelShape::Box(animated_crop),
         [0; 6],
         [TerrainTint::WHITE; 6],
@@ -719,38 +652,51 @@ fn box_face_transparency_uses_all_animation_frames_for_model_uv_crop() {
 }
 
 #[test]
-fn fluid_material_overrides_particle_only_model_shape() {
-    let textures = TerrainTextureState::default();
-    let shape = textures.terrain_render_shape_for_block(
-        "minecraft:lava",
-        &properties([("level", "8")]),
-        bbb_render_types::TerrainMaterialClass::Fluid,
-        BlockModelShape::Boxes(Vec::new()),
-        [0; 6],
-        [TerrainTint::WHITE; 6],
-        [TerrainTransparency::OPAQUE; 6],
-        &|_| TerrainTint::WHITE,
-    );
+fn standalone_fluid_routes_only_through_structured_fluid_overlay() {
+    use crate::terrain::block_table::{
+        MESH_ROUTE_FLUID_OVERLAY, MESH_ROUTE_OPAQUE, MESH_ROUTE_TRANSLUCENT,
+    };
 
-    assert!(matches!(
-        shape,
-        TerrainRenderShape::Box {
-            to: [16, 14, 16],
-            ..
+    let water_id = (0..1024)
+        .find(|&id| {
+            bbb_protocol::block_state_types::vanilla_block_state_identity(id)
+                .is_some_and(|info| info.name == "minecraft:water")
+        })
+        .expect("water state id");
+    let context = bbb_render_types::TerrainBlockRenderContext::new(Vec::new(), |state_id| {
+        let info = bbb_protocol::block_state_types::vanilla_block_state_identity(state_id)?;
+        match info.name.as_str() {
+            "minecraft:water" => Some((
+                bbb_render_types::TerrainMaterialClass::Fluid,
+                Some(bbb_render_types::TerrainFluidState::new(
+                    bbb_render_types::TerrainFluidKind::Water,
+                    5,
+                    false,
+                )),
+            )),
+            "minecraft:air" => Some((bbb_render_types::TerrainMaterialClass::Empty, None)),
+            _ => Some((bbb_render_types::TerrainMaterialClass::Opaque, None)),
         }
-    ));
-
-    let non_fluid_shape = textures.terrain_render_shape_for_block(
-        "minecraft:lava",
-        &properties([("level", "8")]),
-        bbb_render_types::TerrainMaterialClass::Opaque,
-        BlockModelShape::Boxes(Vec::new()),
-        [0; 6],
-        [TerrainTint::WHITE; 6],
-        [TerrainTransparency::OPAQUE; 6],
-        &|_| TerrainTint::WHITE,
+    });
+    let state_info = context.block_state(water_id);
+    assert!(!state_info.has_block_model);
+    assert_eq!(
+        state_info.fluid,
+        Some(bbb_render_types::TerrainFluidState::new(
+            bbb_render_types::TerrainFluidKind::Water,
+            5,
+            false,
+        ))
     );
-    assert!(matches!(non_fluid_shape, TerrainRenderShape::Boxes(boxes) if boxes.is_empty()));
+
+    let textures = TerrainTextureState::default();
+    let table = crate::terrain::TerrainBlockRenderTable::from_resources(
+        TerrainResourceSource::new(&textures, context),
+    );
+    let block_state = table.state(water_id as u32);
+    let model = table.model(block_state, BlockRenderPosition { x: 0, y: 0, z: 0 });
+    assert_eq!(model.route, MESH_ROUTE_FLUID_OVERLAY);
+    assert_eq!(model.route & (MESH_ROUTE_OPAQUE | MESH_ROUTE_TRANSLUCENT), 0);
 }
 
 #[test]
@@ -775,10 +721,7 @@ fn model_boxes_preserve_per_element_textures_and_tints() {
     overlay.face_shade[bbb_client_assets::BlockModelFace::North.index()] = false;
     overlay.face_force_translucent[bbb_client_assets::BlockModelFace::North.index()] = true;
 
-    let shape = texture_state.terrain_render_shape_for_block(
-        "minecraft:grass_block",
-        &BTreeMap::new(),
-        bbb_render_types::TerrainMaterialClass::Opaque,
+    let shape = texture_state.terrain_render_shape(
         BlockModelShape::Boxes(vec![base, overlay]),
         [0; 6],
         [TerrainTint::WHITE; 6],
@@ -829,10 +772,7 @@ fn model_crosses_preserve_per_layer_textures_tints_and_light() {
     let mut emissive_force_translucent = [false; 6];
     emissive_force_translucent[east] = true;
 
-    let shape = texture_state.terrain_render_shape_for_block(
-        "minecraft:grass_block",
-        &BTreeMap::new(),
-        bbb_render_types::TerrainMaterialClass::Opaque,
+    let shape = texture_state.terrain_render_shape(
         BlockModelShape::Crosses(vec![
             bbb_client_assets::BlockModelCross {
                 face_textures: base_textures,
@@ -885,10 +825,7 @@ fn model_quads_preserve_texture_tint_transparency_and_light() {
         .indices
         .insert("minecraft:block/rotated".to_string(), 7);
 
-    let shape = texture_state.terrain_render_shape_for_block(
-        "minecraft:grass_block",
-        &BTreeMap::new(),
-        bbb_render_types::TerrainMaterialClass::Opaque,
+    let shape = texture_state.terrain_render_shape(
         BlockModelShape::Quads(vec![bbb_client_assets::BlockModelQuad {
             face: bbb_client_assets::BlockModelFace::North,
             corners: [
@@ -1971,10 +1908,7 @@ fn sprite_alpha_bitpacks_words_across_boundaries_and_skips_uniform_opaque_sprite
             None,
         );
         model_box.face_uvs[north] = uv;
-        let shape = textures.terrain_render_shape_for_block(
-            "minecraft:test_block",
-            &BTreeMap::new(),
-            bbb_render_types::TerrainMaterialClass::Opaque,
+        let shape = textures.terrain_render_shape(
             BlockModelShape::Box(model_box),
             [0; 6],
             [TerrainTint::WHITE; 6],

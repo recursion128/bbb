@@ -68,8 +68,6 @@ pub struct TerrainBlockState {
     /// `BlockState.getShadeBrightness()` encoded on 0..=255.
     pub(crate) shade_brightness: u8,
     pub(crate) fluid: Option<TerrainFluid>,
-    /// Height of a fluid-material state's box shape.
-    pub(crate) fluid_shape_height: Option<f32>,
     pub(crate) fluid_texture_indices: [u32; 6],
     pub(crate) fluid_overlay_texture_index: Option<u32>,
     pub(crate) fluid_overlay_neighbor: bool,
@@ -239,7 +237,6 @@ impl TerrainBlockState {
         light_dampening: 0,
         shade_brightness: 255,
         fluid: None,
-        fluid_shape_height: None,
         fluid_texture_indices: [0; 6],
         fluid_overlay_texture_index: None,
         fluid_overlay_neighbor: false,
@@ -432,12 +429,11 @@ impl TerrainBlockRenderTable {
         &self,
         state: &TerrainBlockState,
         model: Cow<'a, TerrainStateModel>,
-        biome_id: Option<i32>,
         position: BlockRenderPosition,
         access: &mut SectionTintAccess<'_>,
     ) -> TerrainCellRender<'a> {
         self.cell_render_with(state, model, |source, tint_key, model| {
-            source.tints_for_key_in_section(tint_key, model, biome_id, position, access)
+            source.tints_for_key_in_section(tint_key, model, position, access)
         })
     }
 
@@ -539,13 +535,6 @@ pub struct LodSurfaceSample {
     pub uv_max: [f32; 2],
     pub tint_rgba: [u8; 4],
     pub light_emission: u8,
-}
-
-pub(crate) fn fluid_shape_height(shape: &TerrainRenderShape) -> Option<f32> {
-    match shape {
-        TerrainRenderShape::Box { to, .. } => Some((to[1] as f32 / 16.0).clamp(0.0, 1.0)),
-        _ => None,
-    }
 }
 
 fn has_texture_layer_overrides(

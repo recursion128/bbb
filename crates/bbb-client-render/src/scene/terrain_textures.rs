@@ -945,10 +945,11 @@ impl TerrainTextureState {
             return None;
         }
         let (tint, shape) = model.tinted(self.resolve_tint(rule, None, None, None));
-        Some(Arc::from(crate::terrain::bake_block_item_quads(
+        Some(Arc::from(crate::terrain::bake_block_model_quads(
             &shape,
             model.texture_indices,
             tint,
+            model.face_transparency,
             &self.atlas,
         )))
     }
@@ -963,10 +964,11 @@ impl TerrainTextureState {
             return None;
         }
         let (tint, shape) = model.tinted(self.resolve_tint(rule, None, None, None));
-        Some(Arc::from(crate::terrain::bake_block_item_quads(
+        Some(Arc::from(crate::terrain::bake_block_model_quads(
             &shape,
             model.texture_indices,
             tint,
+            model.face_transparency,
             &self.atlas,
         )))
     }
@@ -1290,24 +1292,14 @@ impl TerrainTextureCore {
             .unwrap_or(TerrainTransparency::OPAQUE)
     }
 
-    fn fluid_texture_indices(&self, block_name: &str) -> Option<[u32; 6]> {
-        let (still, flowing) = match block_name {
-            "minecraft:water" => ("minecraft:block/water_still", "minecraft:block/water_flow"),
-            "minecraft:lava" => ("minecraft:block/lava_still", "minecraft:block/lava_flow"),
-            _ => return None,
+    fn fluid_kind_texture_indices(&self, kind: TerrainFluidKind) -> [u32; 6] {
+        let (still, flowing) = match kind {
+            TerrainFluidKind::Water => ("minecraft:block/water_still", "minecraft:block/water_flow"),
+            TerrainFluidKind::Lava => ("minecraft:block/lava_still", "minecraft:block/lava_flow"),
         };
         let still = self.texture_index(still);
         let flowing = self.texture_index(flowing);
-        Some([still, still, flowing, flowing, flowing, flowing])
-    }
-
-    fn fluid_kind_texture_indices(&self, kind: TerrainFluidKind) -> [u32; 6] {
-        let block_name = match kind {
-            TerrainFluidKind::Water => "minecraft:water",
-            TerrainFluidKind::Lava => "minecraft:lava",
-        };
-        self.fluid_texture_indices(block_name)
-            .unwrap_or([self.fallback_index; 6])
+        [still, still, flowing, flowing, flowing, flowing]
     }
 
     pub(super) fn fluid_overlay_texture_index(&self, kind: TerrainFluidKind) -> Option<u32> {
@@ -1329,32 +1321,6 @@ impl TerrainTextureCore {
             self.texture_transparency(&face_textures.textures[index])
                 .or(force_translucent(face_textures.force_translucent[index]))
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn terrain_render_shape_for_block(
-        &self,
-        block_name: &str,
-        properties: &BTreeMap<String, String>,
-        material: bbb_render_types::TerrainMaterialClass,
-        model_shape: BlockModelShape,
-        fallback_texture_indices: [u32; 6],
-        fallback_tint: [TerrainTint; 6],
-        fallback_transparency: [TerrainTransparency; 6],
-        tint: &dyn Fn(Option<i32>) -> TerrainTint,
-    ) -> TerrainRenderShape {
-        if matches!(material, bbb_render_types::TerrainMaterialClass::Fluid) {
-            if let Some(shape) = fluid_render_shape(block_name, properties) {
-                return shape;
-            }
-        }
-        self.terrain_render_shape(
-            model_shape,
-            fallback_texture_indices,
-            fallback_tint,
-            fallback_transparency,
-            tint,
-        )
     }
 
     fn terrain_render_shape(
@@ -2190,51 +2156,6 @@ fn block_fallback_texture_id(block_name: &str) -> String {
     format!("{namespace}:block/{path}")
 }
 
-fn fluid_render_shape(
-    block_name: &str,
-    properties: &BTreeMap<String, String>,
-) -> Option<TerrainRenderShape> {
-    if !matches!(block_name, "minecraft:water" | "minecraft:lava") {
-        return None;
-    }
-
-    let level = properties
-        .get("level")
-        .and_then(|value| value.parse::<u8>().ok())
-        .unwrap_or(0);
-    Some(fluid_box_shape(fluid_height_units(level)))
-}
-
-fn fluid_height_units(level: u8) -> u8 {
-    let amount = match level {
-        0 => 8,
-        1..=7 => 8 - level,
-        _ => 8,
-    };
-    ((amount as u16 * 16 + 4) / 9).clamp(1, 16) as u8
-}
-
-fn fluid_box_shape(height: u8) -> TerrainRenderShape {
-    let height = height.clamp(1, 16);
-    let mut face_uvs = [[0, 0, 16, 16]; 6];
-    let side_v0 = 16 - height;
-    face_uvs[2] = [0, side_v0, 16, 16];
-    face_uvs[3] = [0, side_v0, 16, 16];
-    face_uvs[4] = [0, side_v0, 16, 16];
-    face_uvs[5] = [0, side_v0, 16, 16];
-    TerrainRenderShape::Box {
-        from: [0, 0, 0],
-        to: [16, height, 16],
-        face_present: [true; 6],
-        face_uvs,
-        face_uv_rotations: [0; 6],
-        face_shade: [true; 6],
-        face_light_emission: [0; 6],
-        face_cull: all_terrain_face_cull(),
-        face_transparency: [TerrainTransparency::OPAQUE; 6],
-    }
-}
-
 fn model_box_cull_faces(face_cull: [Option<BlockModelFace>; 6]) -> [Option<TerrainFace>; 6] {
     face_cull.map(|face| face.map(model_face_to_terrain_face))
 }
@@ -2248,10 +2169,6 @@ fn model_face_to_terrain_face(face: BlockModelFace) -> TerrainFace {
         BlockModelFace::West => TerrainFace::West,
         BlockModelFace::East => TerrainFace::East,
     }
-}
-
-fn all_terrain_face_cull() -> [Option<TerrainFace>; 6] {
-    TerrainFace::ALL.map(Some)
 }
 
 /// One element of the item-frame border model: opaque, shaded, unculled quads whose present faces map

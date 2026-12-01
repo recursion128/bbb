@@ -298,6 +298,19 @@ impl TerrainCardinalLighting {
             self.up()
         }
     }
+
+    /// Vanilla `FluidRenderer.tesselate` (`FluidRenderer.java:169,205,306-307`):
+    /// top uses `up()`, bottom uses `down()`, and horizontal sides multiply
+    /// `north()`/`west()` by `up()` (`0.72` and `0.54` in the Nether).
+    pub(crate) fn fluid_shade(self, face: TerrainFace) -> f32 {
+        match face {
+            TerrainFace::Up => self.up(),
+            TerrainFace::Down => self.by_face(TerrainFace::Down),
+            TerrainFace::North | TerrainFace::South | TerrainFace::West | TerrainFace::East => {
+                self.up() * self.by_face(face)
+            }
+        }
+    }
 }
 
 pub use snapshot::TerrainChunkSnapshot;
@@ -587,12 +600,11 @@ impl TerrainTextureAtlas {
     }
 }
 
-/// Bakes a block's render shape into standalone item-model quads (the block-item path of the item-model
-/// renderer). `texture_indices` / `tint` are the per-face atlas data the native `block_render_data`
-/// produces alongside `shape`; the returned [`crate::ItemModelQuad`]s carry vanilla `0..=16` corners and
-/// atlas-absolute UVs, ready for [`crate::bake_item_model_mesh`] under a display/world transform. Every
-/// present face renders (no chunk culling / lighting); foliage `Cross` shapes are never items and bake
-/// empty.
+/// Bakes a block's render shape into standalone item-model quads. `texture_indices` / `tint` are
+/// the per-face atlas data produced alongside `shape`; the returned [`crate::ItemModelQuad`]s carry
+/// vanilla `0..=16` corners and atlas-absolute UVs, ready for [`crate::bake_item_model_mesh`] under
+/// a display/world transform. Every present face (including crossed planes) renders with no chunk
+/// culling or lighting.
 pub fn bake_block_item_quads(
     shape: &TerrainRenderShape,
     texture_indices: [u32; 6],
@@ -600,6 +612,26 @@ pub fn bake_block_item_quads(
     atlas: &TerrainTextureAtlas,
 ) -> Vec<crate::ItemModelQuad> {
     mesh::bake_block_item_quads(shape, texture_indices, tint, atlas)
+}
+
+/// Bakes a block-state model for `BlockDisplayRenderer` (`DisplayRenderer.java:145`) and entity
+/// block layers (`IronGolemFlowerLayer.java:35`, `CarriedBlockLayer.java:25`), preserving both
+/// crossed-plane quads and per-face translucency (`BlockModelRenderState.java:54`).
+pub fn bake_block_model_quads(
+    shape: &TerrainRenderShape,
+    texture_indices: [u32; 6],
+    tint: [TerrainTint; 6],
+    face_transparency: [TerrainTransparency; 6],
+    atlas: &TerrainTextureAtlas,
+) -> Vec<crate::ItemModelQuad> {
+    mesh::bake_moving_block_quads(
+        shape,
+        texture_indices,
+        tint,
+        face_transparency,
+        TerrainCardinalLighting::Default,
+        atlas,
+    )
 }
 
 /// Bakes a `MovingBlockRenderState` model into standalone quads while retaining

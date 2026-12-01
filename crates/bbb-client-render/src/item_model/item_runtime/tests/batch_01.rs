@@ -418,7 +418,7 @@ fn item_texture_animation_patches_only_the_selected_sprite_region() {
 }
 
 #[test]
-fn item_texture_alpha_mask_unions_unique_animation_frames() {
+fn item_texture_alpha_mask_preserves_per_frame_transitions_across_animation_frames() {
     let missing = SpriteImage::new("minecraft:missingno", 1, 1, vec![0, 0, 0, 255]).unwrap();
     let mut animated =
         SpriteImage::new("custom:item/animated", 2, 1, vec![0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
@@ -440,8 +440,24 @@ fn item_texture_alpha_mask_unions_unique_animation_frames() {
     let mask = state
         .alpha_mask(state.texture_index("custom:item/animated"))
         .unwrap();
+    assert_eq!(mask.frames().len(), 2);
     assert!(!mask.is_transparent(0, 0));
     assert!(!mask.is_transparent(1, 0));
+    assert!(mask.frames()[0].is_transparent(1, 0));
+    assert!(mask.frames()[1].is_transparent(0, 0));
+
+    // Baking extruded quads must retain both internal edges between pixel (0, 0) and (1, 0):
+    // 2 front/back faces + 4 side faces for pixel (0, 0) + 4 side faces for pixel (1, 0) = 10.
+    let quads = crate::item_render::bake_generated_item_quads_for_frames(
+        mask.frames(),
+        ItemSpriteRect {
+            min: [0.0, 0.0],
+            max: [1.0, 1.0],
+        },
+        [1.0; 4],
+        false,
+    );
+    assert_eq!(quads.len(), 10);
 }
 
 #[test]

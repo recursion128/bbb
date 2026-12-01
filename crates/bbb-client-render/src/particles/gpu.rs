@@ -422,7 +422,9 @@ fn vs_main(input: VertexIn, @builtin(vertex_index) vertex: u32) -> VertexOut {
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(particle_atlas, particle_sampler, input.uv) * input.color;
-    if texel.a <= 0.01 {
+    // Vanilla `assets/minecraft/shaders/core/particle.fsh:17`: discard fragments below 0.1 alpha
+    // before writing depth so fading particles (e.g. campfire smoke) cannot occlude later draws.
+    if texel.a < 0.1 {
         discard;
     }
     let light_color = sample_lightmap(input.light);

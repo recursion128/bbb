@@ -1,7 +1,4 @@
-use super::super::{
-    block_table::TerrainBlockState, TerrainFace, TerrainFluid, TerrainFluidKind,
-    TerrainMaterialClass,
-};
+use super::super::{block_table::TerrainBlockState, TerrainFace, TerrainFluid, TerrainFluidKind};
 use super::TerrainChunkLookup;
 
 pub(super) const FLUID_FACE_OFFSET: f32 = 0.001;
@@ -54,7 +51,7 @@ pub(super) fn fluid_corner_heights(
     y: i32,
     z: i32,
     self_height: f32,
-    kind: Option<TerrainFluidKind>,
+    kind: TerrainFluidKind,
     lookup: &TerrainChunkLookup<'_>,
 ) -> FluidCornerHeights {
     if self_height >= 1.0 {
@@ -186,12 +183,9 @@ pub(super) fn same_fluid_own_height(
     cell: &TerrainBlockState,
     kind: TerrainFluidKind,
 ) -> Option<f32> {
-    if let Some(fluid) = cell.fluid {
-        return (fluid.kind == kind).then(|| fluid.own_height());
-    }
-    matches!(cell.material, TerrainMaterialClass::Fluid)
-        .then_some(cell.fluid_shape_height)
-        .flatten()
+    cell.fluid
+        .filter(|fluid| fluid.kind == kind)
+        .map(TerrainFluid::own_height)
 }
 
 pub(super) fn fluid_should_render_backward_up_face(
@@ -258,23 +252,12 @@ pub(super) fn fluid_face_uvs(
 }
 
 pub(super) fn fluid_self_height(
-    fluid: Option<TerrainFluid>,
-    fallback_height: f32,
+    fluid: TerrainFluid,
     x: i32,
     y: i32,
     z: i32,
     lookup: &TerrainChunkLookup<'_>,
 ) -> f32 {
-    let Some(fluid) = fluid else {
-        return if lookup
-            .cell(x, y + 1, z)
-            .is_some_and(|above| matches!(above.material, TerrainMaterialClass::Fluid))
-        {
-            1.0
-        } else {
-            fallback_height
-        };
-    };
     if lookup
         .cell(x, y + 1, z)
         .is_some_and(|above| same_fluid_own_height(&above, fluid.kind).is_some())
@@ -357,34 +340,23 @@ fn fluid_height_at(
     x: i32,
     y: i32,
     z: i32,
-    kind: Option<TerrainFluidKind>,
+    kind: TerrainFluidKind,
     lookup: &TerrainChunkLookup<'_>,
 ) -> f32 {
     let Some(cell) = lookup.cell(x, y, z) else {
         return 0.0;
     };
-    if let Some(kind) = kind {
-        if let Some(height) = same_fluid_own_height(&cell, kind) {
-            if lookup
-                .cell(x, y + 1, z)
-                .is_some_and(|above| same_fluid_own_height(&above, kind).is_some())
-            {
-                return 1.0;
-            }
-            return height;
-        }
-    }
-    // Vanilla `FluidRenderer.getHeight`:
-    // non-matching states return `-1.0F` when `state.isSolid()` (legacySolid), else `0.0F`.
-    if kind.is_none() && matches!(cell.material, TerrainMaterialClass::Fluid) {
+    if let Some(height) = same_fluid_own_height(&cell, kind) {
         if lookup
             .cell(x, y + 1, z)
-            .is_some_and(|above| matches!(above.material, TerrainMaterialClass::Fluid))
+            .is_some_and(|above| same_fluid_own_height(&above, kind).is_some())
         {
             return 1.0;
         }
-        return cell.fluid_shape_height.unwrap_or(1.0);
+        return height;
     }
+    // Vanilla `FluidRenderer.getHeight`:
+    // non-matching states return `-1.0F` when `state.isSolid()` (legacySolid), else `0.0F`.
     if cell.legacy_solid {
         -1.0
     } else {
@@ -430,7 +402,7 @@ mod tests {
     use super::*;
     use crate::terrain::{
         fixture::{TerrainCell, TerrainChunkFixture, TerrainFixtureWorld},
-        TerrainFluid, TerrainTextureAtlas,
+        TerrainFluid, TerrainMaterialClass, TerrainTextureAtlas,
     };
     use bbb_render_types::TerrainBlockRenderContext;
 
@@ -468,8 +440,7 @@ mod tests {
 
         // North/east neighbors are legacy_solid => fluid_height_at == -1.0, so the NE corner
         // stays at the source height (8/9) instead of averaging with 0.0.
-        let heights =
-            fluid_corner_heights(4, 5, 4, 8.0 / 9.0, Some(TerrainFluidKind::Water), &lookup);
+        let heights = fluid_corner_heights(4, 5, 4, 8.0 / 9.0, TerrainFluidKind::Water, &lookup);
         assert!(
             (heights.north_east - 8.0 / 9.0).abs() < 1e-5,
             "glass/ice neighbor must not pull fluid corner down, got {}",

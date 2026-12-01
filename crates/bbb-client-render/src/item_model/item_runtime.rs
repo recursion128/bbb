@@ -11,7 +11,7 @@ use bbb_client_assets::{
     BlockModelDisplayTransform, BlockModelDisplayTransforms, ClientItemProperties,
     ContentRegistryAssetProjection, EquipmentAssetCatalog, FreezeImmuneWearableCatalog,
     FurnaceFuelCatalog, ItemCuboidModel, ItemCuboidModelCatalog, ItemModelCatalog,
-    ItemModelDefinition, ItemRegistryCatalog, ItemSpecialModel, ItemTintSource,
+    ItemRegistryCatalog, ItemSpecialModel, ItemTintSource,
     JukeboxSongRegistry, LanguageCatalog, ModItemAssetProjection, PackResourceStack, PackRoots,
     ResourceLocation, SpriteImage, TagCatalog, TerrainColorMaps, DEFAULT_LANGUAGE_CODE,
 };
@@ -641,7 +641,7 @@ pub struct GeneratedItemLayer {
     /// Exact sprite resource identity. Atlas generation plus this id decides
     /// static extrusion residency before the alpha-mask payload is consulted.
     pub asset_id: Arc<str>,
-    pub mask: SpriteAlphaMask,
+    pub mask: crate::item_render::SpriteAlphaFrames,
     pub rect: ItemSpriteRect,
     pub tint: [f32; 4],
     pub translucent: bool,
@@ -812,7 +812,7 @@ impl NativeItemRuntime {
                 });
             }
             let cuboid = (!cuboid_model.generated).then(|| {
-                let mut parts = cuboid::bake_model(cuboid_model, None, None, &self.textures);
+                let mut parts = cuboid::bake_model(cuboid_model, &[], None, &self.textures);
                 if let Some(tint) = fallback_tint {
                     for part in Arc::make_mut(&mut parts) {
                         part.tint = ItemIconTint::Static(tint);
@@ -842,7 +842,7 @@ impl NativeItemRuntime {
                 face_textures: Some(block_model.face_textures.clone()),
                 shape: block_model.shape.clone(),
             };
-            let mut parts = cuboid::bake_model(&synthetic_model, None, None, &self.textures);
+            let mut parts = cuboid::bake_model(&synthetic_model, &[], None, &self.textures);
             if let Some(tint) = fallback_tint {
                 for part in Arc::make_mut(&mut parts) {
                     part.tint = ItemIconTint::Static(tint);
@@ -1240,11 +1240,9 @@ impl NativeItemRuntime {
         let mut cuboid_cache = icon_model::CuboidBakeCache::new(Some(&profile_texture_resources));
         let mut item_icon_models = HashMap::with_capacity(item_models.len());
         for (item_id, definition) in item_models.definitions() {
-            let model_tints = model_tints_for_definition(&definition.model);
             let model = icon_model::item_icon_model_for_definition_cached(
                 &definition.model,
                 &cuboid_models,
-                &model_tints,
                 colormaps.as_ref(),
                 &textures,
                 &mut cuboid_cache,

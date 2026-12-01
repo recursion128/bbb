@@ -20,8 +20,8 @@ use crate::{
     },
     terrain::{
         block_table::{
-            fluid_shape_height, smooth_lit, TerrainBlockState, TerrainBlockTableParts,
-            TerrainResolvedTintKey, TerrainStateModel, TerrainStateVariants,
+            smooth_lit, TerrainBlockState, TerrainBlockTableParts, TerrainResolvedTintKey,
+            TerrainStateModel, TerrainStateVariants,
         },
         TerrainCross, TerrainFluid, TerrainFluidKind, TerrainMaterialClass, TerrainRenderShape,
         TerrainSkipRendering, TerrainTextureAtlas, TerrainTint, TerrainTransparency,
@@ -30,9 +30,7 @@ use crate::{
 
 pub(crate) struct SectionTintAccess<'a> {
     pub(crate) cache: &'a mut SectionBiomeTintCache,
-    pub(crate) uniform_qy: [bool; 4],
-    pub(crate) sample_quart_biome: &'a dyn Fn(i32, usize, i32) -> Option<i32>,
-    pub(crate) fallback_biome_at: &'a dyn Fn(BlockRenderPosition) -> Option<i32>,
+    pub(crate) sample_noise_biome: &'a dyn Fn(i32, i32, i32) -> Option<i32>,
 }
 
 pub(super) use crate::terrain::block_table::TerrainTintSource;
@@ -162,8 +160,6 @@ impl TerrainModelRender {
 #[derive(Debug, Clone)]
 pub(super) struct TerrainStateRender {
     block_name: Option<String>,
-    properties: BTreeMap<String, String>,
-    material: bbb_render_types::TerrainMaterialClass,
     force_opaque: bool,
     choices: Option<BlockStateModelChoices>,
     models: Vec<(usize, TerrainModelRender)>,
@@ -221,15 +217,13 @@ impl TerrainTextureCore {
         &self,
         block_name: Option<&str>,
         properties: &BTreeMap<String, String>,
-        material: bbb_render_types::TerrainMaterialClass,
+        _material: bbb_render_types::TerrainMaterialClass,
         fluid: Option<TerrainFluidKind>,
         force_opaque: bool,
     ) -> TerrainStateRender {
         let has_water_fluid = matches!(fluid, Some(TerrainFluidKind::Water));
         TerrainStateRender {
             block_name: block_name.map(str::to_string),
-            properties: properties.clone(),
-            material,
             force_opaque: force_opaque
                 && block_name.is_some_and(|block_name| self.forces_opaque_leaves(block_name)),
             choices: block_name.and_then(|block_name| {
@@ -278,8 +272,6 @@ impl TerrainTextureCore {
     ) -> TerrainModelRender {
         self.build_model_render_parts(
             state.block_name.as_deref(),
-            &state.properties,
-            state.material,
             state.force_opaque,
             state.choices.as_ref(),
             state.tint,
@@ -293,8 +285,6 @@ impl TerrainTextureCore {
     fn build_model_render_parts(
         &self,
         block_name: Option<&str>,
-        properties: &BTreeMap<String, String>,
-        material: bbb_render_types::TerrainMaterialClass,
         force_opaque: bool,
         choices: Option<&BlockStateModelChoices>,
         rule: TerrainTintRule,
@@ -331,9 +321,7 @@ impl TerrainTextureCore {
         let (has_model, texture_indices, face_tinted, mut face_transparency, shape, ao) =
             match model {
                 Some(model) => {
-                    let texture_indices = self
-                        .fluid_texture_indices(block_name)
-                        .unwrap_or_else(|| self.face_texture_indices(&model.face_textures));
+                    let texture_indices = self.face_texture_indices(&model.face_textures);
                     let face_tinted = model.face_textures.tint_indices.map(|ti| rule.tints(ti));
                     let face_transparency = self.face_texture_transparencies(&model.face_textures);
                     (
@@ -347,11 +335,9 @@ impl TerrainTextureCore {
                 }
                 None => {
                     let all = self.texture_index(&block_fallback_texture_id(block_name));
-                    let texture_indices =
-                        self.fluid_texture_indices(block_name).unwrap_or([all; 6]);
                     (
                         false,
-                        texture_indices,
+                        [all; 6],
                         [rule.tints(Some(0)); 6],
                         [TerrainTransparency::OPAQUE; 6],
                         BlockModelShape::Cube,
@@ -360,20 +346,13 @@ impl TerrainTextureCore {
                 }
             };
         let mut shape_tinted = shape_tint_mask(&shape, face_tinted, &|index| rule.tints(index));
-        let mut shape = self.terrain_render_shape_for_block(
-            block_name,
-            properties,
-            material,
+        let mut shape = self.terrain_render_shape(
             shape,
             texture_indices,
             [TerrainTint::WHITE; 6],
             face_transparency,
             &|_| TerrainTint::WHITE,
         );
-        if shape_element_count(&shape) != shape_tinted.len() {
-            // A fluid shape replaced the model shape.
-            shape_tinted = Arc::from([]);
-        }
         if force_opaque {
             face_transparency = [TerrainTransparency::OPAQUE; 6];
             shape.force_opaque();
@@ -581,8 +560,15 @@ impl TerrainResourceSource {
         let fluid = state.fluid.map(renderer_fluid);
         let fluid_kind = fluid.map(|fluid| fluid.kind);
         let water_fluid = matches!(fluid_kind, Some(TerrainFluidKind::Water));
-        let material = renderer_material(state.material);
-        let fluid_overlay = fluid.is_some() && !matches!(material, TerrainMaterialClass::Fluid);
+        // Vanilla `SectionCompiler.compile` (`SectionCompiler.java:94-111`) renders every non-empty
+        // `FluidState` through the fluid path and renders block geometry iff
+        // `getRenderShape() == RenderShape.MODEL` (`has_block_model`).
+        let fluid_overlay = fluid.is_some();
+        let material = if state.has_block_model {
+            renderer_material(state.material)
+        } else {
+            TerrainMaterialClass::Empty
+        };
         let force_opaque = state
             .block_name
             .is_some_and(|block_name| self.core.forces_opaque_leaves(block_name));
@@ -592,21 +578,32 @@ impl TerrainResourceSource {
         let wants_blend = state.block_name.map_or(water_fluid, |block_name| {
             block_wants_biome_blend(block_name, water_fluid)
         });
-        let choices = state.block_name.and_then(|block_name| {
-            self.core
-                .block_models
-                .as_ref()?
-                .block_state_model_choices(block_name, state.block_properties)
-        });
+        let choices = state.has_block_model.then(|| {
+            state.block_name.and_then(|block_name| {
+                self.core
+                    .block_models
+                    .as_ref()?
+                    .block_state_model_choices(block_name, state.block_properties)
+            })
+        }).flatten();
         let combinations = choices
             .as_ref()
             .map_or(1, |choices| choices.combination_count().max(1));
 
         let build_one = |combination: usize, choices_ref: Option<&BlockStateModelChoices>| {
+            if !state.has_block_model {
+                return TerrainStateModel::new(
+                    TerrainMaterialClass::Empty,
+                    fluid_overlay,
+                    [0; 6],
+                    [TerrainTint::WHITE; 6],
+                    [TerrainTransparency::OPAQUE; 6],
+                    TerrainRenderShape::Cube,
+                    false,
+                );
+            }
             let raw = self.core.build_model_render_parts(
                 state.block_name,
-                state.block_properties,
-                state.material,
                 force_opaque,
                 choices_ref,
                 tint_rule,
@@ -634,8 +631,6 @@ impl TerrainResourceSource {
             let dynamic_index = dynamic_table.len() as u32;
             dynamic_table.push(TerrainStateRender {
                 block_name: state.block_name.map(str::to_string),
-                properties: state.block_properties.clone(),
-                material: state.material,
                 force_opaque,
                 choices,
                 models: Vec::new(),
@@ -649,9 +644,6 @@ impl TerrainResourceSource {
         };
 
         let first_model = build_one(0, choices.as_ref());
-        let fluid_shape_height = matches!(material, TerrainMaterialClass::Fluid)
-            .then(|| fluid_shape_height(&first_model.render_shape))
-            .flatten();
 
         let (has_no_mesh, variants) = if !intern.within_budget() {
             make_dynamic(dynamic_table, choices)
@@ -755,7 +747,6 @@ impl TerrainResourceSource {
             light_dampening: state.light_dampening,
             shade_brightness: state.shade_brightness,
             fluid,
-            fluid_shape_height,
             fluid_texture_indices,
             fluid_overlay_texture_index,
             fluid_overlay_neighbor: state.fluid_overlay_neighbor,
@@ -790,8 +781,6 @@ impl TerrainResourceSource {
         // selectors saturates `usize` still evaluate accurately without combination-index overflow.
         let model = self.core.build_model_render_parts(
             render.block_name.as_deref(),
-            &render.properties,
-            render.material,
             render.force_opaque,
             render.choices.as_ref(),
             render.tint,
@@ -801,7 +790,7 @@ impl TerrainResourceSource {
         );
         let baked = bake_state_model(
             state.material,
-            state.fluid.is_some() && !matches!(state.material, TerrainMaterialClass::Fluid),
+            state.fluid.is_some(),
             state.state_light_emission,
             render.tint,
             false,
@@ -846,7 +835,6 @@ impl TerrainResourceSource {
         &self,
         tint_key: TerrainResolvedTintKey,
         model: &TerrainStateModel,
-        biome_id: Option<i32>,
         position: BlockRenderPosition,
         access: &mut SectionTintAccess<'_>,
     ) -> (TerrainTint, TerrainTint) {
@@ -854,36 +842,36 @@ impl TerrainResourceSource {
         if !needs_cell && !tint_key.water_fluid {
             return (TerrainTint::WHITE, TerrainTint::WHITE);
         }
+        let local_x = (position.x & 15) as usize;
+        let local_y = (position.y & 15) as usize;
+        let local_z = (position.z & 15) as usize;
+        let context = self.tints.tint_context();
         if !tint_key.wants_blend {
-            let context = self.tints.tint_context();
+            let biome_id = access
+                .cache
+                .resolve_biome(local_x, local_y, local_z, access.sample_noise_biome);
             return resolve_tint_pair(needs_cell, tint_key, |source| {
                 context.resolve_tint(source, biome_id, Some(position), None)
             });
         }
-        let local_x = (position.x & 15) as usize;
-        let qy = ((position.y & 15) >> 2) as usize;
-        let local_z = (position.z & 15) as usize;
-        if !access.uniform_qy[qy] {
-            return self.tints_for_key(
-                tint_key,
-                model,
-                biome_id,
-                position,
-                access.fallback_biome_at,
-            );
-        }
-        let context = self.tints.tint_context();
         resolve_tint_pair(needs_cell, tint_key, |source| {
             match super::TerrainTintContext::tint_channel_for_source(source) {
                 Some(channel) => access.cache.resolve_blended_tint(
-                    [local_x, qy, local_z],
+                    [local_x, local_y, local_z],
                     channel,
-                    biome_id,
                     position,
-                    access.sample_quart_biome,
+                    access.sample_noise_biome,
                     &context,
                 ),
-                None => context.resolve_tint(source, biome_id, Some(position), None),
+                None => {
+                    let biome_id = access.cache.resolve_biome(
+                        local_x,
+                        local_y,
+                        local_z,
+                        access.sample_noise_biome,
+                    );
+                    context.resolve_tint(source, biome_id, Some(position), None)
+                }
             }
         })
     }
@@ -1159,17 +1147,6 @@ fn shape_tint_mask(
         Arc::from([])
     } else {
         Arc::from(mask)
-    }
-}
-
-fn shape_element_count(shape: &TerrainRenderShape) -> usize {
-    match shape {
-        TerrainRenderShape::Crosses(crosses) => crosses.len(),
-        TerrainRenderShape::Boxes(boxes) => boxes.len(),
-        TerrainRenderShape::Quads(quads) => quads.len(),
-        TerrainRenderShape::Cube
-        | TerrainRenderShape::Cross { .. }
-        | TerrainRenderShape::Box { .. } => 0,
     }
 }
 

@@ -383,12 +383,10 @@ fn composite_cuboid_item_shares_single_baked_arc_across_repeated_leaves() {
     });
     let definition =
         ClientItemDefinition::from_json_bytes(def_json.to_string().as_bytes()).unwrap();
-    let model_tints = HashMap::new();
     let mut cache = CuboidBakeCache::new(None);
     let icon_model = item_icon_model_for_definition_cached(
         &definition.model,
         &cuboid_models,
-        &model_tints,
         None,
         &textures,
         &mut cache,
@@ -421,5 +419,207 @@ fn composite_cuboid_item_shares_single_baked_arc_across_repeated_leaves() {
             "repeated composite leaves must share the same Arc<[CuboidPart]>"
         );
     }
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn shared_cuboid_geometry_preserves_distinct_tints_per_model_leaf() {
+    use bbb_client_assets::{ClientItemDefinition, ItemCuboidModelCatalog, PackRoots, SpriteImage};
+
+    let temp =
+        std::env::temp_dir().join(format!("bbb-f108-leaf-tints-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    let models_dir = temp
+        .join("sources")
+        .join(bbb_client_assets::MC_VERSION)
+        .join("assets/minecraft/models/item");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    std::fs::write(
+        models_dir.join("tinted_box.json"),
+        r##"{
+            "textures": { "all": "minecraft:block/stone" },
+            "elements": [
+                { "from": [0, 0, 0], "to": [16, 16, 16], "faces": {
+                    "down": { "texture": "#all", "tintindex": 0 },
+                    "up": { "texture": "#all", "tintindex": 0 },
+                    "north": { "texture": "#all", "tintindex": 0 },
+                    "south": { "texture": "#all", "tintindex": 0 },
+                    "west": { "texture": "#all", "tintindex": 0 },
+                    "east": { "texture": "#all", "tintindex": 0 }
+                } }
+            ]
+        }"##,
+    )
+    .unwrap();
+
+    let roots = PackRoots::from_root(&temp).unwrap();
+    let cuboid_models = ItemCuboidModelCatalog::load(&roots).unwrap();
+    let stone_sprite =
+        SpriteImage::new("minecraft:block/stone", 16, 16, vec![255; 16 * 16 * 4]).unwrap();
+    let textures = ItemTextureState::from_images(vec![stone_sprite]).unwrap();
+
+    let def_json = serde_json::json!({
+        "model": {
+            "type": "minecraft:composite",
+            "models": [
+                {
+                    "type": "minecraft:model",
+                    "model": "minecraft:item/tinted_box",
+                    "tints": [{ "type": "minecraft:constant", "value": 0xFF0000 }]
+                },
+                {
+                    "type": "minecraft:model",
+                    "model": "minecraft:item/tinted_box",
+                    "tints": [{ "type": "minecraft:constant", "value": 0x00FF00 }]
+                }
+            ]
+        }
+    });
+    let definition =
+        ClientItemDefinition::from_json_bytes(def_json.to_string().as_bytes()).unwrap();
+    let mut cache = CuboidBakeCache::new(None);
+    let icon_model = item_icon_model_for_definition_cached(
+        &definition.model,
+        &cuboid_models,
+        None,
+        &textures,
+        &mut cache,
+    )
+    .expect("composite caches cleanly");
+
+    assert_eq!(cache.unique_baked_geometry_count(), 1);
+    let ItemIconModel::Composite(children) = &icon_model else {
+        panic!("expected composite model");
+    };
+    let leaf_tint = |child: &ItemIconModel| match child {
+        ItemIconModel::Layers {
+            cuboid: Some(parts),
+            ..
+        } => parts[0].tint.clone(),
+        other => panic!("expected tinted cuboid leaf, got {other:?}"),
+    };
+    use crate::item_model::item_runtime::ItemIconTint;
+    assert_eq!(
+        leaf_tint(&children[0]),
+        ItemIconTint::Static([1.0, 0.0, 0.0, 1.0])
+    );
+    assert_eq!(
+        leaf_tint(&children[1]),
+        ItemIconTint::Static([0.0, 1.0, 0.0, 1.0])
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn omitted_select_and_range_dispatch_fallbacks_resolve_to_missing_model() {
+    use crate::item_model::item_runtime::MISSING_TEXTURE_ID;
+    use bbb_client_assets::{ClientItemDefinition, ItemCuboidModelCatalog, PackRoots, SpriteImage};
+
+    let temp =
+        std::env::temp_dir().join(format!("bbb-f111-missing-fallback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(
+        temp.join("sources")
+            .join(bbb_client_assets::MC_VERSION)
+            .join("assets/minecraft/models/item"),
+    )
+    .unwrap();
+    let roots = PackRoots::from_root(&temp).unwrap();
+    let cuboid_models = ItemCuboidModelCatalog::load(&roots).unwrap();
+    let stone_sprite =
+        SpriteImage::new("minecraft:block/stone", 16, 16, vec![255; 16 * 16 * 4]).unwrap();
+    let textures = ItemTextureState::from_images(vec![stone_sprite]).unwrap();
+    let missing_index = textures.texture_index(MISSING_TEXTURE_ID);
+
+    let select_omitted = ClientItemDefinition::from_json_bytes(
+        br#"{
+            "model": {
+                "type": "minecraft:select",
+                "property": "minecraft:display_context",
+                "cases": [{
+                    "when": "ground",
+                    "model": { "type": "minecraft:empty" }
+                }]
+            }
+        }"#,
+    )
+    .unwrap();
+    let mut cache = CuboidBakeCache::new(None);
+    let select_model = item_icon_model_for_definition_cached(
+        &select_omitted.model,
+        &cuboid_models,
+        None,
+        &textures,
+        &mut cache,
+    )
+    .expect("omitted select fallback builds missing model");
+    match select_model {
+        ItemIconModel::Select { fallback, .. } => match *fallback {
+            ItemIconModel::Layers { layers, .. } => {
+                assert_eq!(layers.len(), 1);
+                assert_eq!(layers[0].texture_index, missing_index);
+            }
+            other => panic!("expected missing-model layers for omitted select fallback, got {other:?}"),
+        },
+        other => panic!("expected Select icon model, got {other:?}"),
+    }
+
+    let range_omitted = ClientItemDefinition::from_json_bytes(
+        br#"{
+            "model": {
+                "type": "minecraft:range_dispatch",
+                "property": "minecraft:damage",
+                "entries": [{
+                    "threshold": 1.0,
+                    "model": { "type": "minecraft:empty" }
+                }]
+            }
+        }"#,
+    )
+    .unwrap();
+    let range_model = item_icon_model_for_definition_cached(
+        &range_omitted.model,
+        &cuboid_models,
+        None,
+        &textures,
+        &mut cache,
+    )
+    .expect("omitted range_dispatch fallback builds missing model");
+    match range_model {
+        ItemIconModel::RangeDispatch { fallback, .. } => match *fallback {
+            ItemIconModel::Layers { layers, .. } => {
+                assert_eq!(layers.len(), 1);
+                assert_eq!(layers[0].texture_index, missing_index);
+            }
+            other => {
+                panic!("expected missing-model layers for omitted range_dispatch fallback, got {other:?}")
+            }
+        },
+        other => panic!("expected RangeDispatch icon model, got {other:?}"),
+    }
+
+    let select_explicit_empty = ClientItemDefinition::from_json_bytes(
+        br#"{
+            "model": {
+                "type": "minecraft:select",
+                "property": "minecraft:display_context",
+                "cases": [],
+                "fallback": { "type": "minecraft:empty" }
+            }
+        }"#,
+    )
+    .unwrap();
+    let empty_model = item_icon_model_for_definition_cached(
+        &select_explicit_empty.model,
+        &cuboid_models,
+        None,
+        &textures,
+        &mut cache,
+    )
+    .expect("explicit empty fallback");
+    assert!(matches!(
+        empty_model,
+        ItemIconModel::Select { fallback, .. } if matches!(*fallback, ItemIconModel::Empty)
+    ));
     let _ = std::fs::remove_dir_all(&temp);
 }

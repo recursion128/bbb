@@ -11,12 +11,12 @@ use glam::{Mat3, Mat4, Vec3};
 use hashbrown::HashMap;
 
 use crate::item_render::{
-    bake_generated_item_quads,
+    bake_generated_item_quads_for_frames,
     counters::RendererCounters,
     frame_buffers::{FrameDataBuffer, UploadBelt},
     gpu::DEPTH_FORMAT,
     pipeline_builder::{create_surface_pipeline, depth_stencil_state, RenderPipelineBuilder},
-    ItemSpriteRect, SpriteAlphaMask,
+    ItemSpriteRect, SpriteAlphaFrames,
 };
 
 use super::{
@@ -391,7 +391,7 @@ pub enum ItemModelAssetSource {
     Model(Arc<ItemModelGeometry>),
     Quads(Arc<[ItemModelQuad]>),
     Generated {
-        mask: SpriteAlphaMask,
+        mask: SpriteAlphaFrames,
         rect: ItemSpriteRect,
         translucent: bool,
     },
@@ -406,7 +406,7 @@ impl ItemModelAssetSource {
                 mask,
                 rect,
                 translucent,
-            } => bake_generated_item_quads(&mask, rect, [1.0; 4], translucent),
+            } => bake_generated_item_quads_for_frames(mask.frames(), rect, [1.0; 4], translucent),
         }
     }
 

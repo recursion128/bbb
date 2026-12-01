@@ -664,7 +664,7 @@ impl<'a> CuboidBakeCache<'a> {
     fn bake_cuboid_parts(
         &mut self,
         model: &bbb_client_assets::ItemCuboidModel,
-        tints: Option<&Vec<ItemTintSource>>,
+        tints: &[ItemTintSource],
         colormaps: Option<&TerrainColorMaps>,
         textures: &ItemTextureState,
     ) -> anyhow::Result<std::sync::Arc<[super::super::cuboid::CuboidPart]>> {
@@ -712,7 +712,6 @@ impl<'a> CuboidBakeCache<'a> {
 pub(crate) fn item_icon_model_for_definition_cached(
     model: &ItemModelDefinition,
     cuboid_models: &ItemCuboidModelCatalog,
-    model_tints: &HashMap<String, Vec<ItemTintSource>>,
     colormaps: Option<&TerrainColorMaps>,
     textures: &ItemTextureState,
     cache: &mut CuboidBakeCache<'_>,
@@ -721,7 +720,6 @@ pub(crate) fn item_icon_model_for_definition_cached(
     let mut model = item_icon_model_for_definition_with_state(
         model,
         cuboid_models,
-        model_tints,
         colormaps,
         textures,
         &mut next_wobble_state,
@@ -731,10 +729,25 @@ pub(crate) fn item_icon_model_for_definition_cached(
     Ok(model)
 }
 
+/// Vanilla `RangeSelectItemModel.Unbaked.bake` (`RangeSelectItemModel.java:131`) and
+/// `SelectItemModel.Unbaked.bake` (`SelectItemModel.java:84`) bake `context.missingItemModel`
+/// with the inherited transform when `fallback` is omitted.
+fn missing_item_icon_model(textures: &ItemTextureState) -> ItemIconModel {
+    let fallback_index = textures.fallback_index();
+    ItemIconModel::Layers {
+        layers: vec![ItemIconTextureLayer {
+            texture_index: fallback_index,
+            tint: super::super::ItemIconTint::Static(super::super::ITEM_TINT_WHITE),
+            translucent: textures.texture_has_translucent(fallback_index),
+        }],
+        display_transforms: BlockModelDisplayTransforms::default(),
+        cuboid: None,
+    }
+}
+
 pub(super) fn item_icon_model_for_definition_with_state(
     model: &ItemModelDefinition,
     cuboid_models: &ItemCuboidModelCatalog,
-    model_tints: &HashMap<String, Vec<ItemTintSource>>,
     colormaps: Option<&TerrainColorMaps>,
     textures: &ItemTextureState,
     next_wobble_state: &mut u64,
@@ -744,10 +757,12 @@ pub(super) fn item_icon_model_for_definition_with_state(
     let resolved = match model {
         ItemModelDefinition::Empty => ItemIconModel::Empty,
         ItemModelDefinition::BundleSelectedItem => ItemIconModel::BundleSelectedItem,
-        ItemModelDefinition::Model { model, .. } => item_icon_model_for_model_id(
+        // Vanilla `CuboidItemModelWrapper` (`CuboidItemModelWrapper.java:85,127`) keeps each
+        // leaf's own tint list while sharing baked geometry by model ID.
+        ItemModelDefinition::Model { model, tints, .. } => item_icon_model_for_model_id(
             model,
+            tints,
             cuboid_models,
-            model_tints,
             colormaps,
             textures,
             cache,
@@ -755,8 +770,8 @@ pub(super) fn item_icon_model_for_definition_with_state(
         ItemModelDefinition::Special { base, special, .. } => ItemIconModel::Special {
             base: Box::new(item_icon_model_for_model_id(
                 base,
+                &[],
                 cuboid_models,
-                model_tints,
                 colormaps,
                 textures,
                 cache,
@@ -772,7 +787,6 @@ pub(super) fn item_icon_model_for_definition_with_state(
             let on_true = item_icon_model_for_definition_with_state(
                 on_true,
                 cuboid_models,
-                model_tints,
                 colormaps,
                 textures,
                 next_wobble_state,
@@ -781,7 +795,6 @@ pub(super) fn item_icon_model_for_definition_with_state(
             let on_false = item_icon_model_for_definition_with_state(
                 on_false,
                 cuboid_models,
-                model_tints,
                 colormaps,
                 textures,
                 next_wobble_state,
@@ -816,7 +829,6 @@ pub(super) fn item_icon_model_for_definition_with_state(
                         Box::new(item_icon_model_for_definition_with_state(
                             &entry.model,
                             cuboid_models,
-                            model_tints,
                             colormaps,
                             textures,
                             next_wobble_state,
@@ -829,13 +841,12 @@ pub(super) fn item_icon_model_for_definition_with_state(
                     Some(model) => item_icon_model_for_definition_with_state(
                         model,
                         cuboid_models,
-                        model_tints,
                         colormaps,
                         textures,
                         next_wobble_state,
                         cache,
                     )?,
-                    None => ItemIconModel::Empty,
+                    None => missing_item_icon_model(textures),
                 };
                 ItemIconModel::RangeDispatch {
                     property: property.clone(),
@@ -852,13 +863,12 @@ pub(super) fn item_icon_model_for_definition_with_state(
                     Some(model) => item_icon_model_for_definition_with_state(
                         model,
                         cuboid_models,
-                        model_tints,
                         colormaps,
                         textures,
                         next_wobble_state,
                         cache,
                     )?,
-                    None => ItemIconModel::Empty,
+                    None => missing_item_icon_model(textures),
                 }
             }
         }
@@ -877,7 +887,6 @@ pub(super) fn item_icon_model_for_definition_with_state(
                         Box::new(item_icon_model_for_definition_with_state(
                             &case.model,
                             cuboid_models,
-                            model_tints,
                             colormaps,
                             textures,
                             next_wobble_state,
@@ -889,13 +898,12 @@ pub(super) fn item_icon_model_for_definition_with_state(
                     Some(model) => item_icon_model_for_definition_with_state(
                         model,
                         cuboid_models,
-                        model_tints,
                         colormaps,
                         textures,
                         next_wobble_state,
                         cache,
                     )?,
-                    None => ItemIconModel::Empty,
+                    None => missing_item_icon_model(textures),
                 };
                 ItemIconModel::Select {
                     property: property.clone(),
@@ -910,13 +918,12 @@ pub(super) fn item_icon_model_for_definition_with_state(
                     Some(model) => item_icon_model_for_definition_with_state(
                         model,
                         cuboid_models,
-                        model_tints,
                         colormaps,
                         textures,
                         next_wobble_state,
                         cache,
                     )?,
-                    None => ItemIconModel::Empty,
+                    None => missing_item_icon_model(textures),
                 }
             }
         }
@@ -926,7 +933,6 @@ pub(super) fn item_icon_model_for_definition_with_state(
                 resolved_models.push(item_icon_model_for_definition_with_state(
                     model,
                     cuboid_models,
-                    model_tints,
                     colormaps,
                     textures,
                     next_wobble_state,
@@ -958,8 +964,8 @@ pub(super) fn item_icon_model_for_definition_with_state(
 
 pub(super) fn item_icon_model_for_model_id(
     model_id: &str,
+    tints: &[ItemTintSource],
     cuboid_models: &ItemCuboidModelCatalog,
-    model_tints: &HashMap<String, Vec<ItemTintSource>>,
     colormaps: Option<&TerrainColorMaps>,
     textures: &ItemTextureState,
     cache: &mut CuboidBakeCache<'_>,
@@ -967,9 +973,9 @@ pub(super) fn item_icon_model_for_model_id(
     let Some(model) = cuboid_models.model(model_id) else {
         return Ok(ItemIconModel::Empty);
     };
-    let generated = generated_icon_layers(&model, model_tints, colormaps, textures);
+    let generated = generated_icon_layers(&model, tints, colormaps, textures);
     let cuboid = if !model.generated {
-        Some(cache.bake_cuboid_parts(&model, model_tints.get(&model.id), colormaps, textures)?)
+        Some(cache.bake_cuboid_parts(&model, tints, colormaps, textures)?)
     } else {
         None
     };

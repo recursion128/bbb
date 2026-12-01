@@ -18,5 +18,8 @@ pub use bbb_render_types::{
     EntityModelTextureRef, HudAsciiGlyph, HudFontGlyphMap, HudTextStyle, HudUvRect,
     StandaloneTextureSampling,
 };
-pub use generated_item::{bake_generated_item_quads, ItemSpriteRect, SpriteAlphaMask};
+pub use generated_item::{
+    bake_generated_item_quads, bake_generated_item_quads_for_frames, ItemSpriteRect,
+    SpriteAlphaFrames, SpriteAlphaMask,
+};
 pub use item_models::*;

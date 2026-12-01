@@ -138,17 +138,16 @@ pub(super) fn emit_box(
         to[1] as f32 / 16.0,
         to[2] as f32 / 16.0,
     ];
-    let is_fluid = matches!(material, TerrainMaterialClass::Fluid);
-    if is_fluid {
-        max[1] = fluid_self_height(fluid, max[1], x, y, z, lookup);
-    }
-    let fluid_flow = if is_fluid {
-        fluid.and_then(|fluid| fluid_top_flow(x, y, z, fluid, lookup))
+    let is_fluid = fluid.is_some();
+    let (fluid_flow, base_fluid_heights) = if let Some(fluid_val) = fluid {
+        max[1] = fluid_self_height(fluid_val, x, y, z, lookup);
+        (
+            fluid_top_flow(x, y, z, fluid_val, lookup),
+            Some(fluid_corner_heights(x, y, z, max[1], fluid_val.kind, lookup)),
+        )
     } else {
-        None
+        (None, None)
     };
-    let base_fluid_heights = is_fluid
-        .then(|| fluid_corner_heights(x, y, z, max[1], fluid.map(|fluid| fluid.kind), lookup));
     let fluid_top_offset = if is_fluid
         && box_face_will_render(
             TerrainFace::Up,
@@ -294,7 +293,11 @@ pub(super) fn emit_box(
                 )
             });
         let uv_rect = atlas.rect(texture_index);
-        let shade = cardinal.shade(face_shade[face_index], face.face);
+        let shade = if is_fluid {
+            cardinal.fluid_shade(face.face)
+        } else {
+            cardinal.shade(face_shade[face_index], face.face)
+        };
         emit_custom_quad_with_uvs(
             out,
             x,

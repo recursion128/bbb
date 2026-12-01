@@ -81,6 +81,7 @@ pub struct TerrainChunkSnapshot {
     source_min_section_y: i32,
     source: Arc<dyn TerrainChunkSource>,
     pub cardinal_lighting: TerrainCardinalLighting,
+    pub biome_zoom_seed: i64,
 }
 
 impl TerrainChunkSnapshot {
@@ -101,6 +102,7 @@ impl TerrainChunkSnapshot {
             source_min_section_y,
             source,
             cardinal_lighting,
+            biome_zoom_seed: 0,
         }
     }
 
@@ -160,11 +162,17 @@ impl TerrainChunkSnapshot {
                 sections: sections.into_boxed_slice(),
             }),
             cardinal_lighting: TerrainCardinalLighting::Default,
+            biome_zoom_seed: 0,
         }
     }
 
     pub fn with_cardinal_lighting(mut self, cardinal_lighting: TerrainCardinalLighting) -> Self {
         self.cardinal_lighting = cardinal_lighting;
+        self
+    }
+
+    pub fn with_biome_zoom_seed(mut self, biome_zoom_seed: i64) -> Self {
+        self.biome_zoom_seed = biome_zoom_seed;
         self
     }
 

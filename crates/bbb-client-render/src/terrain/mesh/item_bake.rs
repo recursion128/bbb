@@ -1,9 +1,8 @@
 //! Standalone block geometry for item-model residency: bake a block's [`TerrainRenderShape`] into
 //! [`ItemModelQuad`]s, reusing terrain box/quad/cross geometry, atlas UV mapping, and directional
-//! shade. Unlike chunk meshing there is no neighbour culling and no lightmap/AO. Held / dropped /
-//! framed / GUI block items show every box/quad face but continue to suppress in-world-only
-//! `Cross`/`Crosses`; moving blocks preserve those crosses because `FallingBlockRenderer` accepts any
-//! block whose render shape is `MODEL`.
+//! shade. Unlike chunk meshing there is no neighbour culling and no lightmap/AO. Crossed-plane
+//! models (`Cross`/`Crosses`) and per-face translucency are preserved for block displays, entity
+//! block attachments, and moving blocks.
 
 use super::super::{
     TerrainCardinalLighting, TerrainQuad, TerrainRenderShape, TerrainTextureAtlas, TerrainTint,
@@ -30,7 +29,6 @@ pub(in crate::terrain) fn bake_block_item_quads(
         tint,
         TerrainCardinalLighting::Default,
         atlas,
-        false,
         [TerrainTransparency::OPAQUE; 6],
     )
 }
@@ -49,7 +47,6 @@ pub(in crate::terrain) fn bake_moving_block_quads(
         tint,
         cardinal_lighting,
         atlas,
-        true,
         face_transparency,
     )
 }
@@ -60,7 +57,6 @@ fn bake_block_quads(
     tint: [TerrainTint; 6],
     cardinal_lighting: TerrainCardinalLighting,
     atlas: &TerrainTextureAtlas,
-    include_crosses: bool,
     fallback_face_transparency: [TerrainTransparency; 6],
 ) -> Vec<ItemModelQuad> {
     let mut quads = Vec::new();
@@ -128,7 +124,7 @@ fn bake_block_quads(
         TerrainRenderShape::Cross {
             shade,
             light_emission: _,
-        } if include_crosses => push_cross(
+        } => push_cross(
             &mut quads,
             atlas,
             cardinal_lighting,
@@ -137,7 +133,7 @@ fn bake_block_quads(
             fallback_face_transparency,
             *shade,
         ),
-        TerrainRenderShape::Crosses(crosses) if include_crosses => {
+        TerrainRenderShape::Crosses(crosses) => {
             for cross in crosses.iter() {
                 push_cross(
                     &mut quads,
@@ -150,7 +146,6 @@ fn bake_block_quads(
                 );
             }
         }
-        TerrainRenderShape::Cross { .. } | TerrainRenderShape::Crosses(_) => {}
     }
     quads
 }
@@ -320,7 +315,7 @@ mod tests {
         );
         assert_eq!(moving.len(), 4);
         assert_eq!(moving[0].corners[2], [0.8, 16.0, 15.2]);
-        assert!(bake_block_item_quads(
+        let cross = bake_block_item_quads(
             &TerrainRenderShape::Cross {
                 shade: true,
                 light_emission: 0,
@@ -328,8 +323,8 @@ mod tests {
             [0; 6],
             [TerrainTint::WHITE; 6],
             &atlas,
-        )
-        .is_empty());
+        );
+        assert_eq!(cross.len(), 4);
     }
 
     #[test]
@@ -421,10 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn cross_shapes_are_never_items() {
-        // `Cross`/`Crosses` are in-world foliage geometry, never the shape of an item; they bake nothing.
+    fn cross_shapes_and_translucent_cubes_preserve_geometry_and_phase() {
+        // Crossed-plane block models (e.g. poppy) must emit all 4 diagonal quads for displays and
+        // entity attachments, and translucent cubes (e.g. stained glass) must preserve translucency.
         let atlas = TerrainTextureAtlas::unit();
-        assert!(bake_block_item_quads(
+        let cross = bake_block_item_quads(
             &TerrainRenderShape::Cross {
                 shade: true,
                 light_emission: 0,
@@ -432,8 +428,8 @@ mod tests {
             [0; 6],
             [TerrainTint::WHITE; 6],
             &atlas,
-        )
-        .is_empty());
+        );
+        assert_eq!(cross.len(), 4);
         assert!(bake_block_item_quads(
             &TerrainRenderShape::Crosses(std::sync::Arc::from(Vec::new())),
             [0; 6],
@@ -441,6 +437,17 @@ mod tests {
             &atlas,
         )
         .is_empty());
+
+        let stained_glass = bake_moving_block_quads(
+            &TerrainRenderShape::Cube,
+            [0; 6],
+            [TerrainTint::WHITE; 6],
+            [TerrainTransparency::TRANSLUCENT; 6],
+            TerrainCardinalLighting::Default,
+            &atlas,
+        );
+        assert_eq!(stained_glass.len(), 6);
+        assert!(stained_glass.iter().all(|quad| quad.translucent));
     }
 
     fn assert_mesh_triangles_face_submitted_normals(mesh: &ItemModelMesh) {
