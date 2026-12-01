@@ -275,6 +275,31 @@ fn frog_brain_walk_target_reads_dynamic_water_path_tags() {
         let (sender, receiver, mut world) = fixture();
         let _ = subscribe(&sender, &receiver, &mut world);
         let (frog_id, _) = spawn_frog(&mut world);
+        // Contain the pool perimeter with stone so edge water does not spread
+        // into air and trigger `LiquidBlock.shouldSpreadLiquid` obsidian
+        // conversion (`LiquidBlock.java:216-235`) once `minecraft:water` is
+        // tagged into `#minecraft:lava`.
+        let wall_radius: i32 = 13;
+        let stone = block_state_id("minecraft:stone");
+        for dx in -wall_radius..=wall_radius {
+            for dz in -wall_radius..=wall_radius {
+                if dx.abs() != wall_radius && dz.abs() != wall_radius {
+                    continue;
+                }
+                for y in [FROG_BLOCK.y - 1, FROG_BLOCK.y, FROG_BLOCK.y + 1] {
+                    let _ = world.set_block(
+                        DIMENSION,
+                        BlockPos {
+                            x: FROG_BLOCK.x + dx,
+                            y,
+                            z: FROG_BLOCK.z + dz,
+                        },
+                        stone,
+                        SET_BLOCK_UPDATE_ALL,
+                    );
+                }
+            }
+        }
         fill_water(&mut world, true);
         let mut lava = vec![
             "minecraft:lava".to_owned(),

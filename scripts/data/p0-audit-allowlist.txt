@@ -445,3 +445,24 @@
 
 # Custom content without pack artwork gets a generated model, texture and deterministic tint.
 ^crates/bbb-client-assets/src/content_assets[.]rs$	\bfallback_(tint|block_model|cube_render_model|flat_item_model|texture)\b|gives identical deterministic fallback colors|fn resolves_pack_assets_and_deterministic_fallbacks_for_content_registry
+
+# Pre-UpdateTags vanilla tag defaults, Minecraft codec "fallback" keys, WebAudio device
+# selection fallback telemetry, defensive persistence version rejection, and helper comments.
+^crates/bbb-client/src/resource_reload[.]rs$	Pre-`UpdateTags` fallback
+^crates/bbb-client/src/sign_scene[.]rs$	entry[(]"fallback", NbtSummaryValue::String
+^crates/bbb-client-assets/src/block_models/resolver[.]rs$	carries fallback cube geometry
+^crates/bbb-client-assets/src/colors[.]rs$	fallback colors when
+^crates/bbb-client-audio/src/webaudio[.]rs$	fallback software decoding|preferred_fallbacks|record_fallback|expose fallback state
+^crates/bbb-client-render/src/render_core/core_shaders/stage_adapters[.]rs$	Fast mode [(]and fallback if a custom shader
+^crates/bbb-client-world/src/client/entity_block_effects[.]rs$	fallback: fn[(]i32[)] -> bool|fallback[(]entity_type_id[)]
+^crates/bbb-client-world/src/client/inventory/local_item_mutation[.]rs$	pre-`UpdateTags` fallback
+^crates/bbb-client-world/src/client/inventory/slot_ops[.]rs$	vanilla_fallback
+^crates/bbb-client-world/src/client/local_player_collision/sturdy_and_supporting[.]rs$	fallback: fn[(](i32|&str)[)] -> bool|fallback[(]entity_type_id[)]|tag, fallback[)]|is_some_and[(]fallback[)]
+^crates/bbb-client-world/src/entities/client_movement[.]rs$	fallback: fn[(]i32[)] -> bool|fallback[(]entity_type_id[)]
+^crates/bbb-client-world/src/terrain[.]rs$	falling back to `fallback`|fallback: fn[(]&str[)] -> bool|tag, fallback[)]
+^crates/bbb-server-core/src/inventory/(menu_click|player_inventory)[.]rs$	fallback(_registry)?
+^crates/bbb-server-core/src/world/combat/player_melee[.]rs$	fallback_target_bounds
+^crates/bbb-server-core/src/world/(player_save|session/lifecycle)[.]rs$	unsupported (versions remain fatal|DataVersion)
+^crates/bbb-server-datapack/src/registry_data_loader[.]rs$	"fallback":"example:ruby_pool"
+^crates/bbb-server-persistence/src/world_storage(/world_save_tests)?[.]rs$	fallback_recovered_level_dat|bbb-world-storage-fallback-preserve|remember fallback recovery
+^crates/bbb-xtask/src/web[.]rs$	before fallback kill

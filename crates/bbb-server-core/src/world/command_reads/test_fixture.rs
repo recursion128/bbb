@@ -557,6 +557,16 @@ impl CommandTestWorld {
         self.world.default_spawn_position()
     }
 
+    /// Raw stored world spawn (`WorldData.getRespawnData`, before border adjustment).
+    pub(crate) fn stored_world_spawn_pos(&self) -> BlockPos {
+        let pos = self.world.cold.default_spawn.position;
+        BlockPos {
+            x: pos.x.floor() as i32,
+            y: pos.y.floor() as i32,
+            z: pos.z.floor() as i32,
+        }
+    }
+
     /// The forced respawn `/spawnpoint` wrote for `name`.
     pub(crate) fn respawn(&self, name: &str) -> Option<(Java26LevelKey, BlockPos, f32, f32)> {
         let player = self

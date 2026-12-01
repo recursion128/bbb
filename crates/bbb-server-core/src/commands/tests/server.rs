@@ -1083,13 +1083,20 @@ fn setworldspawn_pos_refuses_outside_spawnable_bounds_but_the_bare_form_does_not
         CommandTestWorld::default().with_position([30_000_000.0, 20_000_000.0, 0.0]);
     let bare = ran("setworldspawn", &mut bare_world);
     assert_eq!(bare.result, Some(1));
+    // Bare `/setworldspawn` stores the unclamped position (`SetWorldSpawnCommand.java:21`),
+    // while `default_spawn_position()` returns the border-adjusted effective spawn
+    // (`Level.java:747-755`).
     assert_eq!(
-        bare_world.world_spawn().pos,
+        bare_world.stored_world_spawn_pos(),
         BlockPos {
             x: 30_000_000,
             y: 20_000_000,
             z: 0
         }
+    );
+    assert_eq!(
+        bare_world.world_spawn().pos,
+        BlockPos { x: 0, y: -64, z: 0 }
     );
 }
 
