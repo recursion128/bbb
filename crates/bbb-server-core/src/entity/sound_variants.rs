@@ -41,6 +41,25 @@ pub(crate) fn sound_holder(sound: &PublishedSound) -> Option<SoundEventHolder> {
     }
 }
 
+pub(crate) fn sound_holder_with_registry(
+    sound: &PublishedSound,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<SoundEventHolder> {
+    match sound {
+        PublishedSound::Named(id) => registered_sound(id.as_str()).or_else(|| {
+            content_registry
+                .sound_event_by_resource_id(id.as_str())
+                .map(|spec| SoundEventHolder::Reference {
+                    registry_id: spec.id,
+                })
+        }),
+        PublishedSound::Inline(event) => Some(SoundEventHolder::Direct {
+            location: event.sound_id.as_str().to_owned(),
+            fixed_range: event.range.map(|range| range.to_f32()),
+        }),
+    }
+}
+
 pub(crate) fn play(
     store: &mut EntityStore,
     sound: SoundEventHolder,

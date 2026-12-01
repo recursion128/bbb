@@ -190,7 +190,7 @@ impl Default for TestWorld {
 }
 
 impl TestWorld {
-    /// The calls a behaviour queued, in order (`BrainWorld::queue_effect`).
+    /// The calls a behaviour queued, in order (`BrainWorld::apply_effect`).
     pub(crate) fn effect_names(&self) -> Vec<&'static str> {
         self.effects
             .iter()
@@ -268,44 +268,44 @@ pub(crate) fn entity_facts(entity_id: i32, entity_resource_id: &'static str) -> 
     }
 }
 
-impl BrainWorld for TestWorld {
-    fn game_time(&self) -> i64 {
+impl TestWorld {
+    pub(crate) fn game_time(&self) -> i64 {
         self.game_time
     }
 
-    fn body(&self) -> &BrainBodyFacts {
+    pub(crate) fn body(&self) -> &BrainBodyFacts {
         &self.body
     }
 
-    fn body_has_passenger(&self, entity_id: i32) -> bool {
+    pub(crate) fn body_has_passenger(&self, entity_id: i32) -> bool {
         self.passengers.contains(&entity_id)
     }
 
-    fn level_random_next_int(&mut self, bound: i32) -> i32 {
+    pub(crate) fn level_random_next_int(&mut self, bound: i32) -> i32 {
         assert!(bound > 0);
         self.level_random_int.rem_euclid(bound)
     }
 
-    fn entity_breed_facts(&self, entity_id: i32) -> Option<BrainBreedFacts> {
+    pub(crate) fn entity_breed_facts(&self, entity_id: i32) -> Option<BrainBreedFacts> {
         self.breed_facts
             .iter()
             .find(|(staged, _)| *staged == entity_id)
             .map(|(_, facts)| *facts)
     }
 
-    fn body_can_attack(&self, _entity_id: i32) -> bool {
+    pub(crate) fn body_can_attack(&self, _entity_id: i32) -> bool {
         self.body_can_attack
     }
 
-    fn damage_type_in_tag(&self, _damage_type: &str, tag_id: &str) -> bool {
+    pub(crate) fn damage_type_in_tag(&self, _damage_type: &str, tag_id: &str) -> bool {
         tag_id == PANIC_CAUSES_TAG && self.panic_causes
     }
 
-    fn entity_type_in_tag(&self, _entity_resource_id: &str, tag_id: &str) -> bool {
+    pub(crate) fn entity_type_in_tag(&self, _entity_resource_id: &str, tag_id: &str) -> bool {
         tag_id == FROG_FOOD_TAG && self.entity_type_tags
     }
 
-    fn item_in_tag(&self, item_type_id: i32, tag_id: &str) -> bool {
+    pub(crate) fn item_in_tag(&self, item_type_id: i32, tag_id: &str) -> bool {
         if tag_id != crate::entity::ai::mob::frog::FROG_FOOD_TAG {
             return false;
         }
@@ -316,23 +316,23 @@ impl BrainWorld for TestWorld {
         }
     }
 
-    fn entity_facts(&self, _entity_id: i32) -> Option<BrainEntityFacts> {
+    pub(crate) fn entity_facts(&self, _entity_id: i32) -> Option<BrainEntityFacts> {
         self.entity_facts
     }
 
-    fn nearest_living_entities(&self, _range: f64) -> Vec<i32> {
+    pub(crate) fn nearest_living_entities(&self, _range: f64) -> Vec<i32> {
         self.nearest_living.clone()
     }
 
-    fn nearest_players(&self, _range: f64) -> Vec<i32> {
+    pub(crate) fn nearest_players(&self, _range: f64) -> Vec<i32> {
         self.nearest_players.clone()
     }
 
-    fn players_within(&self, _range: f64) -> Vec<BrainPlayer> {
+    pub(crate) fn players_within(&self, _range: f64) -> Vec<BrainPlayer> {
         self.players_within.clone()
     }
 
-    fn targeting_test(&self, test: EntityTargetingTest) -> bool {
+    pub(crate) fn targeting_test(&self, test: EntityTargetingTest) -> bool {
         self.targeting_tests.borrow_mut().push(test);
         (if test.combat {
             self.combat_targeting
@@ -341,15 +341,15 @@ impl BrainWorld for TestWorld {
         }) && (test.ignore_line_of_sight || self.line_of_sight)
     }
 
-    fn entity_distance_to_sqr(&self, _entity_id: i32) -> Option<f64> {
+    pub(crate) fn entity_distance_to_sqr(&self, _entity_id: i32) -> Option<f64> {
         self.distance_to_sqr
     }
 
-    fn body_path_distance_to(&self, _entity_id: i32, _reach_range: i32) -> Option<f32> {
+    pub(crate) fn body_path_distance_to(&self, _entity_id: i32, _reach_range: i32) -> Option<f32> {
         self.path_distance
     }
 
-    fn body_prepare_path(&mut self, pos: BlockPos, reach_range: i32) -> Option<MemoryPath> {
+    pub(crate) fn body_prepare_path(&mut self, pos: BlockPos, reach_range: i32) -> Option<MemoryPath> {
         self.prepare_path_calls.push((pos, reach_range));
         self.prepared_target = Some((pos, reach_range));
         self.prepared_path = self
@@ -359,14 +359,14 @@ impl BrainWorld for TestWorld {
         self.prepared_path
     }
 
-    fn body_start_prepared_path(&mut self, speed_modifier: f32) {
+    pub(crate) fn body_start_prepared_path(&mut self, speed_modifier: f32) {
         if let Some((pos, reach_range)) = self.prepared_target.take() {
             self.move_to_calls.push((pos, reach_range, speed_modifier));
             self.path = self.prepared_path.take();
         }
     }
 
-    fn body_default_random_pos_towards(
+    pub(crate) fn body_default_random_pos_towards(
         &mut self,
         random: &GameRandom,
         horizontal_dist: i32,
@@ -380,29 +380,29 @@ impl BrainWorld for TestWorld {
         self.towards_result
     }
 
-    fn body_path(&self) -> Option<MemoryPath> {
+    pub(crate) fn body_path(&self) -> Option<MemoryPath> {
         self.path
     }
 
-    fn body_navigation_is_done(&self) -> bool {
+    pub(crate) fn body_navigation_is_done(&self) -> bool {
         self.navigation_done
     }
 
-    fn body_navigation_is_stuck(&self) -> bool {
+    pub(crate) fn body_navigation_is_stuck(&self) -> bool {
         self.navigation_stuck
     }
 
-    fn body_pathfinding_malus(&self, path_type: crate::entity::GroundPathType) -> f32 {
+    pub(crate) fn body_pathfinding_malus(&self, path_type: crate::entity::GroundPathType) -> f32 {
         self.pathfinding_malus_calls.borrow_mut().push(path_type);
         self.pathfinding_malus
     }
 
-    fn body_can_fit_at(&self, area: bbb_server_types::geometry::Aabb) -> bool {
+    pub(crate) fn body_can_fit_at(&self, area: bbb_server_types::geometry::Aabb) -> bool {
         self.can_fit_calls.borrow_mut().push(area);
         self.can_fit
     }
 
-    fn body_path_reaches(
+    pub(crate) fn body_path_reaches(
         &self,
         pos: BlockPos,
         reach_range: i32,
@@ -416,7 +416,7 @@ impl BrainWorld for TestWorld {
         self.path_reaches
     }
 
-    fn body_path_to_pois(
+    pub(crate) fn body_path_to_pois(
         &self,
         positions: &[BlockPos],
         reach_range: i32,
@@ -429,15 +429,15 @@ impl BrainWorld for TestWorld {
         ))
     }
 
-    fn look_at(&mut self, position: Vec3d) {
+    pub(crate) fn look_at(&mut self, position: Vec3d) {
         self.look_at = Some(position);
     }
 
-    fn request_body_jump(&mut self) {
+    pub(crate) fn request_body_jump(&mut self) {
         self.jump_requests += 1;
     }
 
-    fn body_land_random_pos(
+    pub(crate) fn body_land_random_pos(
         &mut self,
         _random: &GameRandom,
         horizontal_dist: i32,
@@ -448,12 +448,12 @@ impl BrainWorld for TestWorld {
         self.land_random_pos
     }
 
-    fn body_swim_target_pos(&mut self, _random: &GameRandom) -> Option<Option<Vec3d>> {
+    pub(crate) fn body_swim_target_pos(&mut self, _random: &GameRandom) -> Option<Option<Vec3d>> {
         self.swim_target_pos_calls += 1;
         self.swim_target_pos
     }
 
-    fn body_closest_water(
+    pub(crate) fn body_closest_water(
         &mut self,
         horizontal_dist: i32,
         vertical_dist: i32,
@@ -464,7 +464,7 @@ impl BrainWorld for TestWorld {
         self.closest_water
     }
 
-    fn block_facts(&self, pos: BlockPos) -> Option<crate::entity::ai::BrainBlockFacts> {
+    pub(crate) fn block_facts(&self, pos: BlockPos) -> Option<crate::entity::ai::BrainBlockFacts> {
         self.block_facts_calls.borrow_mut().push(pos);
         self.block_facts
             .iter()
@@ -472,7 +472,7 @@ impl BrainWorld for TestWorld {
             .map(|(_, facts)| *facts)
     }
 
-    fn block_path_type(&self, pos: BlockPos) -> Option<crate::entity::GroundPathType> {
+    pub(crate) fn block_path_type(&self, pos: BlockPos) -> Option<crate::entity::GroundPathType> {
         self.path_type_calls.borrow_mut().push(pos);
         self.path_types
             .iter()
@@ -480,19 +480,19 @@ impl BrainWorld for TestWorld {
             .map(|(_, path_type)| *path_type)
     }
 
-    fn tongue_target(&self) -> Option<i32> {
+    pub(crate) fn tongue_target(&self) -> Option<i32> {
         self.tongue_target
     }
 
-    fn set_tongue_target(&mut self, entity_id: Option<i32>) {
+    pub(crate) fn set_tongue_target(&mut self, entity_id: Option<i32>) {
         self.tongue_target = entity_id;
     }
 
-    fn stop_body_navigation(&mut self) {
+    pub(crate) fn stop_body_navigation(&mut self) {
         self.navigation_stops += 1;
     }
 
-    fn queue_effect(&mut self, effect: BrainWorldEffect) {
+    pub(crate) fn apply_effect(&mut self, effect: BrainWorldEffect) {
         match effect {
             BrainWorldEffect::HurtEntity { .. } if self.dies_on_hurt => {
                 self.entity_facts = self.entity_facts.map(|facts| BrainEntityFacts {

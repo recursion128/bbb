@@ -622,6 +622,10 @@ impl ChunkStore {
             .unwrap_or_else(|| ContentRegistry::vanilla())
     }
 
+    pub(crate) fn content_registry_arc(&self) -> Option<Arc<ContentRegistry>> {
+        self.content_registry.clone()
+    }
+
     pub(super) fn custom_block_registry(&self) -> Option<&ContentRegistry> {
         self.content_registry
             .as_deref()

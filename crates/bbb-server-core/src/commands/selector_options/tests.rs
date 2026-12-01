@@ -1,12 +1,16 @@
 use super::*;
 use crate::commands::selector_advancements::AdvancementExpectation;
 
-fn read(selector: &str) -> Result<SelectorOptions, SelectorOptionFailure> {
+fn read_parsed(selector: &str) -> Result<ParsedSelectorOptions, SelectorOptionFailure> {
     let letter = selector.chars().nth(1).expect("a selector has a letter");
     read_options(
         &(selector).encode_utf16().collect::<Vec<_>>(),
         SelectorKind::from_letter(letter).expect("the fixtures use published letters"),
     )
+}
+
+fn read(selector: &str) -> Result<SelectorOptions, SelectorOptionFailure> {
+    read_parsed(selector).map(|parsed| parsed.options)
 }
 
 fn options(selector: &str) -> SelectorOptions {

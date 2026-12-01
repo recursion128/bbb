@@ -44,7 +44,7 @@ impl TryFindLand {
     ///
     /// `None` is a cell this world cannot answer, which refuses the whole
     /// trigger rather than walking the body at a position judged from a guess.
-    fn find_land(&self, tick: &BrainTick<'_>, body_pos: BlockPos) -> Option<Option<BlockPos>> {
+    fn find_land(&self, tick: &BrainTick<'_, '_, '_>, body_pos: BlockPos) -> Option<Option<BlockPos>> {
         for pos in within_manhattan(body_pos, self.range, self.range, self.range) {
             // `pos.getX() != bodyBlockPos.getX() || pos.getZ() !=
             // bodyBlockPos.getZ()` (`:39`), which every cell of the body's own
@@ -76,7 +76,7 @@ impl BehaviorHooks for TryFindLand {
     // `TryFindLand.create`'s lambda.
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -156,7 +156,7 @@ impl TryFindLandNearWater {
     /// `None` is a cell this world cannot answer, which refuses the trigger.
     fn find_land_near_water(
         &self,
-        tick: &BrainTick<'_>,
+        tick: &BrainTick<'_, '_, '_>,
         body_pos: BlockPos,
     ) -> Option<Option<BlockPos>> {
         for pos in within_manhattan(body_pos, self.range, self.range, self.range) {
@@ -200,7 +200,7 @@ impl BehaviorHooks for TryFindLandNearWater {
     // `TryFindLandNearWater.create`'s lambda.
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -273,7 +273,7 @@ impl BehaviorHooks for TryLaySpawnOnFluidNearLand {
     // `TryLaySpawnOnFluidNearLand.create`'s lambda (`:22-48`).
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -319,12 +319,12 @@ impl BehaviorHooks for TryLaySpawnOnFluidNearLand {
             // `GameEvent.BLOCK_PLACE` behind it (`:36-37`), then
             // `level.playSound(null, body, FROG_LAY_SPAWN, BLOCKS, 1.0F,
             // 1.0F)` (`:38`), in that order.
-            tick.world_mut().queue_effect(BrainWorldEffect::PlaceBlock {
+            tick.world_mut().apply_effect(BrainWorldEffect::PlaceBlock {
                 pos: spawn_pos,
                 block_state_id: self.spawn_block_state_id,
             });
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::PlayBodySound {
+                .apply_effect(BrainWorldEffect::PlayBodySound {
                     resource_id: FROG_LAY_SPAWN_SOUND,
                     source: SoundSource::Blocks,
                     volume: 1.0,
@@ -333,7 +333,7 @@ impl BehaviorHooks for TryLaySpawnOnFluidNearLand {
             // The synchronous block callback must still see the live pregnancy memory.
             let entity_id = tick.world().body().entity_id;
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::SetMobBrainMemory {
+                .apply_effect(BrainWorldEffect::SetMobBrainMemory {
                     entity_id,
                     memory_type: MemoryModuleType::IsPregnant,
                     value: None,

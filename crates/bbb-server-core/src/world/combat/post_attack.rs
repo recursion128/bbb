@@ -551,12 +551,10 @@ impl ServerWorld {
         events: &mut Vec<WorldEvent>,
     ) -> Result<(), String> {
         let table = std::sync::Arc::clone(&self.datapack_tables.enchantment_entity_effects);
-        let entries = table
+        let entries = &table
             .get(enchantment_id)
             .ok_or_else(|| format!("enchantment {enchantment_id} is not loaded"))?
-            .post_attack
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .post_attack;
         for entry in entries.iter().filter(|entry| entry.enchanted == for_target) {
             if captured_victim.is_none() && !self.post_attack_victim_exists(dimension, victim) {
                 return Ok(());
@@ -1557,12 +1555,10 @@ impl ServerWorld {
         };
         let table = std::sync::Arc::clone(&self.datapack_tables.enchantment_entity_effects);
         for (enchantment_id, level) in enchantments {
-            let entries = table
+            let entries = &table
                 .get(&enchantment_id)
                 .ok_or_else(|| format!("enchantment {enchantment_id} is not loaded"))?
-                .post_piercing_attack
-                .as_ref()
-                .map_err(Clone::clone)?;
+                .post_piercing_attack;
             for entry in entries {
                 let position = match user {
                     SourceEntity::Session(id) => {

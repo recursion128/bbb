@@ -4,7 +4,6 @@ use crate::world::simulation_level::LevelCtx;
 
 pub(crate) struct PreparedMobAiStep {
     context: MobAiContext,
-    brain_effects: Vec<crate::entity::ai::BrainWorldEffect>,
 }
 
 impl PreparedMobAiStep {
@@ -114,10 +113,6 @@ impl PreparedMobAiStep {
             }
         }
         Some(())
-    }
-
-    pub(crate) fn take_brain_effects(&mut self) -> Vec<crate::entity::ai::BrainWorldEffect> {
-        std::mem::take(&mut self.brain_effects)
     }
 
     pub(crate) fn take_post_step_actions(&mut self) -> Vec<MobPostStepAction> {
@@ -751,15 +746,22 @@ impl MobAiRuntime {
         {
             crate::entity::camel::stand_up_if_ready(entity, store, level)?;
         }
-        let mut brain_effects = Vec::new();
         let mob = navigation::MobPathingSnapshot::from_context(&context);
-        self.tick_brain(
-            (entity, store, level.scoreboard_teams()),
+        if !self.tick_brain(
+            entity,
+            store,
             level,
             (mob, context.nav.inherits_malus),
             &context.random,
-            &mut brain_effects,
-        );
+        ) {
+            return None;
+        }
+        context.body.y_rot = entity.y_rot();
+        context.body.x_rot = entity.x_rot();
+        if let Some(living) = entity.living() {
+            context.body.y_body_rot = living.y_body_rot;
+            context.body.y_head_rot = living.y_head_rot;
+        }
         if let Some(request) = self.take_brain_look_request() {
             context.set_look_at(request.x, request.y, request.z);
         }
@@ -807,10 +809,7 @@ impl MobAiRuntime {
             }
         }
         context.apply(entity.living_mut().expect("mob has living state"));
-        Some(PreparedMobAiStep {
-            context,
-            brain_effects,
-        })
+        Some(PreparedMobAiStep { context })
     }
 
     pub(crate) fn finish_server_ai_step(

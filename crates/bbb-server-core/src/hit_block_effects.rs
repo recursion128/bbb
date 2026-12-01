@@ -4,10 +4,13 @@
 
 use bbb_server_datapack::frozen_lookup::FrozenDatapackRegistryLookup;
 use bbb_server_datapack::loot::LootCondition;
+#[cfg(test)]
 use bbb_server_datapack::startup::DatapackStartup;
 
 pub use crate::enchantment_entity_effects::EnchantmentEntityEffect;
-use crate::enchantment_entity_effects::{component, enchantment_document, parse_entity_effect};
+#[cfg(test)]
+use crate::enchantment_entity_effects::enchantment_document;
+use crate::enchantment_entity_effects::{component, parse_entity_effect};
 
 pub const HIT_BLOCK_EFFECT: &str = "minecraft:hit_block";
 
@@ -21,6 +24,7 @@ pub struct HitBlockEffect {
 /// The `minecraft:hit_block` list of one element of the loaded
 /// `minecraft:enchantment` registry, or of the built-in pack when the runtime
 /// wired no generation. An enchantment without the component answers empty.
+#[cfg(test)]
 pub fn hit_block_effects(
     datapacks: Option<&DatapackStartup>,
     enchantment_id: &str,
@@ -31,7 +35,15 @@ pub fn hit_block_effects(
     let datapacks = datapacks.or(builtin.as_deref());
     let lookup = FrozenDatapackRegistryLookup::from_startup(datapacks.unwrap());
     let document = enchantment_document(datapacks, enchantment_id)?;
-    parse_hit_block_effects(document, &lookup).map_err(|detail| {
+    parse_hit_block_effects_for_enchantment(enchantment_id, document, &lookup)
+}
+
+pub(crate) fn parse_hit_block_effects_for_enchantment(
+    enchantment_id: &str,
+    document: &bbb_registry_codec::RegistryJsonValue,
+    lookup: &FrozenDatapackRegistryLookup<'_>,
+) -> Result<Vec<HitBlockEffect>, String> {
+    parse_hit_block_effects(document, lookup).map_err(|detail| {
         format!("enchantment {enchantment_id} declares {HIT_BLOCK_EFFECT} as {detail}")
     })
 }

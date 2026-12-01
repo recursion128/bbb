@@ -1,18 +1,16 @@
-//! The body and world actions one brain tick asks for.
+//! The body and world actions one brain tick executes against its live world.
 //!
-//! A brain is stored across ticks, so a behaviour cannot act on the level the
-//! way `ShootTongue.eatEntity` acts on its `ServerLevel`: the body it acts on
-//! is detached from the store while the tick runs
-//! (`EntityStore::detach`). A behaviour records the call it would have made,
-//! and the production owner replays it where the store and the level are both
-//! writable, in the order the behaviour recorded it.
+//! In production, [`crate::entity::ai::mob::brain_runtime::MobBrainWorld`]
+//! executes each action directly against the detached body, [`EntityStore`],
+//! and [`LevelCtx`], using [`EntityCommand`] only for deferred world-ownership
+//! operations. Under `#[cfg(test)]`, `TestWorld` records these actions so
+//! isolated brain behavior tests can assert exact call order.
 
 use bbb_protocol::packets::{BlockPos, Vec3d};
 
 use super::memory::{MemoryModuleType, MemoryValue};
 
-/// One `ServerLevel`/`Mob` call a behaviour made, held until the tick's store
-/// borrow ends.
+/// One `ServerLevel`/`Mob` action invoked by a brain behavior.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainWorldEffect {
     /// `body.setPose(pose)`.
@@ -71,8 +69,6 @@ pub enum BrainWorldEffect {
     BodyEntityEvent { event_id: i8 },
     /// `Villager.setVillagerData(data.withProfession(..))`.
     SetVillagerProfession { profession: &'static str },
-    /// `assignProfessionWhenSpawned = false` after the brain tick.
-    ClearAssignProfessionWhenSpawned,
     /// `WorkAtPoi.start`'s `useWorkstation` at the job site
     VillagerWorkedAtPoi { job_site: BlockPos },
     /// `level.broadcastEntityEvent(entity, id)` for the body or another mob.

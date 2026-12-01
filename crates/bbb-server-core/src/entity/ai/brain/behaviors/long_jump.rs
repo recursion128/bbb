@@ -52,7 +52,7 @@ impl BehaviorHooks for LongJumpMidJump {
     // `LongJumpMidJump.canStillUse`.
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -62,26 +62,26 @@ impl BehaviorHooks for LongJumpMidJump {
     // `LongJumpMidJump.start`.
     fn start(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::SetBodyDiscardFriction { discard: true });
-        tick.world_mut().queue_effect(BrainWorldEffect::SetPose {
+            .apply_effect(BrainWorldEffect::SetBodyDiscardFriction { discard: true });
+        tick.world_mut().apply_effect(BrainWorldEffect::SetPose {
             pose_id: POSE_LONG_JUMPING,
         });
     }
 
     // `LongJumpMidJump.stop`.
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         if tick.world().body().on_ground {
             // `body.setDeltaMovement(body.getDeltaMovement().multiply(0.1F,
             // 1.0, 0.1F))` (`:35`), whose `0.1F` each axis is scaled by.
             let movement = tick.world().body().delta_movement;
             let friction = f64::from(0.1_f32);
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::SetBodyDeltaMovement {
+                .apply_effect(BrainWorldEffect::SetBodyDeltaMovement {
                     movement: Vec3d {
                         x: movement.x * friction,
                         y: movement.y,
@@ -91,7 +91,7 @@ impl BehaviorHooks for LongJumpMidJump {
             // `level.playSound(null, body, landingSound, NEUTRAL, 2.0F,
             // 1.0F)` (`:36`).
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::PlayBodySound {
+                .apply_effect(BrainWorldEffect::PlayBodySound {
                     resource_id: self.landing_sound,
                     source: SoundSource::Neutral,
                     volume: 2.0,
@@ -99,8 +99,8 @@ impl BehaviorHooks for LongJumpMidJump {
                 });
         }
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::SetBodyDiscardFriction { discard: false });
-        tick.world_mut().queue_effect(BrainWorldEffect::SetPose {
+            .apply_effect(BrainWorldEffect::SetBodyDiscardFriction { discard: false });
+        tick.world_mut().apply_effect(BrainWorldEffect::SetPose {
             pose_id: POSE_STANDING,
         });
         // `eraseMemory(LONG_JUMP_MID_JUMP)` (`:41`) before the cooldown write
@@ -201,7 +201,7 @@ impl Default for LongJumpToPreferredBlock {
 
 impl LongJumpToPreferredBlock {
     /// `LongJumpToRandomPos.checkExtraStartConditions`
-    fn can_start(&mut self, tick: &mut BrainTick<'_>) -> bool {
+    fn can_start(&mut self, tick: &mut BrainTick<'_, '_, '_>) -> bool {
         // `body.onGround() && !body.isInWater() && !body.isInLava() &&
         // !level.getBlockState(body.blockPosition()).is(Blocks.HONEY_BLOCK)`
         // (`:94`). `PathType.STICKY_HONEY` is the honey block's own state type
@@ -221,7 +221,7 @@ impl LongJumpToPreferredBlock {
 
     /// `setMemory(LONG_JUMP_COOLDOWN_TICKS,
     /// timeBetweenLongJumps.sample(level.getRandom()) / 2)`
-    fn write_cooldown(&self, tick: &mut BrainTick<'_>, halved: bool) {
+    fn write_cooldown(&self, tick: &mut BrainTick<'_, '_, '_>, halved: bool) {
         let sample = uniform_int_span_from_level(
             tick,
             self.time_between_long_jumps_min,
@@ -235,7 +235,7 @@ impl LongJumpToPreferredBlock {
     }
 
     /// `LongJumpToRandomPos.canStillUse`.
-    fn still_valid(&self, tick: &mut BrainTick<'_>) -> bool {
+    fn still_valid(&self, tick: &mut BrainTick<'_, '_, '_>) -> bool {
         let valid = self.initial_position == Some(tick.world().body().position)
             && self.find_jump_tries > 0
             && !tick.world().body().in_water
@@ -252,7 +252,7 @@ impl LongJumpToPreferredBlock {
 
     /// `LongJumpToRandomPos.start` over
     /// `LongJumpToPreferredBlock.start`.
-    fn begin(&mut self, tick: &mut BrainTick<'_>, context: &mut BrainTickContext) {
+    fn begin(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext) {
         self.chosen_jump = None;
         self.find_jump_tries = FIND_JUMP_TRIES;
         self.initial_position = Some(tick.world().body().position);
@@ -283,7 +283,7 @@ impl LongJumpToPreferredBlock {
     }
 
     /// `LongJumpToRandomPos.tick`.
-    fn step(&mut self, tick: &mut BrainTick<'_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn step(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
         if let Some(chosen) = self.chosen_jump {
             if timestamp - self.prepare_jump_start < PREPARE_JUMP_DURATION {
                 return;
@@ -293,16 +293,16 @@ impl LongJumpToPreferredBlock {
             // the sound (`:146`).
             let body_y_rot = tick.world().body().y_body_rot;
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::SetBodyYRot { y_rot: body_y_rot });
+                .apply_effect(BrainWorldEffect::SetBodyYRot { y_rot: body_y_rot });
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::SetBodyDiscardFriction { discard: true });
+                .apply_effect(BrainWorldEffect::SetBodyDiscardFriction { discard: true });
             // `orgLength` is never zero: `isAcceptableLandingPosition` refuses
             // every candidate in the body's own column (`:190`) before the arc
             // is solved, so `v0` and the vector it scales are both positive.
             let original_length = chosen_length(chosen);
             let scale = (original_length + tick.world().body().jump_boost_power) / original_length;
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::SetBodyDeltaMovement {
+                .apply_effect(BrainWorldEffect::SetBodyDeltaMovement {
                     movement: Vec3d {
                         x: chosen.x * scale,
                         y: chosen.y * scale,
@@ -311,7 +311,7 @@ impl LongJumpToPreferredBlock {
                 });
             tick.set_memory_value(MemoryModuleType::LongJumpMidJump, MemoryValue::Bool(true));
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::PlayBodySound {
+                .apply_effect(BrainWorldEffect::PlayBodySound {
                     resource_id: self.jump_sound,
                     source: SoundSource::Neutral,
                     volume: 1.0,
@@ -326,7 +326,7 @@ impl LongJumpToPreferredBlock {
     /// `LongJumpToRandomPos.pickCandidate`.
     fn pick_candidate(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) {
@@ -372,7 +372,7 @@ impl LongJumpToPreferredBlock {
     /// `LongJumpToPreferredBlock.getJumpCandidate`
     /// over
     /// `LongJumpToRandomPos.getJumpCandidate`.
-    fn jump_candidate(&mut self, tick: &mut BrainTick<'_>) -> Option<PossibleJump> {
+    fn jump_candidate(&mut self, tick: &mut BrainTick<'_, '_, '_>) -> Option<PossibleJump> {
         if !self.currently_wanting_preferred_ones {
             return self.any_jump_candidate(tick);
         }
@@ -402,7 +402,7 @@ impl LongJumpToPreferredBlock {
 
     /// `WeightedRandom.getRandomItem(level.getRandom(), jumpCandidates,
     /// PossibleJump::weight)` and the `remove` behind it
-    fn any_jump_candidate(&mut self, tick: &mut BrainTick<'_>) -> Option<PossibleJump> {
+    fn any_jump_candidate(&mut self, tick: &mut BrainTick<'_, '_, '_>) -> Option<PossibleJump> {
         let total: i32 = self.jump_candidates.iter().map(|jump| jump.weight).sum();
         if total <= 0 {
             return None;
@@ -424,7 +424,7 @@ impl LongJumpToPreferredBlock {
     /// over `FrogAi::isAcceptableLandingSpot`
     fn acceptable_landing_position(
         &self,
-        tick: &BrainTick<'_>,
+        tick: &BrainTick<'_, '_, '_>,
         target_pos: BlockPos,
     ) -> Option<bool> {
         let mob_pos = tick.world().body().block_position;
@@ -474,7 +474,7 @@ impl LongJumpToPreferredBlock {
     /// order and the first solvable one wins.
     fn optimal_jump_vector(
         &mut self,
-        tick: &BrainTick<'_>,
+        tick: &BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         target_position: Vec3d,
     ) -> Option<Vec3d> {
@@ -497,7 +497,7 @@ impl BehaviorHooks for LongJumpToPreferredBlock {
     // `LongJumpToRandomPos.checkExtraStartConditions`
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         self.can_start(tick)
@@ -508,7 +508,7 @@ impl BehaviorHooks for LongJumpToPreferredBlock {
     // target before the behaviour is stopped.
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -516,12 +516,12 @@ impl BehaviorHooks for LongJumpToPreferredBlock {
     }
 
     // `LongJumpToRandomPos.start` over `LongJumpToPreferredBlock.start`
-    fn start(&mut self, tick: &mut BrainTick<'_>, context: &mut BrainTickContext, _timestamp: i64) {
+    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, _timestamp: i64) {
         self.begin(tick, context);
     }
 
     // `LongJumpToRandomPos.tick`.
-    fn tick(&mut self, tick: &mut BrainTick<'_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
         self.step(tick, context, timestamp);
     }
 
@@ -613,7 +613,7 @@ fn shuffle(angles: &mut [i32; 4], random: &GameRandom) {
 }
 
 fn calculate_jump_vector_for_angle(
-    tick: &BrainTick<'_>,
+    tick: &BrainTick<'_, '_, '_>,
     target_pos: Vec3d,
     max_jump_velocity: f64,
     angle: i32,

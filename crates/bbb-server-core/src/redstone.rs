@@ -184,25 +184,40 @@ impl SignalSourceReader for SturdySignalSources {
     }
 }
 
-impl SignalSourceReader for LevelCtx<'_, '_> {
+impl SignalSourceReader for crate::chunk::ChunkStore {
     fn comparator_output(&self, pos: BlockPos) -> i32 {
-        self.block_entity_output_signal(pos)
+        self.block_entities()
+            .get(pos)
+            .and_then(crate::block_entity::BlockEntity::comparator)
+            .map_or(
+                0,
+                crate::block_entity::comparator::ComparatorBlockEntity::output_signal,
+            )
     }
 
     fn chest_open_count(&self, pos: BlockPos) -> i32 {
-        LevelCtx::chest_open_count(self, pos)
+        self.block_entities()
+            .get(pos)
+            .and_then(crate::block_entity::BlockEntity::chest)
+            .map_or(0, crate::block_entity::chest::ChestBlockEntity::open_count)
     }
 
     fn jukebox_playing(&self, pos: BlockPos) -> bool {
-        LevelCtx::jukebox_playing(self, pos)
+        self.block_entities()
+            .get(pos)
+            .and_then(crate::block_entity::BlockEntity::jukebox)
+            .is_some_and(|jukebox| jukebox.song_player().is_playing())
     }
 
     fn shulker_open(&self, pos: BlockPos) -> bool {
-        self.shulker_box_open(pos)
+        self.block_entities()
+            .get(pos)
+            .and_then(crate::block_entity::BlockEntity::shulker_box)
+            .is_some_and(crate::block_entity::shulker_box::ShulkerBoxBlockEntity::lid_moved)
     }
 
     fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
-        LevelCtx::content_registry(self)
+        crate::chunk::ChunkStore::content_registry(self)
     }
 
     fn support_face(
@@ -217,8 +232,92 @@ impl SignalSourceReader for LevelCtx<'_, '_> {
             pos,
             direction,
             support_type,
-            LevelCtx::content_registry(self),
+            self.content_registry(),
         )
+    }
+}
+
+/// Shared signal-source adapter for callers (such as block placement) that
+/// borrow a [`ChunkStore`] through a `RefCell` so reads can load chunks on
+/// demand while reusing [`ChunkStore`]'s single [`SignalSourceReader`] rules.
+pub(crate) struct BorrowedChunkSignalSources<'a, 'c> {
+    chunks: &'a std::cell::RefCell<&'c mut crate::chunk::ChunkStore>,
+    content_registry: Option<std::sync::Arc<bbb_protocol::content_registry::ContentRegistry>>,
+}
+
+impl<'a, 'c> BorrowedChunkSignalSources<'a, 'c> {
+    pub(crate) fn new(chunks: &'a std::cell::RefCell<&'c mut crate::chunk::ChunkStore>) -> Self {
+        let content_registry = chunks.borrow().content_registry_arc();
+        Self {
+            chunks,
+            content_registry,
+        }
+    }
+}
+
+impl SignalSourceReader for BorrowedChunkSignalSources<'_, '_> {
+    fn comparator_output(&self, pos: BlockPos) -> i32 {
+        SignalSourceReader::comparator_output(&**self.chunks.borrow(), pos)
+    }
+
+    fn chest_open_count(&self, pos: BlockPos) -> i32 {
+        SignalSourceReader::chest_open_count(&**self.chunks.borrow(), pos)
+    }
+
+    fn jukebox_playing(&self, pos: BlockPos) -> bool {
+        SignalSourceReader::jukebox_playing(&**self.chunks.borrow(), pos)
+    }
+
+    fn shulker_open(&self, pos: BlockPos) -> bool {
+        SignalSourceReader::shulker_open(&**self.chunks.borrow(), pos)
+    }
+
+    fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        self.content_registry
+            .as_deref()
+            .unwrap_or_else(|| bbb_protocol::content_registry::ContentRegistry::vanilla())
+    }
+
+    fn support_face(
+        &self,
+        state: i32,
+        pos: BlockPos,
+        direction: Direction,
+        support_type: SupportType,
+    ) -> bool {
+        SignalSourceReader::support_face(&**self.chunks.borrow(), state, pos, direction, support_type)
+    }
+}
+
+impl SignalSourceReader for LevelCtx<'_, '_> {
+    fn comparator_output(&self, pos: BlockPos) -> i32 {
+        SignalSourceReader::comparator_output(self.chunks(), pos)
+    }
+
+    fn chest_open_count(&self, pos: BlockPos) -> i32 {
+        SignalSourceReader::chest_open_count(self.chunks(), pos)
+    }
+
+    fn jukebox_playing(&self, pos: BlockPos) -> bool {
+        SignalSourceReader::jukebox_playing(self.chunks(), pos)
+    }
+
+    fn shulker_open(&self, pos: BlockPos) -> bool {
+        SignalSourceReader::shulker_open(self.chunks(), pos)
+    }
+
+    fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        SignalSourceReader::content_registry(self.chunks())
+    }
+
+    fn support_face(
+        &self,
+        state: i32,
+        pos: BlockPos,
+        direction: Direction,
+        support_type: SupportType,
+    ) -> bool {
+        SignalSourceReader::support_face(self.chunks(), state, pos, direction, support_type)
     }
 }
 

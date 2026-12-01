@@ -2,9 +2,9 @@
 //!
 //! `parseOptions` (EntitySelectorParser.java:285-325) walks the list and hands
 //! each key to `EntitySelectorOptions.get` (EntitySelectorOptions.java:487-499);
-//! every modifier `bootStrap` registers is read here with the refusal and cursor
-//! it throws. The shared prefix parser in `bbb_protocol` still decides where the
-//! selector ends and which flags `EntityArgument` checks.
+//! every modifier `bootStrap` registers is read here once, returning the typed
+//! options together with the consumed length and target flags (`EntityArgument`
+//! checks `includes_entities` and `self_selector`).
 
 use bbb_protocol::{
     component_literal_nbt,
@@ -136,14 +136,23 @@ impl From<ParseFailure> for SelectorOptionFailure {
 
 type Read<T> = Result<T, SelectorOptionFailure>;
 
+/// Result of a single selector option parse: the consumed UTF-16 length from
+/// `@`, target flags (`EntitySelectorParser`), and typed option predicates.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ParsedSelectorOptions {
+    pub consumed: usize,
+    pub includes_entities: bool,
+    pub self_selector: bool,
+    pub options: SelectorOptions,
+}
+
 /// Reads the option list of `selector`, which starts at its `@` and was read as
 /// `kind`.
 ///
-/// The answer covers only the list: a selector without one reads as no options
-/// at all, which is `parseSelector`'s `peek() != '['` arm
-/// (EntitySelectorParser.java:254).
+/// A selector without `[` stops after `@<letter>` with no options, which is
+/// `parseSelector`'s `peek() != '['` arm (EntitySelectorParser.java:254).
 #[cfg(test)]
-pub(super) fn read_options(selector: &[u16], kind: SelectorKind) -> Read<SelectorOptions> {
+pub(super) fn read_options(selector: &[u16], kind: SelectorKind) -> Read<ParsedSelectorOptions> {
     read_options_with_registry(
         selector,
         kind,
@@ -155,16 +164,22 @@ pub(super) fn read_options_with_registry(
     selector: &[u16],
     kind: SelectorKind,
     content_registry: &bbb_protocol::content_registry::ContentRegistry,
-) -> Read<SelectorOptions> {
+) -> Read<ParsedSelectorOptions> {
+    let state = SelectorState::of(kind);
     if selector.get(2) != Some(&91) {
-        return Ok(SelectorOptions::default());
+        return Ok(ParsedSelectorOptions {
+            consumed: 2,
+            includes_entities: state.includes_entities,
+            self_selector: state.current_entity,
+            options: SelectorOptions::default(),
+        });
     }
     OptionListReader {
         reader: OptionReader {
             input: selector,
             cursor: 3,
         },
-        state: SelectorState::of(kind),
+        state,
         options: SelectorOptions::default(),
         content_registry,
     }
@@ -177,6 +192,10 @@ struct SelectorState {
     /// `isCurrentEntity` (EntitySelectorParser.java:533-535), which only `@s`
     /// sets (`:246`).
     current_entity: bool,
+    /// `includesEntities` (EntitySelectorParser.java:75,208-245), narrowed to
+    /// `false` by `level`, `gamemode`, `type=minecraft:player`, and non-empty
+    /// `advancements` (`EntitySelectorOptions.java:123,235,296,450`).
+    includes_entities: bool,
     /// `isTypeLimited` (`:617-619`): `limitToType` ran, which `@a`, `@p` and
     /// `@r` do for the player type (`:210`, `:233`, `:240`).
     type_limited: bool,
@@ -196,6 +215,10 @@ impl SelectorState {
     fn of(kind: SelectorKind) -> Self {
         Self {
             current_entity: matches!(kind, SelectorKind::Source),
+            includes_entities: matches!(
+                kind,
+                SelectorKind::Source | SelectorKind::AllEntities | SelectorKind::NearestEntity
+            ),
             type_limited: matches!(
                 kind,
                 SelectorKind::AllPlayers | SelectorKind::NearestPlayer | SelectorKind::RandomPlayer
@@ -223,7 +246,7 @@ struct OptionListReader<'a> {
 
 impl OptionListReader<'_> {
     /// `EntitySelectorParser.parseOptions` (EntitySelectorParser.java:285-325).
-    fn parse_options(mut self) -> Read<SelectorOptions> {
+    fn parse_options(mut self) -> Read<ParsedSelectorOptions> {
         self.reader.skip_whitespace();
         while self.reader.peek().is_some_and(|next| next != 93) {
             self.reader.skip_whitespace();
@@ -284,7 +307,12 @@ impl OptionListReader<'_> {
                 self.reader.cursor,
             ));
         }
-        Ok(self.options)
+        Ok(ParsedSelectorOptions {
+            consumed: self.reader.cursor,
+            includes_entities: self.state.includes_entities,
+            self_selector: self.state.current_entity,
+            options: self.options,
+        })
     }
 
     /// The `canUse` predicate `bootStrap` registers beside each modifier
@@ -423,6 +451,8 @@ impl OptionListReader<'_> {
             ));
         }
         self.options.level = Some(bounds);
+        // `EntitySelectorOptions.java:123`.
+        self.state.includes_entities = false;
         Ok(())
     }
 
@@ -491,6 +521,9 @@ impl OptionListReader<'_> {
         } else {
             self.state.gamemode_equals = true;
         }
+        // `EntitySelectorOptions.java:235`, past the name check and regardless
+        // of the inversion.
+        self.state.includes_entities = false;
         Ok(())
     }
 
@@ -538,6 +571,11 @@ impl OptionListReader<'_> {
         }
         if !inverted {
             self.state.type_limited = true;
+            // `EntitySelectorOptions.java:296` narrows to players only for the
+            // uninverted player type, and for no other type and no tag.
+            if id == "minecraft:player" {
+                self.state.includes_entities = false;
+            }
         }
         self.options
             .predicates
@@ -601,6 +639,8 @@ impl OptionListReader<'_> {
         let requirements = selector_advancements::read_map(&mut self.reader)?;
         self.state.advancements = true;
         if !requirements.is_empty() {
+            // `EntitySelectorOptions.java:450` sits inside `!expected.isEmpty()`.
+            self.state.includes_entities = false;
             self.options
                 .predicates
                 .push(SelectorPredicate::Advancements(requirements));

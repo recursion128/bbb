@@ -20,7 +20,7 @@ impl BehaviorHooks for VillageBoundRandomStroll {
     // `VillageBoundRandomStroll.create`.
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -125,7 +125,7 @@ struct MoveToSkySeeingSpot {
 impl BehaviorHooks for MoveToSkySeeingSpot {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {

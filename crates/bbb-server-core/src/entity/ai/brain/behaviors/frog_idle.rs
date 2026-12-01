@@ -26,7 +26,7 @@ impl BehaviorHooks for Croak {
     // `Croak.checkExtraStartConditions`.
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         tick.world().body().pose_id == POSE_STANDING
@@ -35,7 +35,7 @@ impl BehaviorHooks for Croak {
     // `Croak.canStillUse`.
     fn can_still_use(
         &self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -45,7 +45,7 @@ impl BehaviorHooks for Croak {
     // `Croak.start`.
     fn start(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
@@ -53,15 +53,15 @@ impl BehaviorHooks for Croak {
         if tick.world().body().in_water || tick.world().body().in_lava {
             return;
         }
-        tick.world_mut().queue_effect(BrainWorldEffect::SetPose {
+        tick.world_mut().apply_effect(BrainWorldEffect::SetPose {
             pose_id: POSE_CROAKING,
         });
         self.croak_counter = 0;
     }
 
     // `Croak.stop`.
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
-        tick.world_mut().queue_effect(BrainWorldEffect::SetPose {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+        tick.world_mut().apply_effect(BrainWorldEffect::SetPose {
             pose_id: POSE_STANDING,
         });
     }
@@ -69,7 +69,7 @@ impl BehaviorHooks for Croak {
     // `Croak.tick`.
     fn tick(
         &mut self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
@@ -108,7 +108,7 @@ impl BehaviorHooks for TriggerIfOnGround {
     // predicate.test(body))`.
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -131,7 +131,7 @@ pub struct TriggerIfInWater;
 impl BehaviorHooks for TriggerIfInWater {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {

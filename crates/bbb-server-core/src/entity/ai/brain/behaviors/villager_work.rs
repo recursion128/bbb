@@ -20,7 +20,7 @@ const SCAN_LIMIT: usize = 5;
 const NONE: &str = "minecraft:none";
 const NITWIT: &str = "minecraft:nitwit";
 
-fn villager(tick: &BrainTick<'_>) -> Option<VillagerBrainFacts> {
+fn villager(tick: &BrainTick<'_, '_, '_>) -> Option<VillagerBrainFacts> {
     tick.world().body().villager
 }
 
@@ -32,7 +32,7 @@ fn holds(profession: &str, poi_type: &str) -> bool {
 
 /// `VillagerProfession.acquirableJobSite`: `NONE` takes any
 /// `#acquirable_job_site`, `NITWIT` nothing.
-fn acquires(tick: &BrainTick<'_>, profession: &str, poi_type: &str) -> bool {
+fn acquires(tick: &BrainTick<'_, '_, '_>, profession: &str, poi_type: &str) -> bool {
     match profession {
         NONE => tick.world().poi_is_acquirable_job_site(poi_type),
         NITWIT => false,
@@ -41,7 +41,7 @@ fn acquires(tick: &BrainTick<'_>, profession: &str, poi_type: &str) -> bool {
 }
 
 pub(super) fn global_pos(
-    tick: &BrainTick<'_>,
+    tick: &BrainTick<'_, '_, '_>,
     memory: MemoryModuleType,
 ) -> Option<MemoryGlobalPos> {
     match tick.memory(memory)? {
@@ -50,7 +50,7 @@ pub(super) fn global_pos(
     }
 }
 
-pub(super) fn in_this_level(tick: &BrainTick<'_>, pos: &MemoryGlobalPos) -> bool {
+pub(super) fn in_this_level(tick: &BrainTick<'_, '_, '_>, pos: &MemoryGlobalPos) -> bool {
     pos.dimension == tick.world().dimension()
 }
 
@@ -62,7 +62,7 @@ pub(super) fn closer_to_center_than(pos: BlockPos, position: Vec3d, distance: f6
     dx * dx + dy * dy + dz * dz < distance * distance
 }
 
-fn walk_to(tick: &mut BrainTick<'_>, pos: BlockPos, speed_modifier: f32, close_enough: i32) {
+fn walk_to(tick: &mut BrainTick<'_, '_, '_>, pos: BlockPos, speed_modifier: f32, close_enough: i32) {
     tick.set_memory_value(
         MemoryModuleType::WalkTarget,
         MemoryValue::WalkTarget(MemoryWalkTarget::at(pos, speed_modifier, close_enough)),
@@ -75,7 +75,7 @@ const HOME: &str = crate::entity::villager::HOME_POI;
 const MEETING: &str = crate::entity::villager::MEETING_POI;
 const MEETING_VALID_RANGE: i32 = 6;
 
-fn memory_holds(tick: &BrainTick<'_>, memory: MemoryModuleType, poi_type: &str) -> bool {
+fn memory_holds(tick: &BrainTick<'_, '_, '_>, memory: MemoryModuleType, poi_type: &str) -> bool {
     let profession = villager(tick).map_or(NONE, |villager| villager.profession);
     crate::entity::villager::memory_holds_poi(memory, profession, poi_type, |poi_type| {
         tick.world().poi_is_acquirable_job_site(poi_type)
@@ -83,7 +83,7 @@ fn memory_holds(tick: &BrainTick<'_>, memory: MemoryModuleType, poi_type: &str) 
 }
 
 /// `Villager.releasePoi` for a site in this level.
-pub(super) fn release_poi(tick: &mut BrainTick<'_>, memory: MemoryModuleType) {
+pub(super) fn release_poi(tick: &mut BrainTick<'_, '_, '_>, memory: MemoryModuleType) {
     let Some(site) = global_pos(tick, memory) else {
         return;
     };
@@ -110,7 +110,7 @@ pub struct AcquirePoi {
 impl BehaviorHooks for AcquirePoi {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -172,7 +172,7 @@ impl BehaviorHooks for AcquirePoi {
                     );
                     if self.memory != MemoryModuleType::JobSite {
                         tick.world_mut()
-                            .queue_effect(BrainWorldEffect::BodyEntityEvent { event_id: 14 });
+                            .apply_effect(BrainWorldEffect::BodyEntityEvent { event_id: 14 });
                     }
                 }
             }
@@ -224,20 +224,20 @@ pub struct GoToPotentialJobSite {
 impl BehaviorHooks for GoToPotentialJobSite {
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
         tick.has_memory_value(MemoryModuleType::PotentialJobSite)
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         if let Some(pos) = global_pos(tick, MemoryModuleType::PotentialJobSite) {
             walk_to(tick, pos.pos, self.speed_modifier, 1);
         }
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         if let Some(pos) = global_pos(tick, MemoryModuleType::PotentialJobSite) {
             if in_this_level(tick, &pos) {
                 tick.world_mut().poi_release(pos.pos);
@@ -271,7 +271,7 @@ pub struct AssignProfessionFromJobSite;
 impl BehaviorHooks for AssignProfessionFromJobSite {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -292,7 +292,7 @@ impl BehaviorHooks for AssignProfessionFromJobSite {
         let same_level = in_this_level(tick, &site);
         tick.set_memory_value(MemoryModuleType::JobSite, MemoryValue::GlobalPos(site));
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::BodyEntityEvent { event_id: 14 });
+            .apply_effect(BrainWorldEffect::BodyEntityEvent { event_id: 14 });
         if villager.profession != NONE || !same_level {
             return true;
         }
@@ -302,7 +302,7 @@ impl BehaviorHooks for AssignProfessionFromJobSite {
                 .any(|profession| holds(profession, poi_type))
             {
                 tick.world_mut()
-                    .queue_effect(BrainWorldEffect::SetVillagerProfession {
+                    .apply_effect(BrainWorldEffect::SetVillagerProfession {
                         profession: poi_type,
                     });
             }
@@ -340,7 +340,7 @@ pub struct ValidateNearbyPoi {
 impl BehaviorHooks for ValidateNearbyPoi {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -392,7 +392,7 @@ pub struct ResetProfession;
 impl BehaviorHooks for ResetProfession {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -403,7 +403,7 @@ impl BehaviorHooks for ResetProfession {
             return false;
         }
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::SetVillagerProfession { profession: NONE });
+            .apply_effect(BrainWorldEffect::SetVillagerProfession { profession: NONE });
         true
     }
 
@@ -428,7 +428,7 @@ pub struct WorkAtPoi {
 /// `WorkAtPoi.DISTANCE` (`WorkAtPoi.java:14`).
 const WORK_DISTANCE: f64 = 1.73;
 
-fn at_job_site(tick: &BrainTick<'_>) -> bool {
+fn at_job_site(tick: &BrainTick<'_, '_, '_>) -> bool {
     global_pos(tick, MemoryModuleType::JobSite).is_some_and(|site| {
         in_this_level(tick, &site)
             && closer_to_center_than(site.pos, tick.world().body().position, WORK_DISTANCE)
@@ -438,7 +438,7 @@ fn at_job_site(tick: &BrainTick<'_>) -> bool {
 impl BehaviorHooks for WorkAtPoi {
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         let game_time = tick.world().game_time();
@@ -449,20 +449,20 @@ impl BehaviorHooks for WorkAtPoi {
         at_job_site(tick)
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
         tick.set_memory_value(
             MemoryModuleType::LastWorkedAtPoi,
             MemoryValue::Long(timestamp),
         );
         if let Some(site) = global_pos(tick, MemoryModuleType::JobSite) {
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::VillagerWorkedAtPoi { job_site: site.pos });
+                .apply_effect(BrainWorldEffect::VillagerWorkedAtPoi { job_site: site.pos });
         }
     }
 
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -498,7 +498,7 @@ pub struct StrollToPoi {
 impl BehaviorHooks for StrollToPoi {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -563,7 +563,7 @@ pub struct StrollToPoiList {
 impl BehaviorHooks for StrollToPoiList {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -660,7 +660,7 @@ fn manhattan(a: BlockPos, b: BlockPos) -> i32 {
 impl BehaviorHooks for SetWalkTargetFromBlockMemory {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -752,13 +752,13 @@ pub struct LookAndFollowTradingPlayer {
 }
 
 impl LookAndFollowTradingPlayer {
-    fn trading_player(tick: &BrainTick<'_>) -> Option<i32> {
+    fn trading_player(tick: &BrainTick<'_, '_, '_>) -> Option<i32> {
         let player = villager(tick)?.trading_player?;
         let body = tick.world().body();
         (!body.in_water && tick.world().entity_distance_to_sqr(player)? <= 16.0).then_some(player)
     }
 
-    fn follow(&self, tick: &mut BrainTick<'_>) {
+    fn follow(&self, tick: &mut BrainTick<'_, '_, '_>) {
         let Some(player) = Self::trading_player(tick) else {
             return;
         };
@@ -789,7 +789,7 @@ impl LookAndFollowTradingPlayer {
 impl BehaviorHooks for LookAndFollowTradingPlayer {
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         Self::trading_player(tick).is_some()
@@ -797,7 +797,7 @@ impl BehaviorHooks for LookAndFollowTradingPlayer {
 
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -806,18 +806,18 @@ impl BehaviorHooks for LookAndFollowTradingPlayer {
 
     fn start(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
         self.follow(tick);
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         self.follow(tick);
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         tick.erase_memory(MemoryModuleType::WalkTarget);
         tick.erase_memory(MemoryModuleType::LookTarget);
     }
@@ -841,7 +841,7 @@ pub fn look_and_follow_trading_player(speed_modifier: f32) -> Behavior {
     )
 }
 
-fn nearby_villagers(tick: &BrainTick<'_>) -> Vec<(i32, crate::entity::ai::VillagerJobFacts)> {
+fn nearby_villagers(tick: &BrainTick<'_, '_, '_>) -> Vec<(i32, crate::entity::ai::VillagerJobFacts)> {
     let body_id = tick.world().body().entity_id;
     let Some(MemoryValue::EntityList(ids)) = tick.memory(MemoryModuleType::NearestLivingEntities)
     else {
@@ -853,9 +853,9 @@ fn nearby_villagers(tick: &BrainTick<'_>) -> Vec<(i32, crate::entity::ai::Villag
         .collect()
 }
 
-fn erase_other(tick: &mut BrainTick<'_>, entity_id: i32, memory_type: MemoryModuleType) {
+fn erase_other(tick: &mut BrainTick<'_, '_, '_>, entity_id: i32, memory_type: MemoryModuleType) {
     tick.world_mut()
-        .queue_effect(BrainWorldEffect::SetMobBrainMemory {
+        .apply_effect(BrainWorldEffect::SetMobBrainMemory {
             entity_id,
             memory_type,
             value: None,
@@ -870,7 +870,7 @@ pub struct PoiCompetitorScan;
 impl BehaviorHooks for PoiCompetitorScan {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -931,7 +931,7 @@ pub struct YieldJobSite {
 impl BehaviorHooks for YieldJobSite {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -971,15 +971,15 @@ impl BehaviorHooks for YieldJobSite {
                     memory_type,
                     value: Some(value),
                 };
-                tick.world_mut().queue_effect(set(
+                tick.world_mut().apply_effect(set(
                     MemoryModuleType::WalkTarget,
                     MemoryValue::WalkTarget(MemoryWalkTarget::at(site.pos, self.speed_modifier, 1)),
                 ));
-                tick.world_mut().queue_effect(set(
+                tick.world_mut().apply_effect(set(
                     MemoryModuleType::LookTarget,
                     MemoryValue::BlockPos(site.pos),
                 ));
-                tick.world_mut().queue_effect(set(
+                tick.world_mut().apply_effect(set(
                     MemoryModuleType::PotentialJobSite,
                     MemoryValue::GlobalPos(site),
                 ));

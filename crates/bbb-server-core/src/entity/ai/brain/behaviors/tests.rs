@@ -873,7 +873,7 @@ fn move_to_target_sink_rejects_a_path_when_the_target_is_already_reached() {
         length: 1,
         reached: true,
     });
-    let mut tick = BrainTick::new(&mut brain.memories, brain.activity, &mut world);
+    let mut tick = BrainTick::new(&mut brain.memories, brain.activity, (&mut world).into());
 
     assert_eq!(
         try_compute_path(

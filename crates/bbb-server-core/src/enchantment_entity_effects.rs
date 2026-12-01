@@ -17,9 +17,9 @@ use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_datapack::worldgen::{BlockPredicate, BlockStateProvider};
 use rustc_hash::FxHashMap;
 
-use crate::enchantment_facts::{
-    builtin_enchantment_documents, builtin_enchantment_registry, ENCHANTMENT_REGISTRY,
-};
+#[cfg(test)]
+use crate::enchantment_facts::{builtin_enchantment_documents, builtin_enchantment_registry};
+use crate::enchantment_facts::ENCHANTMENT_REGISTRY;
 use bbb_registry_codec::level_based_value::LevelBasedValue;
 
 pub const POST_ATTACK_EFFECT: &str = "minecraft:post_attack";
@@ -268,43 +268,50 @@ pub struct TargetedEntityEffect {
 }
 
 pub(crate) struct EnchantmentEntityEffects {
-    pub(crate) post_attack: Result<Vec<TargetedEntityEffect>, String>,
-    pub(crate) post_piercing_attack: Result<Vec<ConditionalEntityEffect>, String>,
-    pub(crate) hit_block: Result<Vec<crate::hit_block_effects::HitBlockEffect>, String>,
+    pub(crate) post_attack: Vec<TargetedEntityEffect>,
+    pub(crate) post_piercing_attack: Vec<ConditionalEntityEffect>,
+    pub(crate) hit_block: Vec<crate::hit_block_effects::HitBlockEffect>,
 }
 
 pub(crate) type EnchantmentEntityEffectTable = FxHashMap<String, EnchantmentEntityEffects>;
 
 pub(crate) fn load_enchantment_entity_effects(
     datapacks: Option<&DatapackStartup>,
-) -> Arc<EnchantmentEntityEffectTable> {
+) -> Result<Arc<EnchantmentEntityEffectTable>, String> {
     let builtin = datapacks
         .is_none()
         .then(crate::registry_sync::builtin_datapack_startup_shared);
     let startup = datapacks.or(builtin.as_deref()).unwrap();
-    let registry = startup.registries.registry(ENCHANTMENT_REGISTRY).unwrap();
-    Arc::new(
-        registry
-            .elements
-            .iter()
-            .map(|element| {
-                let id = &element.id;
-                (
-                    id.clone(),
-                    EnchantmentEntityEffects {
-                        post_attack: post_attack_effects(Some(startup), id),
-                        post_piercing_attack: post_piercing_attack_effects(Some(startup), id),
-                        hit_block: crate::hit_block_effects::hit_block_effects(Some(startup), id),
-                    },
-                )
-            })
-            .collect(),
-    )
+    let lookup = FrozenDatapackRegistryLookup::from_startup(startup);
+    let registry = startup
+        .registries
+        .registry(ENCHANTMENT_REGISTRY)
+        .ok_or_else(|| format!("missing required {ENCHANTMENT_REGISTRY} registry"))?;
+    let mut table =
+        FxHashMap::with_capacity_and_hasher(registry.elements.len(), Default::default());
+    for element in &registry.elements {
+        let id = &element.id;
+        let document = element
+            .json()
+            .ok_or_else(|| format!("enchantment {id} is missing its JSON source"))?;
+        table.insert(
+            id.clone(),
+            EnchantmentEntityEffects {
+                post_attack: parse_post_attack_effects(id, document, &lookup)?,
+                post_piercing_attack: parse_post_piercing_attack_effects(id, document, &lookup)?,
+                hit_block: crate::hit_block_effects::parse_hit_block_effects_for_enchantment(
+                    id, document, &lookup,
+                )?,
+            },
+        );
+    }
+    Ok(Arc::new(table))
 }
 
 /// The `minecraft:post_attack` list of one element of the loaded
 /// `minecraft:enchantment` registry, or of the built-in pack when the runtime
 /// wired no generation. An enchantment without the component answers empty.
+#[cfg(test)]
 pub fn post_attack_effects(
     datapacks: Option<&DatapackStartup>,
     enchantment_id: &str,
@@ -314,11 +321,16 @@ pub fn post_attack_effects(
         .then(crate::registry_sync::builtin_datapack_startup_shared);
     let datapacks = datapacks.or(builtin.as_deref());
     let lookup = FrozenDatapackRegistryLookup::from_startup(datapacks.unwrap());
-    let Some(list) = component(
-        enchantment_document(datapacks, enchantment_id)?,
-        POST_ATTACK_EFFECT,
-    )
-    .map_err(|detail| {
+    let document = enchantment_document(datapacks, enchantment_id)?;
+    parse_post_attack_effects(enchantment_id, document, &lookup)
+}
+
+fn parse_post_attack_effects(
+    enchantment_id: &str,
+    document: &bbb_registry_codec::RegistryJsonValue,
+    lookup: &FrozenDatapackRegistryLookup<'_>,
+) -> Result<Vec<TargetedEntityEffect>, String> {
+    let Some(list) = component(document, POST_ATTACK_EFFECT).map_err(|detail| {
         format!("enchantment {enchantment_id} declares {POST_ATTACK_EFFECT} as {detail}")
     })?
     else {
@@ -340,13 +352,13 @@ pub fn post_attack_effects(
             let effect = entry
                 .get("effect")
                 .ok_or_else(|| format!("entry {index} without an effect"))
-                .and_then(|effect| parse_entity_effect(effect, &lookup))?;
+                .and_then(|effect| parse_entity_effect(effect, lookup))?;
             let requirements = entry
                 .get("requirements")
                 .map(|value| {
                     LootCondition::decode(
                         bbb_registry_codec::RegistryElementValueRef::Json(value),
-                        Some(&lookup),
+                        Some(lookup),
                     )
                 })
                 .transpose()
@@ -370,22 +382,12 @@ pub struct ConditionalEntityEffect {
     pub effect: EnchantmentEntityEffect,
 }
 
-/// The `minecraft:post_piercing_attack` list of one enchantment, empty
-/// without the component.
-pub fn post_piercing_attack_effects(
-    datapacks: Option<&DatapackStartup>,
+fn parse_post_piercing_attack_effects(
     enchantment_id: &str,
+    document: &bbb_registry_codec::RegistryJsonValue,
+    lookup: &FrozenDatapackRegistryLookup<'_>,
 ) -> Result<Vec<ConditionalEntityEffect>, String> {
-    let builtin = datapacks
-        .is_none()
-        .then(crate::registry_sync::builtin_datapack_startup_shared);
-    let datapacks = datapacks.or(builtin.as_deref());
-    let lookup = FrozenDatapackRegistryLookup::from_startup(datapacks.unwrap());
-    let Some(list) = component(
-        enchantment_document(datapacks, enchantment_id)?,
-        POST_PIERCING_ATTACK_EFFECT,
-    )?
-    else {
+    let Some(list) = component(document, POST_PIERCING_ATTACK_EFFECT)? else {
         return Ok(Vec::new());
     };
     list.iter()
@@ -396,14 +398,14 @@ pub fn post_piercing_attack_effects(
                     .map(|value| {
                         LootCondition::decode(
                             bbb_registry_codec::RegistryElementValueRef::Json(value),
-                            Some(&lookup),
+                            Some(lookup),
                         )
                     })
                     .transpose()
                     .map_err(|error| format!("requirements: {error}"))?,
                 effect: parse_entity_effect(
                     entry.get("effect").ok_or("an entry without an effect")?,
-                    &lookup,
+                    lookup,
                 )?,
             })
         })
@@ -413,6 +415,7 @@ pub fn post_piercing_attack_effects(
         })
 }
 
+#[cfg(test)]
 pub(crate) fn enchantment_document<'a>(
     datapacks: Option<&'a DatapackStartup>,
     enchantment_id: &str,
@@ -801,6 +804,12 @@ pub(crate) fn parse_entity_effect(
                         .map(|name| {
                             bbb_protocol::block_types::vanilla_block_type_for_resource_id(name)
                                 .map(|block| block.id)
+                                .or_else(|| {
+                                    lookup
+                                        .content_registry()
+                                        .block_by_resource_id(name)
+                                        .map(|block| block.block_id)
+                                })
                                 .ok_or_else(|| format!("unknown immune block {name}"))
                         })
                         .collect::<Result<rustc_hash::FxHashSet<_>, String>>()
@@ -856,8 +865,11 @@ pub(crate) fn parse_entity_effect(
                     "sound",
                 )
                 .map_err(|error| error.to_string())?;
-            let sound = crate::entity::sound_variants::sound_holder(&sound)
-                .ok_or("explode sound is not published")?;
+            let sound = crate::entity::sound_variants::sound_holder_with_registry(
+                &sound,
+                lookup.content_registry(),
+            )
+            .ok_or("explode sound is not published")?;
             // ExplodeEffect.java:61-81.
             Ok(EnchantmentEntityEffect::Explode(Box::new(
                 EnchantmentExplosion {
@@ -903,8 +915,11 @@ pub(crate) fn parse_entity_effect(
                         "sound",
                     )
                     .map_err(|error| error.to_string())?;
-                crate::entity::sound_variants::sound_holder(&sound)
-                    .ok_or_else(|| "play_sound sound is not published".to_owned())
+                crate::entity::sound_variants::sound_holder_with_registry(
+                    &sound,
+                    lookup.content_registry(),
+                )
+                .ok_or_else(|| "play_sound sound is not published".to_owned())
             })
             .collect::<Result<Vec<_>, String>>()?;
             let (Some(volume), Some(pitch)) = (

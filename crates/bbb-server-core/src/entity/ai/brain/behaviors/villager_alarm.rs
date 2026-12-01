@@ -13,7 +13,7 @@ use super::villager_work::{closer_to_center_than, global_pos};
 use super::{containing_block_pos, make_walk_target};
 
 /// `VillagerPanicTrigger.isHurt || hasHostile`
-fn scared(tick: &BrainTick<'_>) -> bool {
+fn scared(tick: &BrainTick<'_, '_, '_>) -> bool {
     tick.has_memory_value(MemoryModuleType::HurtBy)
         || tick.has_memory_value(MemoryModuleType::NearestHostile)
 }
@@ -27,7 +27,7 @@ pub struct VillagerPanicTrigger;
 impl BehaviorHooks for VillagerPanicTrigger {
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         scared(tick)
@@ -35,17 +35,17 @@ impl BehaviorHooks for VillagerPanicTrigger {
 
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
         scared(tick)
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
         if timestamp % 100 == 0 {
             tick.world_mut()
-                .queue_effect(BrainWorldEffect::VillagerSpawnGolem { needed: 3 });
+                .apply_effect(BrainWorldEffect::VillagerSpawnGolem { needed: 3 });
         }
     }
 
@@ -66,7 +66,7 @@ pub struct VillagerCalmDown;
 impl BehaviorHooks for VillagerCalmDown {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -113,7 +113,7 @@ pub struct SetWalkTargetAwayFrom {
 impl BehaviorHooks for SetWalkTargetAwayFrom {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -186,7 +186,7 @@ pub struct LocateHidingPlace {
 impl BehaviorHooks for LocateHidingPlace {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -223,7 +223,7 @@ impl BehaviorHooks for LocateHidingPlace {
     }
 }
 
-fn hide_at(tick: &mut BrainTick<'_>, pos: BlockPos, speed_modifier: f32, close_enough: i32) {
+fn hide_at(tick: &mut BrainTick<'_, '_, '_>, pos: BlockPos, speed_modifier: f32, close_enough: i32) {
     for memory in [
         MemoryModuleType::Path,
         MemoryModuleType::LookTarget,
@@ -282,7 +282,7 @@ pub struct SetHiddenState {
 impl BehaviorHooks for SetHiddenState {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {

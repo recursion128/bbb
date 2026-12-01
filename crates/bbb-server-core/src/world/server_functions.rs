@@ -25,7 +25,9 @@ use crate::commands::{
     CommandSource, CommandSourceIdentity, CompiledFunctionLine, EntryOutput, ExecutionContext,
     ExecutionSource, ResultCallback,
 };
-use bbb_server_datapack::function::{FunctionLibrary, FunctionLoadWarning};
+use bbb_server_datapack::function::FunctionLibrary;
+#[cfg(test)]
+use bbb_server_datapack::function::FunctionLoadWarning;
 use bbb_server_datapack::tag_loader::build_registry_tags;
 
 use super::{command_feedback_channel, CommandFeedbackChannel, ServerWorld, WorldEvent};
@@ -47,6 +49,7 @@ pub(crate) struct CompiledFunctionLibrary {
     tags: rustc_hash::FxHashMap<String, Arc<[String]>>,
     /// Function compilation failures recorded by `compile_library`
     /// (`ServerFunctionLibrary.java:104-109`).
+    #[cfg(test)]
     compile_warnings: Vec<FunctionLoadWarning>,
 }
 
@@ -165,6 +168,7 @@ pub(super) fn compile_library(
 ) -> CompiledFunctionLibrary {
     let mut functions = rustc_hash::FxHashMap::default();
     let mut compiled_ids_owned = Vec::new();
+    #[cfg(test)]
     let mut compile_warnings = Vec::new();
     for element in &library.functions {
         let mut body = if element.source.has_macros() {
@@ -191,10 +195,6 @@ pub(super) fn compile_library(
                 };
                 let Some(template) = parse_function_template(Arc::clone(&line.line), parameters)
                 else {
-                    let message = format!(
-                        "line {}: invalid macro template in function {}",
-                        line.line_number, element.id
-                    );
                     tracing::error!(
                         event = "function.compile_failed",
                         function = %element.id,
@@ -204,10 +204,14 @@ pub(super) fn compile_library(
                         "Failed to load function {}",
                         element.id,
                     );
+                    #[cfg(test)]
                     compile_warnings.push(FunctionLoadWarning {
                         element_id: element.id.clone(),
                         pack: element.source_pack.clone(),
-                        message,
+                        message: format!(
+                            "line {}: invalid macro template in function {}",
+                            line.line_number, element.id
+                        ),
                     });
                     compiled = false;
                     break;
@@ -218,7 +222,6 @@ pub(super) fn compile_library(
             let parsed = match commands::compile_function_line(&line.line, world) {
                 Ok(parsed) => parsed,
                 Err(error) => {
-                    let message = format!("line {}: {error}", line.line_number);
                     tracing::error!(
                         event = "function.compile_failed",
                         function = %element.id,
@@ -230,10 +233,11 @@ pub(super) fn compile_library(
                         line.line_number,
                         error,
                     );
+                    #[cfg(test)]
                     compile_warnings.push(FunctionLoadWarning {
                         element_id: element.id.clone(),
                         pack: element.source_pack.clone(),
-                        message,
+                        message: format!("line {}: {error}", line.line_number),
                     });
                     compiled = false;
                     break;
@@ -292,6 +296,7 @@ pub(super) fn compile_library(
     CompiledFunctionLibrary {
         functions: Arc::new(functions),
         tags,
+        #[cfg(test)]
         compile_warnings,
     }
 }

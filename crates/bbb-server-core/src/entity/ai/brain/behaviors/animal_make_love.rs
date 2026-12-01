@@ -51,7 +51,7 @@ pub struct AnimalMakeLove {
 impl AnimalMakeLove {
     /// `AnimalMakeLove.hasBreedTargetOfRightType(body)` (`:97-100`): the memory
     /// holds a value and that value is the configured partner type.
-    fn has_breed_target_of_right_type(&self, tick: &BrainTick<'_>) -> bool {
+    fn has_breed_target_of_right_type(&self, tick: &BrainTick<'_, '_, '_>) -> bool {
         tick.memory_entity(MemoryModuleType::BreedTarget)
             .is_some_and(|entity_id| {
                 tick.world()
@@ -65,7 +65,7 @@ impl AnimalMakeLove {
     /// `entity.is(partnerType)`, `entity instanceof Animal`,
     /// `body.canMate(animal)` and `!animal.isPanicking()`, and whose own test
     /// is `Sensor.isEntityTargetable`.
-    fn find_valid_breed_partner(&self, tick: &BrainTick<'_>) -> Option<i32> {
+    fn find_valid_breed_partner(&self, tick: &BrainTick<'_, '_, '_>) -> Option<i32> {
         let Some(MemoryValue::VisibleEntities(visible)) =
             tick.memory(MemoryModuleType::NearestVisibleLivingEntities)
         else {
@@ -87,7 +87,7 @@ impl AnimalMakeLove {
     /// brain reads it: `partner != this`, the same class on both sides, and
     /// both animals in love. `getClass()` is each type's own class in 26.1, so
     /// the entity type stands in for it.
-    fn can_mate(&self, tick: &BrainTick<'_>, partner_id: i32) -> bool {
+    fn can_mate(&self, tick: &BrainTick<'_, '_, '_>, partner_id: i32) -> bool {
         tick.world().body().entity_id != partner_id
             && tick.world().body().is_in_love()
             && tick
@@ -97,7 +97,7 @@ impl AnimalMakeLove {
     }
 
     /// `AnimalMakeLove`'s gaze lock (`:55`, `:76`).
-    fn lock_gaze_and_walk_to_each_other(&self, tick: &mut BrainTick<'_>, partner_id: i32) {
+    fn lock_gaze_and_walk_to_each_other(&self, tick: &mut BrainTick<'_, '_, '_>, partner_id: i32) {
         lock_gaze_and_walk_to_each_other(
             tick,
             partner_id,
@@ -115,7 +115,7 @@ impl AnimalMakeLove {
 /// mob, whose live brain this tick cannot borrow, so its two entries go
 /// through the effect channel.
 pub(super) fn lock_gaze_and_walk_to_each_other(
-    tick: &mut BrainTick<'_>,
+    tick: &mut BrainTick<'_, '_, '_>,
     partner_id: i32,
     speed_modifier: f32,
     close_enough_dist: i32,
@@ -157,13 +157,13 @@ pub(super) fn lock_gaze_and_walk_to_each_other(
 
 /// One `Brain.setMemory` this tick owes another mob's brain
 fn queue_partner_memory(
-    tick: &mut BrainTick<'_>,
+    tick: &mut BrainTick<'_, '_, '_>,
     entity_id: i32,
     memory_type: MemoryModuleType,
     value: MemoryValue,
 ) {
     tick.world_mut()
-        .queue_effect(BrainWorldEffect::SetMobBrainMemory {
+        .apply_effect(BrainWorldEffect::SetMobBrainMemory {
             entity_id,
             memory_type,
             value: Some(value),
@@ -174,14 +174,14 @@ impl BehaviorHooks for AnimalMakeLove {
     // `AnimalMakeLove.checkExtraStartConditions`.
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         tick.world().body().is_in_love() && self.find_valid_breed_partner(tick).is_some()
     }
 
     // `AnimalMakeLove.start` (`:51-58`).
-    fn start(&mut self, tick: &mut BrainTick<'_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
         let Some(partner_id) = self.find_valid_breed_partner(tick) else {
             return;
         };
@@ -208,7 +208,7 @@ impl BehaviorHooks for AnimalMakeLove {
     // a later term is never reached once an earlier one refused.
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -239,7 +239,7 @@ impl BehaviorHooks for AnimalMakeLove {
     }
 
     // `AnimalMakeLove.tick` (`:74-84`).
-    fn tick(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
         let Some(partner_id) = tick.memory_entity(MemoryModuleType::BreedTarget) else {
             return;
         };
@@ -255,10 +255,10 @@ impl BehaviorHooks for AnimalMakeLove {
         // `body.spawnChildFromBreeding(level, partner)` and the two erases that
         // follow it (`:79-81`).
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::SpawnChildFromBreeding { partner_id });
+            .apply_effect(BrainWorldEffect::SpawnChildFromBreeding { partner_id });
         tick.erase_memory(MemoryModuleType::BreedTarget);
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::SetMobBrainMemory {
+            .apply_effect(BrainWorldEffect::SetMobBrainMemory {
                 entity_id: partner_id,
                 memory_type: MemoryModuleType::BreedTarget,
                 value: None,
@@ -267,7 +267,7 @@ impl BehaviorHooks for AnimalMakeLove {
 
     // `AnimalMakeLove.stop` (`:86-91`); the partner's own `BREED_TARGET` is
     // left where it is, which is what the source does.
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         tick.erase_memory(MemoryModuleType::BreedTarget);
         tick.erase_memory(MemoryModuleType::WalkTarget);
         tick.erase_memory(MemoryModuleType::LookTarget);

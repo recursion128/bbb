@@ -13,14 +13,14 @@ use crate::entity::ai::mob::VILLAGER_REQUIRED_PATH_LENGTH;
 /// `SleepInBed.COOLDOWN_AFTER_BEING_WOKEN` (`SleepInBed.java:20`).
 const COOLDOWN_AFTER_BEING_WOKEN: i64 = 100;
 
-fn sleeping(tick: &BrainTick<'_>) -> bool {
+fn sleeping(tick: &BrainTick<'_, '_, '_>) -> bool {
     tick.world()
         .body()
         .villager
         .is_some_and(|villager| villager.sleeping)
 }
 
-fn home(tick: &BrainTick<'_>) -> Option<BlockPos> {
+fn home(tick: &BrainTick<'_, '_, '_>) -> Option<BlockPos> {
     global_pos(tick, MemoryModuleType::Home)
         .filter(|home| in_this_level(tick, home))
         .map(|home| home.pos)
@@ -28,9 +28,9 @@ fn home(tick: &BrainTick<'_>) -> Option<BlockPos> {
 
 /// `Villager.stopSleeping`; `LevelCtx::stop_sleeping`
 /// records `LAST_WOKEN`.
-fn stop_sleeping(tick: &mut BrainTick<'_>) {
+fn stop_sleeping(tick: &mut BrainTick<'_, '_, '_>) {
     tick.world_mut()
-        .queue_effect(BrainWorldEffect::StopSleeping);
+        .apply_effect(BrainWorldEffect::StopSleeping);
 }
 
 /// `SleepInBed`. The body only lies down once the
@@ -45,7 +45,7 @@ pub struct SleepInBed {
 impl BehaviorHooks for SleepInBed {
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         let Some(bed) = home(tick) else {
@@ -61,7 +61,7 @@ impl BehaviorHooks for SleepInBed {
             && tick.world().bed_occupied(bed) == Some(false)
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
         if timestamp <= self.next_ok_start_time {
             return;
         }
@@ -69,7 +69,7 @@ impl BehaviorHooks for SleepInBed {
             return;
         };
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::StartSleeping { pos: bed });
+            .apply_effect(BrainWorldEffect::StartSleeping { pos: bed });
         self.lay_down_at = timestamp;
         tick.set_memory_value(MemoryModuleType::LastSlept, MemoryValue::Long(timestamp));
         tick.erase_memory(MemoryModuleType::WalkTarget);
@@ -78,7 +78,7 @@ impl BehaviorHooks for SleepInBed {
 
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -95,7 +95,7 @@ impl BehaviorHooks for SleepInBed {
         position.y > f64::from(bed.y) + 0.4 && closer_to_center_than(bed, position, 1.14)
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
         if sleeping(tick) || self.lay_down_at == timestamp {
             stop_sleeping(tick);
             self.next_ok_start_time = timestamp + 40;
@@ -134,7 +134,7 @@ pub struct WakeUp;
 impl BehaviorHooks for WakeUp {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -167,7 +167,7 @@ struct SetClosestHomeAsWalkTarget {
 impl BehaviorHooks for SetClosestHomeAsWalkTarget {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -235,7 +235,7 @@ struct InsideBrownianWalk {
 impl BehaviorHooks for InsideBrownianWalk {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {

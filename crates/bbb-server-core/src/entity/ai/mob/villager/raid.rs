@@ -72,7 +72,7 @@ struct CelebrateVillagersSurvivedRaid;
 impl BehaviorHooks for CelebrateVillagersSurvivedRaid {
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         tick.world_mut().body_has_no_blocks_above()
@@ -80,7 +80,7 @@ impl BehaviorHooks for CelebrateVillagersSurvivedRaid {
 
     fn can_still_use(
         &self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {

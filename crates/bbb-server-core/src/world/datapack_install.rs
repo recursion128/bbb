@@ -99,8 +99,13 @@ fn bitset_contains(bits: &[u64], holder_id: usize) -> bool {
 }
 
 impl DatapackRuntimeTables {
-    pub(in crate::world) fn load(datapacks: Option<&Arc<DatapackStartup>>) -> Arc<Self> {
+    pub(in crate::world) fn load(
+        datapacks: Option<&Arc<DatapackStartup>>,
+    ) -> bbb_server_types::Result<Arc<Self>> {
         let deref = datapacks.map(Arc::as_ref);
+        let enchantment_entity_effects =
+            crate::enchantment_entity_effects::load_enchantment_entity_effects(deref)
+                .map_err(bbb_server_types::ServerWorldError::InvalidConfiguration)?;
         let enchantment_registry = load_enchantment_registry(deref);
         let enchantment_slots = load_enchantment_slots(deref);
         let enchantment_index_by_id = enchantment_slots
@@ -131,13 +136,12 @@ impl DatapackRuntimeTables {
             })
             .map(|(holder_id, _)| holder_id)
             .collect::<BTreeSet<_>>();
-        Arc::new(Self {
+        Ok(Arc::new(Self {
             enchantment_registry,
             enchantment_index_by_id: Arc::new(enchantment_index_by_id),
             enchantment_slot_masks: Arc::new(enchantment_slot_masks),
             equipment_drop_effects: load_equipment_drop_effects(deref),
-            enchantment_entity_effects:
-                crate::enchantment_entity_effects::load_enchantment_entity_effects(deref),
+            enchantment_entity_effects,
             enchantment_combat_effects:
                 crate::enchantment_combat_effects::load_enchantment_combat_effects(deref),
             enchantment_slots,
@@ -175,7 +179,7 @@ impl DatapackRuntimeTables {
                 datapacks,
                 crate::item_durability::MOB_EXPERIENCE_COMPONENT,
             ),
-        })
+        }))
     }
 
     pub(in crate::world) fn enchantment_holder_id(&self, id: &str) -> Option<usize> {
@@ -534,6 +538,14 @@ impl ServerWorld {
                     );
                     return false;
                 };
+                let datapack_tables = match DatapackRuntimeTables::load(Some(&startup)) {
+                    Ok(tables) => tables,
+                    Err(error) => {
+                        let reason = error.to_string();
+                        self.send_reload_failure(initiator, &reason, events);
+                        return false;
+                    }
+                };
                 let registry_tags = registries.registry_tags_shared();
                 self.install_item_stack_registry_view(&registries);
                 self.install_noise_reloadable_resources(noise_resources);
@@ -569,8 +581,7 @@ impl ServerWorld {
                 );
                 self.cold.damage_types =
                     load_damage_type_registry(self.cold.config.datapacks.as_deref());
-                self.datapack_tables =
-                    DatapackRuntimeTables::load(self.cold.config.datapacks.as_ref());
+                self.datapack_tables = datapack_tables;
                 let connections = self.levels.player_keys().copied().collect::<Vec<_>>();
                 let brewing_fuels = self.brewing_fuel_tag();
                 let utility_facts = self.utility_menu_facts();

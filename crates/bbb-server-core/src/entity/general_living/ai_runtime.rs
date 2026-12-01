@@ -150,16 +150,7 @@ pub(super) fn ai_step(
         {
             return false;
         }
-        let brain_effects = prepared.take_brain_effects();
         let post_step = prepared.take_post_step_actions();
-        if !crate::entity::ai::mob::brain_runtime::apply_brain_effects(
-            entity,
-            store,
-            level,
-            brain_effects,
-        ) {
-            return false;
-        }
         crate::entity::ai::mob::villager::hero::tick(entity, store, level);
         crate::entity::axolotl::after_ai(entity);
         let can_move =

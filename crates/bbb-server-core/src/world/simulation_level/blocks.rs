@@ -893,14 +893,7 @@ impl LevelCtx<'_, '_> {
     }
 
     pub(crate) fn block_entity_output_signal(&self, pos: BlockPos) -> i32 {
-        self.chunks
-            .block_entities()
-            .get(pos)
-            .and_then(crate::block_entity::BlockEntity::comparator)
-            .map_or(
-                0,
-                crate::block_entity::comparator::ComparatorBlockEntity::output_signal,
-            )
+        crate::redstone::SignalSourceReader::comparator_output(self.chunks, pos)
     }
 
     pub(crate) fn comparator_block_entity_output_signal(&self, pos: BlockPos) -> Option<i32> {
@@ -992,11 +985,7 @@ impl LevelCtx<'_, '_> {
     }
 
     pub(crate) fn jukebox_playing(&self, pos: BlockPos) -> bool {
-        self.chunks
-            .block_entities()
-            .get(pos)
-            .and_then(crate::block_entity::BlockEntity::jukebox)
-            .is_some_and(|jukebox| jukebox.song_player().is_playing())
+        crate::redstone::SignalSourceReader::jukebox_playing(self.chunks, pos)
     }
 
     /// Whether a shulker box lid has left the closed full-block shape.
@@ -1010,19 +999,11 @@ impl LevelCtx<'_, '_> {
     }
 
     pub(crate) fn shulker_box_open(&self, pos: BlockPos) -> bool {
-        self.chunks
-            .block_entities()
-            .get(pos)
-            .and_then(crate::block_entity::BlockEntity::shulker_box)
-            .is_some_and(crate::block_entity::shulker_box::ShulkerBoxBlockEntity::lid_moved)
+        crate::redstone::SignalSourceReader::shulker_open(self.chunks, pos)
     }
 
     pub(crate) fn chest_open_count(&self, pos: BlockPos) -> i32 {
-        self.chunks
-            .block_entities()
-            .get(pos)
-            .and_then(crate::block_entity::BlockEntity::chest)
-            .map_or(0, crate::block_entity::chest::ChestBlockEntity::open_count)
+        crate::redstone::SignalSourceReader::chest_open_count(self.chunks, pos)
     }
 
     pub(crate) fn container_openers_count(&self, pos: BlockPos) -> Option<i32> {

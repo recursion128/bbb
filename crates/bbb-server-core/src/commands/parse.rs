@@ -1015,10 +1015,8 @@ fn read_game_profile(
 
 /// `EntitySelectorParser.parse` (EntitySelectorParser.java:457-473).
 ///
-/// The grammar itself is the shared prefix parser
-/// (`bbb_protocol::parse_command_entity_selector_prefix_utf16`), which is the one
-/// implementation of the selector syntax in this workspace; only the selector
-/// letter and the refusals are read back here.
+/// Parses both bare names/UUIDs and `@<kind>[...]` option lists in a single
+/// pass via [`selector_options::read_options_with_registry`].
 pub(in crate::commands) fn read_selector_with_registry(
     command: &[u16],
     cursor: usize,
@@ -1027,29 +1025,31 @@ pub(in crate::commands) fn read_selector_with_registry(
 ) -> Result<(usize, Selector), ParseFailure> {
     let rest = &command[cursor..];
     if !rest.starts_with(&[64]) {
-        let Some(prefix) =
-            bbb_protocol::component::parse_command_entity_selector_prefix_utf16_with_registry(
-                rest,
-                content_registry,
-            )
-        else {
-            // `ERROR_INVALID_NAME_OR_UUID` (:273-276): an empty name, or one
-            // longer than sixteen characters, that is not a UUID either.
+        let Ok((consumed, name)) = read_command_string_value_utf16(rest, 0) else {
             return Err(ParseFailure {
                 message: translatable("argument.entity.invalid", Vec::new()),
                 cursor: Some(cursor),
             });
         };
+        let is_uuid = JavaString::with_utf8_units(name.units(), |word| {
+            bbb_protocol::parse_command_java_uuid(word).is_some()
+        })
+        .unwrap_or(false);
+        if !is_uuid && (name.units().is_empty() || name.units().len() > 16) {
+            // `ERROR_INVALID_NAME_OR_UUID` (EntitySelectorParser.java:273-276):
+            // an empty name, or one longer than sixteen characters, that is not
+            // a UUID either.
+            return Err(ParseFailure {
+                message: translatable("argument.entity.invalid", Vec::new()),
+                cursor: Some(cursor),
+            });
+        }
         return Ok((
-            cursor + prefix.consumed,
+            cursor + consumed,
             Selector {
-                form: SelectorForm::Named(
-                    read_command_string_value_utf16(rest, 0)
-                        .expect("the selector prefix accepted a name")
-                        .1,
-                ),
-                includes_entities: prefix.includes_entities,
-                self_selector: prefix.self_selector,
+                form: SelectorForm::Named(name),
+                includes_entities: is_uuid,
+                self_selector: false,
                 // A name carries no option list at all.
                 options: SelectorOptions::default(),
             },
@@ -1082,39 +1082,18 @@ pub(in crate::commands) fn read_selector_with_registry(
             cursor: Some(cursor + 1),
         });
     };
-    // `parseOptions` (:285-325) ahead of the shared parser, so a refusal is
-    // worded and placed the way vanilla raises it.
-    let options = selector_options::read_options_with_registry(rest, kind, content_registry)
+    let parsed = selector_options::read_options_with_registry(rest, kind, content_registry)
         .map_err(|failure| ParseFailure {
             message: failure.message,
             cursor: failure.offset.map(|offset| cursor + offset),
         })?;
-    let Some(prefix) =
-        bbb_protocol::component::parse_command_entity_selector_prefix_utf16_with_registry(
-            rest,
-            content_registry,
-        )
-    else {
-        // Only reachable where the two readers of the same grammar disagree;
-        // the `[` is the one position both agree the list starts at.
-        return Err(ParseFailure {
-            message: translatable("argument.entity.options.unterminated", Vec::new()),
-            cursor: Some(cursor + 2),
-        });
-    };
     Ok((
-        cursor + prefix.consumed,
+        cursor + parsed.consumed,
         Selector {
             form: SelectorForm::Kind(kind),
-            // The shared parser applies every `setIncludesEntities(false)` the
-            // options carry -- `type=player` (EntitySelectorOptions.java:296),
-            // `gamemode` (`:235`), `level` (`:123`) and a non-empty
-            // `advancements` map (`:450`) -- which is what
-            // `EntityArgument.parse` (:118-120) checks before it accepts a `@e`
-            // for a players-only argument.
-            includes_entities: prefix.includes_entities,
-            self_selector: prefix.self_selector,
-            options,
+            includes_entities: parsed.includes_entities,
+            self_selector: parsed.self_selector,
+            options: parsed.options,
         },
     ))
 }

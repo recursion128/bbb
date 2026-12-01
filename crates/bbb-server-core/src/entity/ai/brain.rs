@@ -165,17 +165,17 @@ impl Default for BrainTickContext {
 /// The brain's memory slots and the world for one tick: what Vanilla's
 /// `Sensor.doTick(ServerLevel level, E body)` and
 /// `Behavior` bodies read and write.
-pub struct BrainTick<'a> {
+pub struct BrainTick<'a, 'l, 'w> {
     memories: &'a mut FxHashMap<MemoryModuleType, MemorySlot>,
     activity: Activity,
-    world: &'a mut dyn BrainWorld,
+    world: BrainWorld<'a, 'l, 'w>,
 }
 
-impl<'a> BrainTick<'a> {
+impl<'a, 'l, 'w> BrainTick<'a, 'l, 'w> {
     fn new(
         memories: &'a mut FxHashMap<MemoryModuleType, MemorySlot>,
         activity: Activity,
-        world: &'a mut dyn BrainWorld,
+        world: BrainWorld<'a, 'l, 'w>,
     ) -> Self {
         Self {
             memories,
@@ -190,14 +190,13 @@ impl<'a> BrainTick<'a> {
     }
 
     /// The world and body half of the tick's arguments, to read.
-    pub fn world(&self) -> &dyn BrainWorld {
-        self.world
+    pub fn world(&self) -> &BrainWorld<'a, 'l, 'w> {
+        &self.world
     }
 
-    /// The same half, to act on: Vanilla's bodies reach their own mob, which a
-    /// stored brain cannot borrow between ticks.
-    pub fn world_mut(&mut self) -> &mut dyn BrainWorld {
-        self.world
+    /// The same half, to act on directly.
+    pub fn world_mut(&mut self) -> &mut BrainWorld<'a, 'l, 'w> {
+        &mut self.world
     }
 
     /// `Brain.getMemory`: a memory the brain never
@@ -319,7 +318,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
     /// `OneShot.trigger`, including its memory writes.
     fn trigger(
         &mut self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -334,7 +333,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
     /// from them here, so the context is mutable.
     fn extra_start_conditions(
         &mut self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         true
@@ -342,7 +341,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
 
     fn start(
         &mut self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
@@ -350,7 +349,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
 
     fn tick(
         &mut self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
@@ -360,7 +359,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
     /// `minDuration + nextInt(max - min + 1)`.
     fn start_duration(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         min_duration: i32,
         max_duration: i32,
@@ -376,7 +375,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
     /// so this hook carries the tick's random.
     fn stop(
         &mut self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
@@ -387,7 +386,7 @@ pub trait BehaviorHooks: Send + BehaviorHooksClone {
     /// aborted jump's cooldown through them
     fn can_still_use(
         &self,
-        _tick: &mut BrainTick<'_>,
+        _tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -521,7 +520,7 @@ impl Behavior {
 
     /// `Behavior.hasRequiredMemories`, which
     /// `Behavior.tryStart` asks first.
-    fn entry_conditions_met(&self, tick: &BrainTick<'_>) -> bool {
+    fn entry_conditions_met(&self, tick: &BrainTick<'_, '_, '_>) -> bool {
         self.entry_condition
             .iter()
             .all(|(memory_type, status)| tick.check_memory(*memory_type, *status))
@@ -529,7 +528,7 @@ impl Behavior {
 
     fn try_start(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) -> bool {
@@ -566,7 +565,7 @@ impl Behavior {
 
     fn tick_or_stop(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) {
@@ -595,7 +594,7 @@ impl Behavior {
 
     fn do_stop(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         context: &mut BrainTickContext,
         timestamp: i64,
     ) {
@@ -911,25 +910,17 @@ impl Brain {
     }
 
     // `Brain.tick`.
-    pub fn tick(&mut self, context: &mut BrainTickContext, world: &mut dyn BrainWorld) {
+    pub fn tick<'a, 'l: 'a, 'w: 'l>(
+        &mut self,
+        context: &mut BrainTickContext,
+        world: impl Into<BrainWorld<'a, 'l, 'w>>,
+    ) {
         self.forget_outdated_memories();
-        self.tick_sensors(world);
-        self.start_each_non_running_behavior(context, world);
-        self.tick_each_running_behavior(context, world);
-    }
-
-    fn forget_outdated_memories(&mut self) {
-        for slot in self.memories.values_mut() {
-            slot.tick();
-        }
-    }
-
-    // `Brain.tickSensors` over `Sensor.tick`
-    // the counter is decremented first, a scan that
-    // comes due is reset to the rate, and an expired counter keeps the sensor
-    // answered on every later tick.
-    fn tick_sensors(&mut self, world: &mut dyn BrainWorld) {
-        let mut tick = BrainTick::new(&mut self.memories, self.activity, world);
+        let timestamp = context.game_time();
+        let mut tick = BrainTick::new(&mut self.memories, self.activity, world.into());
+        // `Brain.tickSensors` over `Sensor.tick`: the counter is decremented
+        // first, a scan that comes due is reset to the rate, and an expired
+        // counter keeps the sensor answered on every later tick.
         for entry in &mut self.sensors {
             entry.time_to_tick -= 1;
             if entry.time_to_tick <= 0 {
@@ -938,15 +929,6 @@ impl Brain {
                 entry.sensor_type.do_tick(&mut tick);
             }
         }
-    }
-
-    fn start_each_non_running_behavior(
-        &mut self,
-        context: &mut BrainTickContext,
-        world: &mut dyn BrainWorld,
-    ) {
-        let timestamp = context.game_time();
-        let mut tick = BrainTick::new(&mut self.memories, self.activity, world);
         for ((_, activity), behaviors) in &mut self.available_behaviors {
             if !tick.is_active(*activity) {
                 continue;
@@ -957,19 +939,16 @@ impl Brain {
                 }
             }
         }
-    }
-
-    fn tick_each_running_behavior(
-        &mut self,
-        context: &mut BrainTickContext,
-        world: &mut dyn BrainWorld,
-    ) {
-        let timestamp = context.game_time();
-        let mut tick = BrainTick::new(&mut self.memories, self.activity, world);
         for behavior in self.available_behaviors.values_mut().flatten() {
             if behavior.status() == BehaviorStatus::Running {
                 behavior.tick_or_stop(&mut tick, context, timestamp);
             }
+        }
+    }
+
+    fn forget_outdated_memories(&mut self) {
+        for slot in self.memories.values_mut() {
+            slot.tick();
         }
     }
 

@@ -17,7 +17,7 @@ struct SetLookAndInteract {
 impl BehaviorHooks for SetLookAndInteract {
     fn trigger(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -95,7 +95,7 @@ const CYCLE_TICKS: i32 = 40;
 
 impl ShowTradesToPlayer {
     /// `checkExtraStartConditions`.
-    fn target(tick: &BrainTick<'_>) -> Option<i32> {
+    fn target(tick: &BrainTick<'_, '_, '_>) -> Option<i32> {
         let target = tick.memory_entity(MemoryModuleType::InteractionTarget)?;
         let facts = tick.world().entity_facts(target)?;
         let body = tick.world().body();
@@ -110,23 +110,23 @@ impl ShowTradesToPlayer {
         .then_some(target)
     }
 
-    fn look_at(tick: &mut BrainTick<'_>, target: i32) {
+    fn look_at(tick: &mut BrainTick<'_, '_, '_>, target: i32) {
         tick.set_memory_value(
             MemoryModuleType::LookTarget,
             MemoryValue::EntityTracker(target),
         );
     }
 
-    fn hold(tick: &mut BrainTick<'_>, held: VillagerHeldItem) {
+    fn hold(tick: &mut BrainTick<'_, '_, '_>, held: VillagerHeldItem) {
         tick.world_mut()
-            .queue_effect(BrainWorldEffect::VillagerHeldItem(held));
+            .apply_effect(BrainWorldEffect::VillagerHeldItem(held));
     }
 }
 
 impl BehaviorHooks for ShowTradesToPlayer {
     fn extra_start_conditions(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
     ) -> bool {
         Self::target(tick).is_some()
@@ -134,7 +134,7 @@ impl BehaviorHooks for ShowTradesToPlayer {
 
     fn can_still_use(
         &self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) -> bool {
@@ -143,7 +143,7 @@ impl BehaviorHooks for ShowTradesToPlayer {
 
     fn start(
         &mut self,
-        tick: &mut BrainTick<'_>,
+        tick: &mut BrainTick<'_, '_, '_>,
         _context: &mut BrainTickContext,
         _timestamp: i64,
     ) {
@@ -156,7 +156,7 @@ impl BehaviorHooks for ShowTradesToPlayer {
         };
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         let Some(target) = tick.memory_entity(MemoryModuleType::InteractionTarget) else {
             return;
         };
@@ -200,7 +200,7 @@ impl BehaviorHooks for ShowTradesToPlayer {
         self.look_time -= 1;
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
         tick.erase_memory(MemoryModuleType::InteractionTarget);
         Self::hold(tick, VillagerHeldItem::Clear);
         self.player_item = None;

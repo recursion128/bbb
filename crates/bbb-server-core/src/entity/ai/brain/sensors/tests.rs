@@ -14,7 +14,7 @@ fn tick_one_scan(
 ) {
     for _ in 0..DEFAULT_SCAN_RATE {
         context.game_time += 1;
-        brain.tick(context, world);
+        brain.tick(context, &mut *world);
     }
 }
 

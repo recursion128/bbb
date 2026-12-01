@@ -389,19 +389,9 @@ fn broadcast_event(store: &mut EntityStore, entity_id: i32, event_id: i8) {
 // `VillagerMakeLove.takeVacantBed` (`VillagerMakeLove.java:92-99`).
 fn take_child_bed(
     body: &Entity,
-    store: &EntityStore,
     level: &mut LevelCtx<'_, '_>,
+    can_reach_bed: impl Fn(&mut LevelCtx<'_, '_>, BlockPos, i32, f32) -> Option<bool>,
 ) -> Option<[i32; 3]> {
-    let (malus, inherited) = store.effective_pathfinding_malus_with_provenance(body, level)?;
-    let runtime = store.mob_ai(body.id())?;
-    let pathing = crate::entity::ai::mob::navigation::MobPathingSnapshot::from_entity(
-        body,
-        runtime.has_target(),
-        store.vehicle(body.id()).is_some(),
-        store.difficulty(),
-        malus,
-    )?
-    .with_inherited_malus(inherited);
     let max_path_length = (body
         .living()?
         .attribute_value(bbb_protocol::attribute_types::VANILLA_ATTRIBUTE_FOLLOW_RANGE_ID)
@@ -425,9 +415,8 @@ fn take_child_bed(
     });
     candidates.into_iter().find_map(|record| {
         let [x, y, z] = record.pos;
-        (runtime.ground_path_reaches(
+        (can_reach_bed(
             level,
-            pathing,
             BlockPos { x, y, z },
             home.valid_range,
             max_path_length,
@@ -478,6 +467,7 @@ pub(crate) fn give_birth(
     level: &mut LevelCtx<'_, '_>,
     partner_id: i32,
     random: &crate::random::GameRandom,
+    can_reach_bed: impl Fn(&mut LevelCtx<'_, '_>, BlockPos, i32, f32) -> Option<bool>,
 ) {
     let Some(partner_type) = store
         .get(partner_id)
@@ -490,7 +480,7 @@ pub(crate) fn give_birth(
     if let Some(partner) = store.get_mut(partner_id) {
         eat_and_digest_food(partner);
     }
-    let bed = take_child_bed(body, store, level);
+    let bed = take_child_bed(body, level, can_reach_bed);
     let Some(bed) = bed else {
         broadcast_event(store, partner_id, ANGRY_EVENT);
         broadcast_event(store, body.id(), ANGRY_EVENT);

@@ -124,7 +124,7 @@ pub(crate) const FROG_MEMORY_MODULES: &[MemoryModuleType] = &[
 ];
 
 /// `Frog.canEat`: slime food must have actual size one.
-pub fn can_eat(world: &dyn BrainWorld, facts: &BrainEntityFacts) -> bool {
+pub fn can_eat(world: &BrainWorld<'_, '_, '_>, facts: &BrainEntityFacts) -> bool {
     if facts.slime_size.is_some_and(|size| size != 1) {
         return false;
     }

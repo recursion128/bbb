@@ -28,15 +28,12 @@ use crate::block_behavior::{
 use crate::block_behavior::{
     default_block_state_id, get_state_for_placement_override, state_is_block,
 };
-use crate::block_entity::chest::ChestBlockEntity;
-use crate::block_entity::comparator::ComparatorBlockEntity;
-use crate::block_entity::BlockEntity;
 use crate::block_getter::BlockTags;
 use crate::chunk::ChunkStore;
 use crate::connection::ConnectionId;
 use crate::entity::store::{EntityBodyReadView, EntityStore};
 use crate::fluid::{above, with_property};
-use crate::redstone::SignalSources;
+use crate::redstone::{BorrowedChunkSignalSources, SignalSources};
 use crate::world::simulation_level::placement_raw_brightness;
 use crate::world::{is_in_world_bounds, LevelId, ServerLevel, ServerWorld, WorldEvent};
 use bbb_server_types::block_queries::{
@@ -53,68 +50,6 @@ fn placement_block_state(chunks: &mut ChunkStore, pos: BlockPos) -> i32 {
     chunks.get_block_state(pos.x, pos.y, pos.z).unwrap_or(air)
 }
 
-struct PlacementSignalSources<'a, 'c>(&'a RefCell<&'c mut ChunkStore>);
-
-impl crate::redstone::SignalSourceReader for PlacementSignalSources<'_, '_> {
-    fn comparator_output(&self, pos: BlockPos) -> i32 {
-        self.0
-            .borrow()
-            .block_entities()
-            .get(pos)
-            .and_then(BlockEntity::comparator)
-            .map_or(0, ComparatorBlockEntity::output_signal)
-    }
-
-    fn chest_open_count(&self, pos: BlockPos) -> i32 {
-        self.0
-            .borrow()
-            .block_entities()
-            .get(pos)
-            .and_then(BlockEntity::chest)
-            .map_or(0, ChestBlockEntity::open_count)
-    }
-
-    fn jukebox_playing(&self, pos: BlockPos) -> bool {
-        self.0
-            .borrow()
-            .block_entities()
-            .get(pos)
-            .and_then(BlockEntity::jukebox)
-            .is_some_and(|jukebox| jukebox.song_player().is_playing())
-    }
-
-    fn shulker_open(&self, pos: BlockPos) -> bool {
-        self.0
-            .borrow()
-            .block_entities()
-            .get(pos)
-            .and_then(BlockEntity::shulker_box)
-            .is_some_and(crate::block_entity::shulker_box::ShulkerBoxBlockEntity::lid_moved)
-    }
-
-    fn is_redstone_conductor(&self, state: i32) -> bool {
-        let chunks = self.0.borrow();
-        crate::redstone::is_redstone_conductor_with_registry(state, chunks.content_registry())
-    }
-
-    fn support_face(
-        &self,
-        state: i32,
-        pos: BlockPos,
-        direction: Direction,
-        support_type: bbb_protocol::block_state_types::VanillaBlockSupportType,
-    ) -> bool {
-        let chunks = self.0.borrow();
-        bbb_server_types::block_queries::face_sturdy_at_with_registry(
-            state,
-            pos,
-            direction,
-            support_type,
-            chunks.content_registry(),
-        )
-    }
-}
-
 /// Placement reads signals through the same block-entity sources as the tick,
 /// and the light through the stored light layers.
 fn with_placement_signals<R>(
@@ -124,7 +59,7 @@ fn with_placement_signals<R>(
     let chunks = RefCell::new(chunks);
     let brightness =
         |at: BlockPos, sky_darkening| placement_raw_brightness(&chunks.borrow(), at, sky_darkening);
-    let sources = PlacementSignalSources(&chunks);
+    let sources = BorrowedChunkSignalSources::new(&chunks);
     let mut read = |at: BlockPos| placement_block_state(&mut chunks.borrow_mut(), at);
     body(&mut read, &brightness, SignalSources::new(&sources))
 }

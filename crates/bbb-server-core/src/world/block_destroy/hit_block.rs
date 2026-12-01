@@ -144,14 +144,7 @@ impl ServerWorld {
             let Some(row) = table.get(&enchantment_id) else {
                 continue;
             };
-            let effects = match &row.hit_block {
-                Ok(effects) => effects,
-                Err(detail) => {
-                    tracing::warn!("{detail}");
-                    continue;
-                }
-            };
-            for effect in effects {
+            for effect in &row.hit_block {
                 let matched = match &effect.requirements {
                     None => Ok(true),
                     Some(requirements) => self.enchantment_entity_requirements_match(

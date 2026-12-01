@@ -219,26 +219,24 @@ impl BrainBodyFacts {
 /// body's effect list for (`LivingEntity.java:2338-2340`).
 const JUMP_BOOST_EFFECT: &str = "minecraft:jump_boost";
 
-/// The body, the level, the navigation and the tick's effect buffer one brain
-/// tick reaches, which is the `ServerLevel level, E body` pair Vanilla hands
-/// every sensor and behaviour split into the pieces a stored brain cannot hold
-/// between ticks.
-struct MobBrainWorld<'a, 'l, 'w> {
-    body: &'a BrainBodyFacts,
-    body_entity: &'a crate::entity::Entity,
-    passengers: &'a [i32],
+/// The body, the level, the navigation and the tick's live world borrows one
+/// brain tick reaches, matching Vanilla's `(ServerLevel level, E body)` pair.
+pub(crate) struct MobBrainWorld<'a, 'l, 'w> {
+    body: &'a mut BrainBodyFacts,
+    body_entity: &'a mut crate::entity::Entity,
     sensing: &'a Sensing,
     mob: MobPathingSnapshot,
     effective_malus: std::cell::Cell<PathfindingMalus>,
-    own_malus: std::cell::Cell<PathfindingMalus>,
-    entities: &'a crate::entity::EntityStore,
+    own_malus: &'a std::cell::Cell<PathfindingMalus>,
+    entities: &'a mut crate::entity::EntityStore,
     level: &'a mut LevelCtx<'l, 'w>,
     navigation: &'a mut MobNavigation,
     prepared_path: Option<GroundPath>,
     tongue_target: &'a mut Option<i32>,
     look_request: &'a mut Option<Vec3d>,
     jump_request: &'a mut bool,
-    effects: &'a mut Vec<BrainWorldEffect>,
+    self_memory_writes: &'a mut Vec<(MemoryModuleType, Option<MemoryValue>)>,
+    aborted: &'a mut bool,
 }
 
 impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
@@ -289,20 +287,22 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
     }
 }
 
-impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
-    fn game_time(&self) -> i64 {
+impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
+    pub(crate) fn game_time(&self) -> i64 {
         self.level.game_time()
     }
 
-    fn body(&self) -> &BrainBodyFacts {
+    pub(crate) fn body(&self) -> &BrainBodyFacts {
         self.body
     }
 
-    fn body_has_passenger(&self, entity_id: i32) -> bool {
-        self.passengers.contains(&entity_id)
+    pub(crate) fn body_has_passenger(&self, entity_id: i32) -> bool {
+        self.entities
+            .passengers(self.body.entity_id)
+            .contains(&entity_id)
     }
 
-    fn entity_breed_facts(&self, entity_id: i32) -> Option<crate::entity::ai::BrainBreedFacts> {
+    pub(crate) fn entity_breed_facts(&self, entity_id: i32) -> Option<crate::entity::ai::BrainBreedFacts> {
         let entity = self.entities.get(entity_id)?;
         let crate::entity::EntityData::GeneralLiving(data) = entity.data() else {
             return None;
@@ -318,7 +318,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         })
     }
 
-    fn body_can_attack(&self, entity_id: i32) -> bool {
+    pub(crate) fn body_can_attack(&self, entity_id: i32) -> bool {
         let targets = self.targets();
         let Some(target) = targets.facts(entity_id) else {
             return false;
@@ -326,17 +326,17 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         conditions::can_attack(self.body.difficulty_peaceful, &targets.body(), &target)
     }
 
-    fn damage_type_in_tag(&self, damage_type: &str, tag_id: &str) -> bool {
+    pub(crate) fn damage_type_in_tag(&self, damage_type: &str, tag_id: &str) -> bool {
         self.level
             .registry_tag_membership("minecraft:damage_type", tag_id, damage_type)
     }
 
-    fn entity_type_in_tag(&self, entity_resource_id: &str, tag_id: &str) -> bool {
+    pub(crate) fn entity_type_in_tag(&self, entity_resource_id: &str, tag_id: &str) -> bool {
         self.level
             .registry_tag_membership("minecraft:entity_type", tag_id, entity_resource_id)
     }
 
-    fn item_in_tag(&self, item_type_id: i32, tag_id: &str) -> bool {
+    pub(crate) fn item_in_tag(&self, item_type_id: i32, tag_id: &str) -> bool {
         let Some(item) = bbb_protocol::item_types::vanilla_item_type(item_type_id) else {
             return false;
         };
@@ -344,12 +344,12 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             .registry_tag_membership("minecraft:item", tag_id, item.resource_id)
     }
 
-    fn entity_facts(&self, entity_id: i32) -> Option<BrainEntityFacts> {
+    pub(crate) fn entity_facts(&self, entity_id: i32) -> Option<BrainEntityFacts> {
         self.facts(entity_id)
     }
 
-    fn nearest_living_entities(&self, range: f64) -> Vec<i32> {
-        let body = self.body;
+    pub(crate) fn nearest_living_entities(&self, range: f64) -> Vec<i32> {
+        let body = &*self.body;
         let area = body.bounding_box.inflate(range, range, range);
         let mut nearby: Vec<(f64, i32)> = self
             .entities
@@ -381,7 +381,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         nearby.into_iter().map(|(_, entity_id)| entity_id).collect()
     }
 
-    fn nearest_players(&self, range: f64) -> Vec<i32> {
+    pub(crate) fn nearest_players(&self, range: f64) -> Vec<i32> {
         let mut players: Vec<(f64, i32)> = self
             .players_in_box_around(range)
             .filter(|(distance, _)| *distance < range * range)
@@ -394,7 +394,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             .collect()
     }
 
-    fn players_within(&self, range: f64) -> Vec<BrainPlayer> {
+    pub(crate) fn players_within(&self, range: f64) -> Vec<BrainPlayer> {
         let mut players: Vec<(f64, BrainPlayer)> = self
             .players_in_box_around(range)
             .map(|(distance, player)| {
@@ -412,7 +412,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         players.into_iter().map(|(_, player)| player).collect()
     }
 
-    fn targeting_test(&self, test: EntityTargetingTest) -> bool {
+    pub(crate) fn targeting_test(&self, test: EntityTargetingTest) -> bool {
         let targets = self.targets();
         let Some(target) = targets.facts(test.entity_id) else {
             return false;
@@ -431,7 +431,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             && (test.ignore_line_of_sight || target.line_of_sight())
     }
 
-    fn entity_distance_to_sqr(&self, entity_id: i32) -> Option<f64> {
+    pub(crate) fn entity_distance_to_sqr(&self, entity_id: i32) -> Option<f64> {
         let facts = self.facts(entity_id)?;
         let dx = self.body.position.x - facts.position.x;
         let dy = self.body.position.y - facts.position.y;
@@ -439,7 +439,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         Some(dx * dx + dy * dy + dz * dz)
     }
 
-    fn body_path_distance_to(&self, entity_id: i32, reach_range: i32) -> Option<f32> {
+    pub(crate) fn body_path_distance_to(&self, entity_id: i32, reach_range: i32) -> Option<f32> {
         let facts = self.facts(entity_id)?;
         let path = self.navigation.create_path_to(
             self.level,
@@ -454,7 +454,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         Some(path.distance_to_target())
     }
 
-    fn body_prepare_path(&mut self, pos: BlockPos, reach_range: i32) -> Option<MemoryPath> {
+    pub(crate) fn body_prepare_path(&mut self, pos: BlockPos, reach_range: i32) -> Option<MemoryPath> {
         let mob = self.pathing_snapshot();
         self.prepared_path = self.navigation.create_path(
             self.level,
@@ -467,7 +467,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         self.prepared_path.as_ref().map(memory_path)
     }
 
-    fn body_start_prepared_path(&mut self, speed_modifier: f32) {
+    pub(crate) fn body_start_prepared_path(&mut self, speed_modifier: f32) {
         if let Some(path) = self.prepared_path.take() {
             let mob = self.pathing_snapshot();
             let _ = self
@@ -476,7 +476,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         }
     }
 
-    fn body_default_random_pos_towards(
+    pub(crate) fn body_default_random_pos_towards(
         &mut self,
         random: &GameRandom,
         horizontal_dist: i32,
@@ -496,26 +496,26 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    fn body_path(&self) -> Option<MemoryPath> {
+    pub(crate) fn body_path(&self) -> Option<MemoryPath> {
         let path = self.navigation.path()?;
         Some(memory_path(path))
     }
 
-    fn body_navigation_is_done(&self) -> bool {
+    pub(crate) fn body_navigation_is_done(&self) -> bool {
         self.navigation
             .path()
             .is_none_or(crate::entity::ai::mob::navigation::GroundPath::is_done)
     }
 
-    fn body_navigation_is_stuck(&self) -> bool {
+    pub(crate) fn body_navigation_is_stuck(&self) -> bool {
         self.navigation.is_stuck()
     }
 
-    fn body_pathfinding_malus(&self, path_type: crate::entity::GroundPathType) -> f32 {
+    pub(crate) fn body_pathfinding_malus(&self, path_type: crate::entity::GroundPathType) -> f32 {
         self.effective_malus.get().get(path_type)
     }
 
-    fn body_can_fit_at(&self, area: bbb_server_types::geometry::Aabb) -> bool {
+    pub(crate) fn body_can_fit_at(&self, area: bbb_server_types::geometry::Aabb) -> bool {
         !bbb_server_types::geometry::collect_block_collisions_with_moving_pistons(
             area,
             |pos| self.level.is_moving_piston_at(pos).unwrap_or(true),
@@ -525,7 +525,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         .any(|(_, shape)| shape.intersects(area))
     }
 
-    fn body_path_reaches(
+    pub(crate) fn body_path_reaches(
         &self,
         pos: BlockPos,
         reach_range: i32,
@@ -544,7 +544,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         Some(path.reached())
     }
 
-    fn body_path_to_pois(
+    pub(crate) fn body_path_to_pois(
         &self,
         positions: &[BlockPos],
         reach_range: i32,
@@ -563,15 +563,15 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         Some((path.target(), path.reached()))
     }
 
-    fn look_at(&mut self, position: Vec3d) {
+    pub(crate) fn look_at(&mut self, position: Vec3d) {
         *self.look_request = Some(position);
     }
 
-    fn request_body_jump(&mut self) {
+    pub(crate) fn request_body_jump(&mut self) {
         *self.jump_request = true;
     }
 
-    fn body_land_random_pos(
+    pub(crate) fn body_land_random_pos(
         &mut self,
         random: &GameRandom,
         horizontal_dist: i32,
@@ -587,7 +587,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    fn body_has_no_blocks_above(&mut self) -> bool {
+    pub(crate) fn body_has_no_blocks_above(&mut self) -> bool {
         super::villager::raid::has_no_blocks_above(
             self.level,
             self.body.block_position,
@@ -595,7 +595,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    fn body_outdoor_position(&mut self, random: &GameRandom) -> Option<Vec3d> {
+    pub(crate) fn body_outdoor_position(&mut self, random: &GameRandom) -> Option<Vec3d> {
         let at = self.body.block_position;
         if self.level.can_see_sky(at) {
             return None;
@@ -616,16 +616,16 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         })
     }
 
-    fn body_swim_target_pos(&mut self, random: &GameRandom) -> Option<Option<Vec3d>> {
+    pub(crate) fn body_swim_target_pos(&mut self, random: &GameRandom) -> Option<Option<Vec3d>> {
         let mob = RandomPosMob::of(self.body_entity, self.effective_malus.get());
         crate::entity::ai::mob::random_pos::swim_target_pos(self.level, random, mob)
     }
 
-    fn level_random_next_int(&mut self, bound: i32) -> i32 {
+    pub(crate) fn level_random_next_int(&mut self, bound: i32) -> i32 {
         self.level.level_random().next_int(bound)
     }
 
-    fn body_closest_water(
+    pub(crate) fn body_closest_water(
         &mut self,
         horizontal_dist: i32,
         vertical_dist: i32,
@@ -640,36 +640,290 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    fn block_facts(&self, pos: BlockPos) -> Option<BrainBlockFacts> {
+    pub(crate) fn block_facts(&self, pos: BlockPos) -> Option<BrainBlockFacts> {
         block_facts_at(self.level, pos)
     }
 
-    fn block_path_type(&self, pos: BlockPos) -> Option<crate::entity::GroundPathType> {
+    pub(crate) fn block_path_type(&self, pos: BlockPos) -> Option<crate::entity::GroundPathType> {
         crate::entity::ai::mob::navigation::walk_path_type(self.level, pos)
     }
 
-    fn tongue_target(&self) -> Option<i32> {
+    pub(crate) fn tongue_target(&self) -> Option<i32> {
         self.tongue_target
             .filter(|entity_id| self.entities.get(*entity_id).is_some())
     }
 
-    fn set_tongue_target(&mut self, entity_id: Option<i32>) {
+    pub(crate) fn set_tongue_target(&mut self, entity_id: Option<i32>) {
         *self.tongue_target = entity_id;
     }
 
-    fn stop_body_navigation(&mut self) {
+    pub(crate) fn stop_body_navigation(&mut self) {
         self.navigation.stop();
     }
 
-    fn queue_effect(&mut self, effect: BrainWorldEffect) {
-        self.effects.push(effect);
+    pub(crate) fn apply_effect(&mut self, effect: BrainWorldEffect) {
+        let entity = &mut *self.body_entity;
+        let store = &mut *self.entities;
+        let level = &mut *self.level;
+        match effect {
+            BrainWorldEffect::SetPose { pose_id } => {
+                if entity
+                    .set_pose_id_with_level(pose_id, level, Some(&mut *store))
+                    .is_none()
+                {
+                    *self.aborted = true;
+                } else {
+                    self.body.pose_id = entity.pose_id();
+                    self.body.eye_height = entity.eye_height();
+                    self.body.bounding_box = entity.bounding_box();
+                }
+            }
+            BrainWorldEffect::PlayBodySound {
+                resource_id,
+                source,
+                volume,
+                pitch,
+            } => {
+                store.play_sound_from_entity_at(
+                    entity.id(),
+                    entity.position(),
+                    resource_id,
+                    source,
+                    volume,
+                    pitch,
+                );
+            }
+            BrainWorldEffect::SetDeltaMovement {
+                entity_id,
+                movement,
+            } => {
+                if let Some(target) = store.get_mut(entity_id) {
+                    if target.delta_movement() != movement {
+                        target.set_delta_movement(movement);
+                        target.set_needs_sync(true);
+                    }
+                }
+            }
+            BrainWorldEffect::HurtEntity {
+                target_id,
+                damage_type,
+                amount,
+                remove_if_killed,
+            } => {
+                let Some(hurted) =
+                    hurt_entity_from_body(entity, store, level, target_id, damage_type, amount)
+                else {
+                    *self.aborted = true;
+                    return;
+                };
+                if remove_if_killed
+                    && store
+                        .get(target_id)
+                        .is_some_and(|target| !entity_is_alive(target))
+                {
+                    store.remove(target_id, crate::entity::RemovalReason::Killed);
+                }
+                if hurted {
+                    queue_post_attack(entity, level, target_id, damage_type);
+                }
+            }
+            BrainWorldEffect::SwingMainHand => {
+                let hand = bbb_protocol::packets::InteractionHand::MainHand;
+                if entity.living_mut().is_some_and(|living| living.swing(hand)) {
+                    level.entity_animation(entity.id(), hand);
+                }
+            }
+            BrainWorldEffect::MeleeAttack { target_id } => {
+                if !super::melee::do_hurt_target(entity, store, level, target_id) {
+                    *self.aborted = true;
+                }
+            }
+            BrainWorldEffect::SetMobBrainMemory {
+                entity_id,
+                memory_type,
+                value,
+            } => {
+                if entity_id == entity.id() {
+                    self.self_memory_writes.push((memory_type, value));
+                } else {
+                    store.set_mob_brain_memory(entity_id, None, memory_type, value);
+                }
+            }
+            BrainWorldEffect::SpawnChildFromBreeding { partner_id } => {
+                let random = store.random().clone();
+                if !crate::entity::animal_breeding::spawn_child_from_breeding(
+                    entity, store, level, partner_id, &random,
+                ) {
+                    *self.aborted = true;
+                }
+            }
+            BrainWorldEffect::SetBodyDeltaMovement { movement } => {
+                entity.set_delta_movement(movement);
+                self.body.delta_movement = movement;
+            }
+            BrainWorldEffect::SetBodyYRot { y_rot } => {
+                entity.set_rot(y_rot, entity.x_rot());
+            }
+            BrainWorldEffect::SetBodyDiscardFriction { discard } => {
+                entity.set_discard_friction(discard);
+            }
+            BrainWorldEffect::BodyEntityEvent { event_id } => {
+                if matches!(event_id, 58 | 59) {
+                    crate::entity::goat::set_lowering_head(entity, event_id == 58);
+                }
+                store.broadcast_to_tracking(
+                    entity.id(),
+                    crate::connection::ClientboundPlayPacket::EntityEvent(
+                        bbb_protocol::packets::EntityEvent {
+                            entity_id: entity.id(),
+                            event_id,
+                        },
+                    ),
+                );
+            }
+            BrainWorldEffect::SetVillagerProfession { profession } => {
+                crate::entity::general_living::set_villager_profession(entity, profession);
+                if let Some(villager) = &mut self.body.villager {
+                    villager.profession = profession;
+                }
+                store.queue_command(crate::entity::EntityCommand::Villager(
+                    crate::entity::villager::PendingVillagerAction::GenerateOffers {
+                        entity_id: entity.id(),
+                    },
+                ));
+            }
+            BrainWorldEffect::VillagerWorkedAtPoi { job_site } => {
+                villager::worked_at_poi(entity, store, level.game_time(), level.overworld_day());
+                crate::entity::villager_life::use_composter(entity, store, level, job_site);
+            }
+            BrainWorldEffect::EntityEvent {
+                entity_id,
+                event_id,
+            } => {
+                store.broadcast_to_tracking(
+                    entity_id,
+                    crate::connection::ClientboundPlayPacket::EntityEvent(
+                        bbb_protocol::packets::EntityEvent {
+                            entity_id,
+                            event_id,
+                        },
+                    ),
+                );
+            }
+            BrainWorldEffect::VillagerGiveBirth { partner_id } => {
+                let random = store.random().clone();
+                let pathing = self.mob.with_malus(self.effective_malus.get());
+                let navigation = &*self.navigation;
+                crate::entity::villager_life::give_birth(
+                    entity,
+                    store,
+                    level,
+                    partner_id,
+                    &random,
+                    |level, pos, reach_range, max_path_length| {
+                        let MobNavigation::Ground(navigation) = navigation else {
+                            return None;
+                        };
+                        navigation
+                            .create_path_to(level, pathing, pos, reach_range, Some(max_path_length))
+                            .map(|path| path.reached())
+                    },
+                );
+            }
+            BrainWorldEffect::VillagerFarmAt { pos } => {
+                crate::entity::villager_life::farm_at(entity, level, pos);
+            }
+            BrainWorldEffect::VillagerBonemealAt { pos } => {
+                crate::entity::villager_life::bonemeal_at(entity, level, pos);
+            }
+            BrainWorldEffect::VillagerHeldItem(held) => {
+                crate::entity::villager_life::set_held_item(entity, held);
+            }
+            BrainWorldEffect::VillagerSpawnGolem { needed } => {
+                store.queue_command(crate::entity::EntityCommand::Villager(
+                    crate::entity::villager::PendingVillagerAction::SpawnGolemIfNeeded {
+                        entity_id: entity.id(),
+                        needed,
+                    },
+                ));
+            }
+            BrainWorldEffect::TradeWithVillager { target_id } => {
+                let random = store.random().clone();
+                if crate::entity::villager_life::gossip(
+                    entity,
+                    store,
+                    target_id,
+                    level.game_time(),
+                    &random,
+                ) {
+                    store.queue_command(crate::entity::EntityCommand::Villager(
+                        crate::entity::villager::PendingVillagerAction::SpawnGolemIfNeeded {
+                            entity_id: entity.id(),
+                            needed: 5,
+                        },
+                    ));
+                }
+                crate::entity::villager_life::trade_with_villager(entity, store, target_id);
+            }
+            BrainWorldEffect::StartSleeping { pos } => {
+                if crate::entity::living::start_sleeping(entity, store, level, pos).is_none() {
+                    *self.aborted = true;
+                } else {
+                    self.body.position = entity.position();
+                    self.body.block_position = entity.block_position();
+                    self.body.bounding_box = entity.bounding_box();
+                    self.body.pose_id = entity.pose_id();
+                    if let Some(villager) = &mut self.body.villager {
+                        villager.sleeping = entity.sleeping_pos().is_some();
+                    }
+                }
+            }
+            BrainWorldEffect::StopSleeping => {
+                if entity.sleeping_pos().is_some() {
+                    if level
+                        .stop_sleeping(
+                            crate::entity::level::EntityBlockContext::new(Some(&mut *store), None),
+                            entity,
+                        )
+                        .is_none()
+                    {
+                        *self.aborted = true;
+                    } else {
+                        self.body.position = entity.position();
+                        self.body.block_position = entity.block_position();
+                        self.body.bounding_box = entity.bounding_box();
+                        self.body.pose_id = entity.pose_id();
+                        if let Some(villager) = &mut self.body.villager {
+                            villager.sleeping = entity.sleeping_pos().is_some();
+                        }
+                    }
+                }
+            }
+            BrainWorldEffect::PlaceBlock {
+                pos,
+                block_state_id,
+            } => {
+                let _ = level.set_entity_block(
+                    crate::entity::level::EntityBlockContext::new(Some(&mut *store), Some(entity)),
+                    pos,
+                    block_state_id,
+                    crate::fluid::SET_BLOCK_UPDATE_ALL,
+                );
+                level.game_event_with_state(
+                    crate::level_event::VanillaGameEvent::BLOCK_PLACE,
+                    pos,
+                    Some(entity.id()),
+                    Some(block_state_id),
+                );
+            }
+        }
     }
 
-    fn dimension(&self) -> &str {
+    pub(crate) fn dimension(&self) -> &str {
         self.level.dimension_key().as_str()
     }
 
-    fn job_site_candidates(
+    pub(crate) fn job_site_candidates(
         &mut self,
         center: BlockPos,
         radius: i32,
@@ -713,14 +967,14 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             .collect()
     }
 
-    fn poi_type_at(&mut self, pos: BlockPos) -> Option<&'static str> {
+    pub(crate) fn poi_type_at(&mut self, pos: BlockPos) -> Option<&'static str> {
         self.level
             .poi_mut()
             .record([pos.x, pos.y, pos.z])
             .map(|record| record.type_id)
     }
 
-    fn poi_is_acquirable_job_site(&self, type_id: &str) -> bool {
+    pub(crate) fn poi_is_acquirable_job_site(&self, type_id: &str) -> bool {
         self.level.registry_tag_membership(
             "minecraft:point_of_interest_type",
             "minecraft:acquirable_job_site",
@@ -728,15 +982,15 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    fn poi_take(&mut self, pos: BlockPos) -> bool {
+    pub(crate) fn poi_take(&mut self, pos: BlockPos) -> bool {
         self.level.poi_mut().acquire_ticket([pos.x, pos.y, pos.z])
     }
 
-    fn poi_release(&mut self, pos: BlockPos) {
+    pub(crate) fn poi_release(&mut self, pos: BlockPos) {
         self.level.poi_mut().release_ticket([pos.x, pos.y, pos.z]);
     }
 
-    fn bed_occupied(&self, pos: BlockPos) -> Option<bool> {
+    pub(crate) fn bed_occupied(&self, pos: BlockPos) -> Option<bool> {
         let state = self.level.block_state_checked(pos)?;
         if !crate::block_behavior::bed::is_bed(state) {
             return None;
@@ -744,17 +998,17 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         bbb_server_types::block_queries::bool_property(state, "occupied")
     }
 
-    fn mob_griefing(&self) -> bool {
+    pub(crate) fn mob_griefing(&self) -> bool {
         self.level.mob_griefing()
     }
 
-    fn villager_can_breed(&self, entity_id: i32) -> bool {
+    pub(crate) fn villager_can_breed(&self, entity_id: i32) -> bool {
         self.entities
             .get(entity_id)
             .is_some_and(crate::entity::villager_life::can_breed)
     }
 
-    fn farm_cell(&self, pos: BlockPos) -> crate::entity::ai::FarmCell {
+    pub(crate) fn farm_cell(&self, pos: BlockPos) -> crate::entity::ai::FarmCell {
         use crate::entity::ai::FarmCell;
         let Some(state) = self.level.block_state_checked(pos) else {
             return FarmCell::Other;
@@ -780,7 +1034,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         }
     }
 
-    fn farmland_around(&self, center: BlockPos) -> Vec<BlockPos> {
+    pub(crate) fn farmland_around(&self, center: BlockPos) -> Vec<BlockPos> {
         let mut farmland = Vec::new();
         for x in -4..=4 {
             for y in -2..=2 {
@@ -802,7 +1056,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         farmland
     }
 
-    fn body_land_random_pos_away(
+    pub(crate) fn body_land_random_pos_away(
         &mut self,
         random: &GameRandom,
         horizontal_dist: i32,
@@ -821,7 +1075,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    fn villager_job_facts(&self, entity_id: i32) -> Option<crate::entity::ai::VillagerJobFacts> {
+    pub(crate) fn villager_job_facts(&self, entity_id: i32) -> Option<crate::entity::ai::VillagerJobFacts> {
         let entity = self
             .entities
             .get(entity_id)
@@ -840,7 +1094,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         })
     }
 
-    fn villager_can_reach_job_site(&self, entity_id: i32, pos: BlockPos, reach: i32) -> bool {
+    pub(crate) fn villager_can_reach_job_site(&self, entity_id: i32, pos: BlockPos, reach: i32) -> bool {
         let Some(entity) = self.entities.get(entity_id) else {
             return false;
         };
@@ -880,7 +1134,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
         ) == Some(true)
     }
 
-    fn villager_play_facts(&self, entity_id: i32) -> Option<crate::entity::ai::VillagerPlayFacts> {
+    pub(crate) fn villager_play_facts(&self, entity_id: i32) -> Option<crate::entity::ai::VillagerPlayFacts> {
         let entity = self
             .entities
             .get(entity_id)
@@ -907,22 +1161,22 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
     }
 
     // `ServerLevel.isCloseToVillage`.
-    fn is_village(&self, pos: BlockPos) -> bool {
+    pub(crate) fn is_village(&self, pos: BlockPos) -> bool {
         self.level
             .chunks()
             .sections_to_village([pos.x >> 4, pos.y >> 4, pos.z >> 4])
             .is_some_and(|distance| distance <= 1)
     }
 
-    fn closest_village_section(&self, pos: BlockPos) -> Option<BlockPos> {
+    pub(crate) fn closest_village_section(&self, pos: BlockPos) -> Option<BlockPos> {
         self.level.chunks().closest_village_section(pos)
     }
 
-    fn can_see_sky(&self, pos: BlockPos) -> bool {
+    pub(crate) fn can_see_sky(&self, pos: BlockPos) -> bool {
         self.level.can_see_sky(pos)
     }
 
-    fn home_pois_within(&mut self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+    pub(crate) fn home_pois_within(&mut self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         let center = [center.x, center.y, center.z];
         let mut records = self.level.poi_mut().records_in_range(
             center,
@@ -948,7 +1202,7 @@ impl<'l, 'w> BrainWorld for MobBrainWorld<'_, 'l, 'w> {
             .collect()
     }
 
-    fn villager_sleeps_in(&self, pos: BlockPos) -> bool {
+    pub(crate) fn villager_sleeps_in(&self, pos: BlockPos) -> bool {
         let area = bbb_server_types::geometry::Aabb {
             min_x: f64::from(pos.x),
             min_y: f64::from(pos.y),
@@ -1211,17 +1465,15 @@ impl MobAiRuntime {
         true
     }
 
+    /// Runs one brain tick directly against the live body, entity store, and
+    /// level. Returns `false` if a chunk-dependent mutation could not complete.
     pub(crate) fn tick_brain(
         &mut self,
-        (entity, entities, teams): (
-            &crate::entity::Entity,
-            &crate::entity::EntityStore,
-            &ScoreboardTeams,
-        ),
+        entity: &mut crate::entity::Entity,
+        entities: &mut crate::entity::EntityStore,
         level: &mut LevelCtx<'_, '_>,
         (mob, inherits_malus): (MobPathingSnapshot, bool),
         random: &GameRandom,
-        effects: &mut Vec<BrainWorldEffect>,
     ) -> bool {
         let game_time = level.game_time();
         if entity.entity_type_id() == VANILLA_ENTITY_TYPE_VILLAGER_ID
@@ -1230,23 +1482,25 @@ impl MobAiRuntime {
             self.villager_raid_activity = level.villager_raid_activity(entity.block_position());
         }
         let Some(brain) = self.brain.as_mut() else {
-            return false;
+            return true;
         };
         let mut body = BrainBodyFacts::of(
             entity,
             entities.difficulty() == Some(bbb_protocol::difficulties::Difficulty::Peaceful),
             mob.malus(),
             inherits_malus,
-            teams,
+            level.scoreboard_teams(),
         );
         body.melee_reach = Some(super::MeleeReach::of(entity, entities));
         if let Some(villager) = &mut body.villager {
             villager.scheduled = level.villager_schedule_activity(villager.baby);
             villager.has_farm_seeds = crate::entity::villager_life::has_farm_seeds(entity, level);
         }
-        let body = &body;
-        let navigation = &mut self.navigation;
-        if body.entity_type_id == VANILLA_ENTITY_TYPE_VILLAGER_ID {
+        let entity_type_id = body.entity_type_id;
+        let clear_assign_profession = body
+            .villager
+            .is_some_and(|villager| villager.assign_profession_when_spawned);
+        if entity_type_id == VANILLA_ENTITY_TYPE_VILLAGER_ID {
             if let Some(scheduled) = body.villager.and_then(|villager| villager.scheduled) {
                 brain.start_from_schedule(game_time, scheduled);
             }
@@ -1255,18 +1509,22 @@ impl MobAiRuntime {
         let mut context = BrainTickContext::new(level.game_time(), random.clone());
         let mut look_request = None;
         let mut jump_request = false;
-        let mut world = MobBrainWorld {
-            body,
+        let mut self_memory_writes = Vec::new();
+        let mut aborted = false;
+        let own_malus = std::cell::Cell::new(self.pathfinding_malus);
+        let navigation = &mut self.navigation;
+        let effective_malus = if navigation.frog_enabled() {
+            mob.malus()
+        } else {
+            body.pathfinding_malus
+        };
+        let world = BrainWorld::live(MobBrainWorld {
+            body: &mut body,
             body_entity: entity,
-            passengers: entities.passengers(entity.id()),
             sensing: &self.sensing,
             mob,
-            effective_malus: std::cell::Cell::new(if navigation.frog_enabled() {
-                mob.malus()
-            } else {
-                body.pathfinding_malus
-            }),
-            own_malus: std::cell::Cell::new(self.pathfinding_malus),
+            effective_malus: std::cell::Cell::new(effective_malus),
+            own_malus: &own_malus,
             entities,
             level,
             navigation,
@@ -1274,42 +1532,29 @@ impl MobAiRuntime {
             tongue_target: &mut self.tongue_target,
             look_request: &mut look_request,
             jump_request: &mut jump_request,
-            effects,
-        };
-        brain.tick(&mut context, &mut world);
-        if body
-            .villager
-            .is_some_and(|villager| villager.assign_profession_when_spawned)
-        {
-            world
-                .effects
-                .push(BrainWorldEffect::ClearAssignProfessionWhenSpawned);
+            self_memory_writes: &mut self_memory_writes,
+            aborted: &mut aborted,
+        });
+        brain.tick(&mut context, world);
+        if clear_assign_profession {
+            crate::entity::general_living::clear_villager_assign_profession_when_spawned(entity);
         }
-        if world.navigation.frog_enabled() {
-            self.pathfinding_malus = world.own_malus.get();
+        if self.navigation.frog_enabled() {
+            self.pathfinding_malus = own_malus.get();
         }
-        let pending_spawn_finish = world.effects.iter().any(|effect| matches!(effect,
-            BrainWorldEffect::SetMobBrainMemory { entity_id, memory_type: MemoryModuleType::IsPregnant, value: None }
-            if *entity_id == body.entity_id
-        ));
+        for (memory_type, value) in self_memory_writes {
+            brain.set_memory(memory_type, value);
+        }
         self.brain_look_request = look_request;
         self.brain_jump_request = jump_request;
-        if !pending_spawn_finish {
-            update_activity_for(
-                body.entity_type_id,
-                brain,
-                context.game_time(),
-                body,
-                self.villager_raid_activity,
-            );
-        }
-        true
-    }
-
-    pub(crate) fn finish_frog_spawn(&mut self) {
-        if let Some(brain) = self.brain.as_mut() {
-            frog::update_activity(brain);
-        }
+        update_activity_for(
+            entity_type_id,
+            brain,
+            context.game_time(),
+            &body,
+            self.villager_raid_activity,
+        );
+        !aborted
     }
 
     pub(crate) fn take_brain_look_request(&mut self) -> Option<Vec3d> {
@@ -1327,236 +1572,6 @@ impl MobAiRuntime {
     pub(crate) fn live_brain_pack(&self) -> Option<BrainPacked> {
         Some(self.brain.as_ref()?.pack())
     }
-}
-
-pub(crate) fn apply_brain_effects(
-    entity: &mut crate::entity::Entity,
-    store: &mut crate::entity::EntityStore,
-    level: &mut LevelCtx<'_, '_>,
-    effects: Vec<BrainWorldEffect>,
-) -> bool {
-    for effect in effects {
-        match effect {
-            BrainWorldEffect::SetPose { pose_id } => {
-                if entity
-                    .set_pose_id_with_level(pose_id, level, Some(&mut *store))
-                    .is_none()
-                {
-                    return false;
-                }
-            }
-            BrainWorldEffect::PlayBodySound {
-                resource_id,
-                source,
-                volume,
-                pitch,
-            } => {
-                store.play_sound_from_entity_at(
-                    entity.id(),
-                    entity.position(),
-                    resource_id,
-                    source,
-                    volume,
-                    pitch,
-                );
-            }
-            BrainWorldEffect::SetDeltaMovement {
-                entity_id,
-                movement,
-            } => {
-                if let Some(target) = store.get_mut(entity_id) {
-                    if target.delta_movement() != movement {
-                        target.set_delta_movement(movement);
-                        target.set_needs_sync(true);
-                    }
-                }
-            }
-            BrainWorldEffect::HurtEntity {
-                target_id,
-                damage_type,
-                amount,
-                remove_if_killed,
-            } => {
-                let Some(hurted) =
-                    hurt_entity_from_body(entity, store, level, target_id, damage_type, amount)
-                else {
-                    return false;
-                };
-                if remove_if_killed
-                    && store
-                        .get(target_id)
-                        .is_some_and(|target| !entity_is_alive(target))
-                {
-                    store.remove(target_id, crate::entity::RemovalReason::Killed);
-                }
-                if hurted {
-                    queue_post_attack(entity, level, target_id, damage_type);
-                }
-            }
-            BrainWorldEffect::SwingMainHand => {
-                let hand = bbb_protocol::packets::InteractionHand::MainHand;
-                if entity.living_mut().is_some_and(|living| living.swing(hand)) {
-                    level.entity_animation(entity.id(), hand);
-                }
-            }
-            BrainWorldEffect::MeleeAttack { target_id } => {
-                if !super::melee::do_hurt_target(entity, store, level, target_id) {
-                    return false;
-                }
-            }
-            BrainWorldEffect::SetMobBrainMemory {
-                entity_id,
-                memory_type,
-                value,
-            } => {
-                let own_spawn_finish = entity_id == entity.id()
-                    && memory_type == MemoryModuleType::IsPregnant
-                    && value.is_none();
-                let current = (entity_id == entity.id()).then_some(&*entity);
-                store.set_mob_brain_memory(entity_id, current, memory_type, value);
-                if own_spawn_finish {
-                    if let Some(runtime) = store.mob_ai_mut(entity_id) {
-                        runtime.finish_frog_spawn();
-                    }
-                }
-            }
-            BrainWorldEffect::SpawnChildFromBreeding { partner_id } => {
-                let random = store.random().clone();
-                let bred = crate::entity::animal_breeding::spawn_child_from_breeding(
-                    entity, store, level, partner_id, &random,
-                );
-                if !bred {
-                    return false;
-                }
-            }
-            BrainWorldEffect::SetBodyDeltaMovement { movement } => {
-                entity.set_delta_movement(movement);
-            }
-            BrainWorldEffect::SetBodyYRot { y_rot } => entity.set_rot(y_rot, entity.x_rot()),
-            BrainWorldEffect::SetBodyDiscardFriction { discard } => {
-                entity.set_discard_friction(discard);
-            }
-            BrainWorldEffect::BodyEntityEvent { event_id } => {
-                if matches!(event_id, 58 | 59) {
-                    crate::entity::goat::set_lowering_head(entity, event_id == 58);
-                }
-                store.broadcast_to_tracking(
-                    entity.id(),
-                    crate::connection::ClientboundPlayPacket::EntityEvent(
-                        bbb_protocol::packets::EntityEvent {
-                            entity_id: entity.id(),
-                            event_id,
-                        },
-                    ),
-                );
-            }
-            BrainWorldEffect::SetVillagerProfession { profession } => {
-                crate::entity::general_living::set_villager_profession(entity, profession);
-                store.queue_command(crate::entity::EntityCommand::Villager(
-                    crate::entity::villager::PendingVillagerAction::GenerateOffers {
-                        entity_id: entity.id(),
-                    },
-                ));
-            }
-            BrainWorldEffect::ClearAssignProfessionWhenSpawned => {
-                crate::entity::general_living::clear_villager_assign_profession_when_spawned(
-                    entity,
-                );
-            }
-            BrainWorldEffect::VillagerWorkedAtPoi { job_site } => {
-                villager::worked_at_poi(entity, store, level.game_time(), level.overworld_day());
-                crate::entity::villager_life::use_composter(entity, store, level, job_site);
-            }
-            BrainWorldEffect::EntityEvent {
-                entity_id,
-                event_id,
-            } => {
-                store.broadcast_to_tracking(
-                    entity_id,
-                    crate::connection::ClientboundPlayPacket::EntityEvent(
-                        bbb_protocol::packets::EntityEvent {
-                            entity_id,
-                            event_id,
-                        },
-                    ),
-                );
-            }
-            BrainWorldEffect::VillagerGiveBirth { partner_id } => {
-                let random = store.random().clone();
-                crate::entity::villager_life::give_birth(entity, store, level, partner_id, &random);
-            }
-            BrainWorldEffect::VillagerFarmAt { pos } => {
-                crate::entity::villager_life::farm_at(entity, level, pos);
-            }
-            BrainWorldEffect::VillagerBonemealAt { pos } => {
-                crate::entity::villager_life::bonemeal_at(entity, level, pos);
-            }
-            BrainWorldEffect::VillagerHeldItem(held) => {
-                crate::entity::villager_life::set_held_item(entity, held);
-            }
-            BrainWorldEffect::VillagerSpawnGolem { needed } => {
-                store.queue_command(crate::entity::EntityCommand::Villager(
-                    crate::entity::villager::PendingVillagerAction::SpawnGolemIfNeeded {
-                        entity_id: entity.id(),
-                        needed,
-                    },
-                ));
-            }
-            BrainWorldEffect::TradeWithVillager { target_id } => {
-                let random = store.random().clone();
-                if crate::entity::villager_life::gossip(
-                    entity,
-                    store,
-                    target_id,
-                    level.game_time(),
-                    &random,
-                ) {
-                    store.queue_command(crate::entity::EntityCommand::Villager(
-                        crate::entity::villager::PendingVillagerAction::SpawnGolemIfNeeded {
-                            entity_id: entity.id(),
-                            needed: 5,
-                        },
-                    ));
-                }
-                crate::entity::villager_life::trade_with_villager(entity, store, target_id);
-            }
-            BrainWorldEffect::StartSleeping { pos } => {
-                if crate::entity::living::start_sleeping(entity, store, level, pos).is_none() {
-                    return false;
-                }
-            }
-            BrainWorldEffect::StopSleeping => {
-                if entity.sleeping_pos().is_some()
-                    && level
-                        .stop_sleeping(
-                            crate::entity::level::EntityBlockContext::new(Some(&mut *store), None),
-                            entity,
-                        )
-                        .is_none()
-                {
-                    return false;
-                }
-            }
-            BrainWorldEffect::PlaceBlock {
-                pos,
-                block_state_id,
-            } => {
-                let _ = level.set_entity_block(
-                    crate::entity::level::EntityBlockContext::new(Some(&mut *store), Some(entity)),
-                    pos,
-                    block_state_id,
-                    crate::fluid::SET_BLOCK_UPDATE_ALL,
-                );
-                level.game_event_with_state(
-                    crate::level_event::VanillaGameEvent::BLOCK_PLACE,
-                    pos,
-                    Some(entity.id()),
-                    Some(block_state_id),
-                );
-            }
-        }
-    }
-    true
 }
 
 pub(super) fn queue_post_attack(

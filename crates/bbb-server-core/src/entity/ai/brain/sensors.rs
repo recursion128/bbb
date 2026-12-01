@@ -52,7 +52,7 @@ impl SensorType {
         }
     }
 
-    pub(super) fn do_tick(self, tick: &mut BrainTick<'_>) {
+    pub(super) fn do_tick(self, tick: &mut BrainTick<'_, '_, '_>) {
         match self {
             Self::HurtBy => hurt_by(tick),
             Self::IsInWater => is_in_water(tick),
@@ -68,7 +68,7 @@ impl SensorType {
 }
 
 // `HurtBySensor.doTick`.
-fn hurt_by(tick: &mut BrainTick<'_>) {
+fn hurt_by(tick: &mut BrainTick<'_, '_, '_>) {
     match tick.world().body().last_damage.clone() {
         Some(source) => {
             let causing = source.source_entity;
@@ -107,7 +107,7 @@ fn hurt_by(tick: &mut BrainTick<'_>) {
 }
 
 // `IsInWaterSensor.doTick`.
-fn is_in_water(tick: &mut BrainTick<'_>) {
+fn is_in_water(tick: &mut BrainTick<'_, '_, '_>) {
     if tick.world().body().in_water {
         tick.set_memory_value(MemoryModuleType::IsInWater, MemoryValue::Unit);
     } else {
@@ -116,7 +116,7 @@ fn is_in_water(tick: &mut BrainTick<'_>) {
 }
 
 // `NearestLivingEntitySensor.doTick`.
-fn nearest_living_entities(tick: &mut BrainTick<'_>) {
+fn nearest_living_entities(tick: &mut BrainTick<'_, '_, '_>) {
     let follow_range = tick.world().body().follow_range;
     let nearby = tick.world().nearest_living_entities(follow_range);
     // `Brain.setMemory` erases a slot an empty list would fill
@@ -132,7 +132,7 @@ fn nearest_living_entities(tick: &mut BrainTick<'_>) {
 }
 
 // `PlayerSensor.doTick`.
-fn nearest_players(tick: &mut BrainTick<'_>) {
+fn nearest_players(tick: &mut BrainTick<'_, '_, '_>) {
     // `getFollowDistance` (`:44-46`) is the follow-range attribute.
     let follow_range = tick.world().body().follow_range;
     let mut players = tick.world().nearest_players(follow_range);
@@ -193,7 +193,7 @@ const VILLAGER_HOSTILES: [(&str, f64); 11] = [
     ("minecraft:zombie_villager", 8.0),
 ];
 
-fn villager_hostiles(tick: &mut BrainTick<'_>) {
+fn villager_hostiles(tick: &mut BrainTick<'_, '_, '_>) {
     let nearby = match tick.memory(MemoryModuleType::NearestVisibleLivingEntities) {
         Some(MemoryValue::VisibleEntities(ids)) => ids.as_slice(),
         _ => &[],
@@ -221,7 +221,7 @@ fn villager_hostiles(tick: &mut BrainTick<'_>) {
 /// `GolemSensor.MEMORY_TIME_TO_LIVE` (`GolemSensor.java:13`).
 const GOLEM_MEMORY_TIME_TO_LIVE: i64 = 599;
 
-fn golem_detected(tick: &mut BrainTick<'_>) {
+fn golem_detected(tick: &mut BrainTick<'_, '_, '_>) {
     let golem_present = match tick.memory(MemoryModuleType::NearestLivingEntities) {
         Some(MemoryValue::EntityList(ids)) => ids.iter().any(|entity_id| {
             tick.world()
@@ -241,7 +241,7 @@ fn golem_detected(tick: &mut BrainTick<'_>) {
 
 /// `Sensor.isEntityTargetable`.
 #[inline(always)]
-pub(super) fn is_entity_targetable(tick: &BrainTick<'_>, entity_id: i32) -> bool {
+pub(super) fn is_entity_targetable(tick: &BrainTick<'_, '_, '_>, entity_id: i32) -> bool {
     tick.world().targeting_test(EntityTargetingTest {
         entity_id,
         combat: false,
@@ -255,7 +255,7 @@ pub(super) fn is_entity_targetable(tick: &BrainTick<'_>, entity_id: i32) -> bool
 
 /// `Sensor.isEntityAttackable`.
 #[inline(always)]
-fn is_entity_attackable(tick: &BrainTick<'_>, entity_id: i32) -> bool {
+fn is_entity_attackable(tick: &BrainTick<'_, '_, '_>, entity_id: i32) -> bool {
     tick.world().targeting_test(EntityTargetingTest {
         entity_id,
         combat: true,
@@ -268,7 +268,7 @@ fn is_entity_attackable(tick: &BrainTick<'_>, entity_id: i32) -> bool {
 // `TemptingSensor.doTick`. The scanner is
 // the body's own level walk, whose order is the sort the
 // nearest-first pick below reads.
-fn frog_temptations(tick: &mut BrainTick<'_>) {
+fn frog_temptations(tick: &mut BrainTick<'_, '_, '_>) {
     // `targeting.copy().range(body.getAttributeValue(TEMPT_RANGE))`
     // (`:39`) over `forNonCombat().ignoreLineOfSight()` (`:22`), which is
     // the condition `TemptingSensor` builds for itself rather than the
@@ -302,7 +302,7 @@ fn frog_temptations(tick: &mut BrainTick<'_>) {
 
 /// `targeting.test(level, body, player)` under the
 /// condition and build.
-fn player_is_seen(tick: &BrainTick<'_>, entity_id: i32, range: f64) -> bool {
+fn player_is_seen(tick: &BrainTick<'_, '_, '_>, entity_id: i32, range: f64) -> bool {
     // `canBeSeenByAnyone`, the term
     // `targeting_test` applies to every target it is handed and the one
     // `EntitySelector.NO_SPECTATORS` makes here.
@@ -317,7 +317,7 @@ fn player_is_seen(tick: &BrainTick<'_>, entity_id: i32, range: f64) -> bool {
 
 /// `TemptingSensor.playerHoldingTemptation` over
 /// `FrogAi.getTemptations`'s `ItemTags.FROG_FOOD` predicate
-fn player_holds_temptation(tick: &BrainTick<'_>, player: BrainPlayer) -> bool {
+fn player_holds_temptation(tick: &BrainTick<'_, '_, '_>, player: BrainPlayer) -> bool {
     // An empty hand is `Items.AIR`, which no tempting tag holds. A tag the
     // world cannot answer holds nothing either, which leaves the slot erased
     // rather than inventing a temptation.
@@ -329,7 +329,7 @@ fn player_holds_temptation(tick: &BrainTick<'_>, player: BrainPlayer) -> bool {
 
 // `NearestVisibleLivingEntitySensor.doTick`
 // over `getNearestEntity`.
-fn frog_attackables(tick: &mut BrainTick<'_>) {
+fn frog_attackables(tick: &mut BrainTick<'_, '_, '_>) {
     let nearby = match tick.memory(MemoryModuleType::NearestVisibleLivingEntities) {
         Some(MemoryValue::VisibleEntities(ids)) => ids.as_slice(),
         // `getVisibleEntities`
@@ -355,7 +355,7 @@ fn frog_attackables(tick: &mut BrainTick<'_>) {
 /// `FrogAttackablesSensor.isMatchingEntity`,
 /// whose `mob.closerThan(body, 10.0)` term compares full positions rather than
 /// block centres (`Entity.closerThan`).
-fn is_matching_entity(tick: &BrainTick<'_>, entity_id: i32, unreachable: &[uuid::Uuid]) -> bool {
+fn is_matching_entity(tick: &BrainTick<'_, '_, '_>, entity_id: i32, unreachable: &[uuid::Uuid]) -> bool {
     let Some(facts) = tick.world().entity_facts(entity_id) else {
         return false;
     };
@@ -373,7 +373,7 @@ fn is_matching_entity(tick: &BrainTick<'_>, entity_id: i32, unreachable: &[uuid:
 
 /// `body.getBrain().isMemoryValue(MemoryModuleType.ATTACK_TARGET, entity)`,
 /// which both conditions swap `ignoreInvisibilityTesting` on
-fn is_current_attack_target(tick: &BrainTick<'_>, entity_id: i32) -> bool {
+fn is_current_attack_target(tick: &BrainTick<'_, '_, '_>, entity_id: i32) -> bool {
     tick.is_memory_value(
         MemoryModuleType::AttackTarget,
         &MemoryValue::EntityRef(entity_id),
@@ -383,7 +383,7 @@ fn is_current_attack_target(tick: &BrainTick<'_>, entity_id: i32) -> bool {
 #[cfg(test)]
 mod tests;
 
-fn secondary_pois(tick: &mut BrainTick<'_>) {
+fn secondary_pois(tick: &mut BrainTick<'_, '_, '_>) {
     let body = tick.world().body();
     let farmer = body
         .villager

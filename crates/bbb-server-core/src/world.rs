@@ -726,7 +726,7 @@ impl ServerWorld {
             crate::enchantment_facts::PREVENT_ARMOR_CHANGE_EFFECT,
         );
         let datapack_tables =
-            datapack_install::DatapackRuntimeTables::load(config.datapacks.as_ref());
+            datapack_install::DatapackRuntimeTables::load(config.datapacks.as_ref())?;
         let enchantment_attributes = crate::enchantment_facts::load_enchantment_attribute_effects(
             config.datapacks.as_deref(),
         );
