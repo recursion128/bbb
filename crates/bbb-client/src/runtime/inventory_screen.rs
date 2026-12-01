@@ -49,14 +49,14 @@ struct InventorySlotCacheKey {
 
 /// Caches projected container slots (2D icons and 3D block models) independently
 /// of cursor position, hover target, tooltips, and frame-varying cooldown or
-/// entity preview animations.
+/// entity preview animations. Cached slots always store `cooldown_progress = None`
+/// so expired cooldown overlays can never reappear on later cache hits.
 #[derive(Debug, Default)]
 pub(super) struct InventorySlotCache {
     key: Option<InventorySlotCacheKey>,
     slots: Vec<HudInventorySlot>,
     quick_craft_fill_layers: Vec<HudInventoryFillLayer>,
     quick_craft_count_labels: Vec<HudInventoryTextLabel>,
-    had_cooldowns: bool,
     #[cfg(test)]
     pub(super) slot_rebuilds: usize,
 }
@@ -505,7 +505,7 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
     let (mut slots, quick_craft_fill_layers, mut quick_craft_count_labels) =
         if slot_cache.key.as_ref() == Some(&slot_cache_key) {
             let mut cached_slots = slot_cache.slots.clone();
-            if has_cooldowns || slot_cache.had_cooldowns {
+            if has_cooldowns {
                 update_inventory_slot_cooldowns(
                     &mut cached_slots,
                     world,
@@ -515,7 +515,6 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
                     &local_state.quick_craft_slots,
                     partial_tick,
                 );
-                slot_cache.had_cooldowns = has_cooldowns;
             }
             (
                 cached_slots,
@@ -616,11 +615,16 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
                     }
                 })
                 .collect();
+            let mut cached_slots = projected_slots.clone();
+            for slot in &mut cached_slots {
+                if let Some(icon) = slot.icon.as_mut() {
+                    icon.cooldown_progress = None;
+                }
+            }
             slot_cache.key = Some(slot_cache_key);
-            slot_cache.slots = projected_slots.clone();
+            slot_cache.slots = cached_slots;
             slot_cache.quick_craft_fill_layers = quick_craft_fill_layers.clone();
             slot_cache.quick_craft_count_labels = quick_craft_count_labels.clone();
-            slot_cache.had_cooldowns = has_cooldowns;
             (
                 projected_slots,
                 quick_craft_fill_layers,
@@ -1637,5 +1641,216 @@ mod tests {
         assert_eq!(slot_cache.slot_rebuilds, 1);
         assert_ne!(pose_at_zero, pose_at_half);
         assert_ne!(pose_at_half, pose_at_one);
+    }
+
+    #[test]
+    fn inventory_slot_cache_never_restores_expired_cooldown_overlay() {
+        let root = std::env::temp_dir().join(format!(
+            "bbb-client-slot-cache-cooldown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let assets = root
+            .join("sources")
+            .join(bbb_client_assets::MC_VERSION)
+            .join("assets")
+            .join("minecraft");
+        let write_file = |path: std::path::PathBuf, contents: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        write_file(
+            assets.join("atlases").join("items.json"),
+            r#"{"sources":[{"type":"minecraft:directory","prefix":"item/","source":"item"}]}"#,
+        );
+        write_file(
+            assets.join("atlases").join("blocks.json"),
+            r#"{"sources":[]}"#,
+        );
+        write_file(
+            assets.join("items").join("ender_pearl.json"),
+            r#"{"model":{"type":"minecraft:model","model":"minecraft:item/ender_pearl"}}"#,
+        );
+        write_file(
+            assets.join("models").join("item").join("ender_pearl.json"),
+            r#"{"parent":"minecraft:builtin/generated","textures":{"layer0":"minecraft:item/ender_pearl"}}"#,
+        );
+        let tex_path = assets
+            .join("textures")
+            .join("item")
+            .join("ender_pearl.png");
+        std::fs::create_dir_all(tex_path.parent().unwrap()).unwrap();
+        image::save_buffer(
+            &tex_path,
+            &[40u8, 160, 140, 255],
+            1,
+            1,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        write_file(assets.join("lang").join("en_us.json"), "{}");
+        crate::item_registry_test_fixture::write_item_registry_fixture(&root, &["ender_pearl"]);
+        let item_runtime =
+            NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap())
+                .unwrap();
+
+        let mut world = WorldStore::new();
+        // `write_item_registry_fixture(&root, &["ender_pearl"])` maps `"minecraft:ender_pearl"` to protocol ID 0.
+        let pearl_id = 0;
+        world.apply_open_screen(OpenScreen {
+            container_id: 11,
+            menu_type_id: VANILLA_MENU_TYPE_GENERIC_9X1_ID,
+            title: bbb_protocol::RichTextComponent::plain("Chest"),
+        });
+        let mut items = vec![ItemStackSummary::empty(); 45];
+        items[0] = ItemStackSummary {
+            item_id: Some(pearl_id),
+            count: 1,
+            component_patch: bbb_protocol::packets::DataComponentPatchSummary::default().into(),
+        };
+        world.apply_container_set_content(ContainerSetContent {
+            container_id: 11,
+            state_id: 1,
+            items,
+            carried_item: ItemStackSummary::empty(),
+        });
+        world.apply_cooldown(bbb_protocol::packets::Cooldown {
+            cooldown_group: "minecraft:ender_pearl".to_string(),
+            duration: 20,
+        });
+
+        let terrain = TerrainTextureState::default();
+        let fonts = approximate_inventory_hud_fonts();
+        let surface = winit::dpi::PhysicalSize::new(640, 360);
+        let mut slot_cache = InventorySlotCache::default();
+
+        // First build while cooldown is active populates the slot cache with a cooldown-free base.
+        let active = hud_inventory_screen_for_surface_cached(
+            &world,
+            Some(&item_runtime),
+            &terrain,
+            0,
+            Some(0),
+            InventoryHudLocalState {
+                cursor_position: Some((12, 22)),
+                ..InventoryHudLocalState::default()
+            },
+            surface,
+            &fonts,
+            None,
+            None,
+            0.0,
+            &mut slot_cache,
+        )
+        .unwrap();
+        assert_eq!(slot_cache.slot_rebuilds, 1);
+        let active_progress = active.screen.slots[0]
+            .icon
+            .as_ref()
+            .expect("ender pearl icon")
+            .cooldown_progress;
+        assert!(active_progress.is_some_and(|p| p > 0.0));
+        assert_eq!(
+            slot_cache.slots[0]
+                .icon
+                .as_ref()
+                .unwrap()
+                .cooldown_progress,
+            None
+        );
+
+        // Cooldown ticks down and remains active on a cached rebuild.
+        world.advance_item_cooldowns(5);
+        let ticking = hud_inventory_screen_for_surface_cached(
+            &world,
+            Some(&item_runtime),
+            &terrain,
+            0,
+            Some(1),
+            InventoryHudLocalState {
+                cursor_position: Some((30, 22)),
+                ..InventoryHudLocalState::default()
+            },
+            surface,
+            &fonts,
+            None,
+            None,
+            0.0,
+            &mut slot_cache,
+        )
+        .unwrap();
+        assert_eq!(slot_cache.slot_rebuilds, 1);
+        assert!(ticking.screen.slots[0]
+            .icon
+            .as_ref()
+            .unwrap()
+            .cooldown_progress
+            .is_some_and(|p| p > 0.0 && p < 1.0));
+
+        // Let the cooldown expire while the container stays open with unchanged slots.
+        world.advance_item_cooldowns(15);
+        assert!(world.cooldowns().is_empty());
+
+        let post_expiry_first = hud_inventory_screen_for_surface_cached(
+            &world,
+            Some(&item_runtime),
+            &terrain,
+            0,
+            Some(2),
+            InventoryHudLocalState {
+                cursor_position: Some((48, 22)),
+                ..InventoryHudLocalState::default()
+            },
+            surface,
+            &fonts,
+            None,
+            None,
+            0.0,
+            &mut slot_cache,
+        )
+        .unwrap();
+        assert_eq!(slot_cache.slot_rebuilds, 1);
+        assert_eq!(
+            post_expiry_first.screen.slots[0]
+                .icon
+                .as_ref()
+                .unwrap()
+                .cooldown_progress,
+            None
+        );
+
+        // A second cached rebuild after expiry (hover/mouse change only) must keep cooldown cleared.
+        let post_expiry_second = hud_inventory_screen_for_surface_cached(
+            &world,
+            Some(&item_runtime),
+            &terrain,
+            0,
+            Some(3),
+            InventoryHudLocalState {
+                cursor_position: Some((66, 22)),
+                ..InventoryHudLocalState::default()
+            },
+            surface,
+            &fonts,
+            None,
+            None,
+            0.0,
+            &mut slot_cache,
+        )
+        .unwrap();
+        assert_eq!(slot_cache.slot_rebuilds, 1);
+        assert_eq!(
+            post_expiry_second.screen.slots[0]
+                .icon
+                .as_ref()
+                .unwrap()
+                .cooldown_progress,
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
