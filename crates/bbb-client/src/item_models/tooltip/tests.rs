@@ -573,6 +573,7 @@ fn rich_component_item_tooltip_retains_font_and_all_text_styles() {
             underlined: true,
             strikethrough: true,
             obfuscated: true,
+            explicit_false_flags: HudTextStyle::EXPLICIT_FALSE_ITALIC,
         }
     );
 }

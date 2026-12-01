@@ -1245,7 +1245,7 @@ fn action_bar_and_title_runs_consume_legacy_codes_with_the_root_style_as_reset()
     assert_eq!(action_bar.runs[1].visual.color, Some(0xff_55_55));
     assert_eq!(
         action_bar.runs[1].visual.style,
-        bbb_client_render::HudTextStyle::default()
+        bbb_client_render::HudTextStyle::all_explicit_false()
     );
     // The unknown code changed nothing and the trailing `§` terminated.
     assert_eq!(action_bar.runs[2].visual.style, root);
@@ -1399,6 +1399,7 @@ fn hud_action_bar_and_title_projection_localizes_style_and_font_without_interact
         underlined: true,
         strikethrough: true,
         obfuscated: true,
+        explicit_false_flags: 0,
     };
     let part = |text: &str| bbb_client_render::HudComponentTextRun {
         visual: HudStyledTextRun {

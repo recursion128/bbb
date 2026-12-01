@@ -126,7 +126,7 @@ fn dialog_body_reset_after_a_colour_returns_to_the_part_style() {
         HudStyledTextRun {
             shadow_color: Some(0x80_12_34_56),
             text: "X".to_string(),
-            style: HudTextStyle::default(),
+            style: HudTextStyle::all_explicit_false(),
             color: Some(0xff_55_55),
         }
     );

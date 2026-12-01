@@ -135,13 +135,7 @@ pub(super) fn hud_styled_runs_from_component_runs(runs: &[StyledTextRun]) -> Vec
         .map(|run| HudStyledTextRun {
             shadow_color: run.style.shadow_color,
             text: run.text.clone(),
-            style: HudTextStyle {
-                bold: run.style.bold == Some(true),
-                italic: run.style.italic == Some(true),
-                underlined: run.style.underlined == Some(true),
-                strikethrough: run.style.strikethrough == Some(true),
-                obfuscated: run.style.obfuscated == Some(true),
-            },
+            style: crate::component_text::hud_text_style(&run.style),
             color: run.style.color,
         })
         .collect()

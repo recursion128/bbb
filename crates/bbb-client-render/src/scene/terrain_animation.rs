@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use anyhow::{bail, Result};
 use bbb_render_types::{
-    AtlasGpuAnimationPlan, AtlasGpuAnimationSprite, AtlasRect, SpriteAnimation, SpriteMipLevel,
+    AtlasGpuAnimationPlan, AtlasGpuAnimationSprite, AtlasRect, SpriteAnimation,
+    SpriteAnimationCursor, SpriteAnimationSchedule, SpriteMipLevel,
 };
 use bytemuck::{Pod, Zeroable};
 
@@ -138,7 +139,10 @@ struct AtlasAnimationInfo {
 }
 
 struct SpriteAnimationGpu {
-    animation: SpriteAnimation,
+    schedule: SpriteAnimationSchedule,
+    cursor: SpriteAnimationCursor,
+    committed_tick: u64,
+    committed_frame_index: u32,
     frame_layers: HashMap<u32, u32>,
     base_info: AtlasAnimationInfo,
     bind_group: wgpu::BindGroup,
@@ -320,16 +324,20 @@ impl TerrainAtlasAnimationGpu {
                 }
             }
             validate_animation_schedule_frames(&sprite.id, &sprite.animation, &frame_layers)?;
-            let info = animation_info_at_tick(
+            let schedule = sprite.animation.compile_schedule().ok_or_else(|| {
+                anyhow::anyhow!("animated sprite {} has no valid frame durations", sprite.id)
+            })?;
+            let initial_cursor = schedule.cursor_at_tick(0);
+            let info = animation_info_at_cursor(
                 sprite.destination,
                 sprite.content_width,
                 sprite.content_height,
                 atlas_width,
                 atlas_height,
                 padding,
-                &sprite.animation,
+                &schedule,
+                initial_cursor,
                 &frame_layers,
-                0,
             )?;
             write_animation_info(&mut info_bytes, info_stride, sprite_index, info);
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -346,7 +354,7 @@ impl TerrainAtlasAnimationGpu {
             let view_index = frame_views.len();
             frame_textures.push(texture);
             frame_views.push(view);
-            pending_sprites.push((sprite.animation, frame_layers, view_index, info));
+            pending_sprites.push((schedule, initial_cursor, frame_layers, view_index, info));
         }
         let info_buffer = crate::frame_buffers::create_initialized_buffer(
             device,
@@ -357,7 +365,7 @@ impl TerrainAtlasAnimationGpu {
         let info_binding_size = std::num::NonZeroU64::new(info_size as u64)
             .ok_or_else(|| anyhow::anyhow!("terrain animation uniform is empty"))?;
         let mut sprites = Vec::with_capacity(pending_sprites.len());
-        for (sprite_index, (animation, frame_layers, view_index, base_info)) in
+        for (sprite_index, (schedule, cursor, frame_layers, view_index, base_info)) in
             pending_sprites.into_iter().enumerate()
         {
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -382,8 +390,12 @@ impl TerrainAtlasAnimationGpu {
                     },
                 ],
             });
+            let committed_frame_index = schedule.frame_index(cursor);
             sprites.push(SpriteAnimationGpu {
-                animation,
+                schedule,
+                cursor,
+                committed_tick: 0,
+                committed_frame_index,
                 frame_layers,
                 base_info,
                 bind_group,
@@ -422,16 +434,31 @@ impl TerrainAtlasAnimationGpu {
     }
 
     pub(crate) fn advance(&mut self, previous_tick: u64, tick: u64) {
+        let had_pending = self.pending_tick.is_some();
         let previous_tick = self.pending_tick.map_or(previous_tick, |(from, _)| from);
         self.blit_sprites.clear();
-        for (sprite_index, sprite) in self.sprites.iter().enumerate() {
-            let current = sprite
-                .animation
-                .frame_at_tick(tick)
-                .expect("validated animation schedule");
-            if !sprite.animation.interpolate {
-                if sprite.animation.frame_index_at_tick(previous_tick) == Some(current.frame_index)
-                {
+        for (sprite_index, sprite) in self.sprites.iter_mut().enumerate() {
+            let prev_frame_index = if !sprite.schedule.interpolate {
+                if had_pending && previous_tick == sprite.committed_tick {
+                    sprite.committed_frame_index
+                } else {
+                    let frame_index = if previous_tick == sprite.cursor.tick() {
+                        sprite.schedule.frame_index(sprite.cursor)
+                    } else if previous_tick == sprite.committed_tick {
+                        sprite.committed_frame_index
+                    } else {
+                        sprite.schedule.frame_index_at_tick(previous_tick)
+                    };
+                    sprite.committed_tick = previous_tick;
+                    sprite.committed_frame_index = frame_index;
+                    frame_index
+                }
+            } else {
+                0
+            };
+            let current = sprite.schedule.step_cursor(&mut sprite.cursor, tick);
+            if !sprite.schedule.interpolate {
+                if prev_frame_index == current.frame_index {
                     continue;
                 }
                 self.blit_sprites.push(sprite_index);
@@ -517,7 +544,7 @@ fn create_interpolate_bundles(
 ) -> (Vec<wgpu::RenderBundle>, u64) {
     let interpolated_draw_calls = sprites
         .iter()
-        .filter(|sprite| sprite.animation.interpolate)
+        .filter(|sprite| sprite.schedule.interpolate)
         .count() as u64;
     if interpolated_draw_calls == 0 {
         return (Vec::new(), 0);
@@ -533,7 +560,7 @@ fn create_interpolate_bundles(
                 multiview: None,
             });
         bundle.set_pipeline(pipeline);
-        for sprite in sprites.iter().filter(|sprite| sprite.animation.interpolate) {
+        for sprite in sprites.iter().filter(|sprite| sprite.schedule.interpolate) {
             bundle.set_bind_group(0, &sprite.bind_group, &[]);
             let first_vertex = level * 8;
             bundle.draw(first_vertex..first_vertex + 6, 0..1);
@@ -563,20 +590,18 @@ fn validate_animation_schedule_frames(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn animation_info_at_tick(
+fn animation_info_at_cursor(
     destination: AtlasRect,
     content_width: u32,
     content_height: u32,
     atlas_width: u32,
     atlas_height: u32,
     padding: u32,
-    animation: &SpriteAnimation,
+    schedule: &SpriteAnimationSchedule,
+    cursor: SpriteAnimationCursor,
     frame_layers: &HashMap<u32, u32>,
-    tick: u64,
 ) -> Result<AtlasAnimationInfo> {
-    let current = animation
-        .frame_at_tick(tick)
-        .ok_or_else(|| anyhow::anyhow!("animated sprite has no frame at tick {tick}"))?;
+    let current = schedule.tick_state(cursor);
     let current_layer = frame_layers
         .get(&current.frame_index)
         .copied()

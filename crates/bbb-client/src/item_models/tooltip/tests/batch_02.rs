@@ -2714,7 +2714,10 @@ fn native_item_runtime_renders_client_item_fixture_tooltips() {
                 runs: vec![HudStyledTextRun {
                     shadow_color: None,
                     text: "Upright gold".to_string(),
-                    style: HudTextStyle::default(),
+                    style: HudTextStyle {
+                        explicit_false_flags: HudTextStyle::EXPLICIT_FALSE_ITALIC,
+                        ..HudTextStyle::default()
+                    },
                     color: Some(0xFF_AA_00),
                 }
                 .into()],

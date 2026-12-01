@@ -106,8 +106,11 @@ pub const HUD_FONT_SHADOW_OFFSET: f32 = 1.0;
 pub const HUD_FONT_BOLD_EXTRA_THICKNESS: f32 = 0.1;
 
 /// Vanilla text-style flags (`net.minecraft.network.chat.Style`) that change a
-/// glyph's advance width and/or draw geometry. All-false is the default
-/// (unstyled) text path, so existing HUD callers are unaffected.
+/// glyph's advance width and/or draw geometry, plus a 5-bit `explicit_false_flags`
+/// mask distinguishing unset (`null`) from explicitly `false` flags so
+/// `Style.equals` / `SubStringSource.substring` part boundaries match Vanilla
+/// (`Style.java:582-588`, `SubStringSource.java:39`, `Font.java:358`).
+/// All-false with zero `explicit_false_flags` is the default (unstyled) text path.
 ///
 /// Input end: `bbb_protocol::decode_styled_component_summary` preserves these
 /// keys as flattened `StyledTextRun`s, which world/native project into the
@@ -119,6 +122,115 @@ pub struct HudTextStyle {
     pub underlined: bool,
     pub strikethrough: bool,
     pub obfuscated: bool,
+    /// Bitmask of flags explicitly set to `false` (`Some(false)`) rather than
+    /// unset (`None`): bit 0 = bold, 1 = italic, 2 = underlined,
+    /// 3 = strikethrough, 4 = obfuscated. Drawing helpers ignore this mask;
+    /// `PartialEq` compares it for Vanilla `Style.equals` part boundaries.
+    pub explicit_false_flags: u8,
+}
+
+impl HudTextStyle {
+    pub const EXPLICIT_FALSE_BOLD: u8 = 1 << 0;
+    pub const EXPLICIT_FALSE_ITALIC: u8 = 1 << 1;
+    pub const EXPLICIT_FALSE_UNDERLINED: u8 = 1 << 2;
+    pub const EXPLICIT_FALSE_STRIKETHROUGH: u8 = 1 << 3;
+    pub const EXPLICIT_FALSE_OBFUSCATED: u8 = 1 << 4;
+    pub const ALL_EXPLICIT_FALSE: u8 = Self::EXPLICIT_FALSE_BOLD
+        | Self::EXPLICIT_FALSE_ITALIC
+        | Self::EXPLICIT_FALSE_UNDERLINED
+        | Self::EXPLICIT_FALSE_STRIKETHROUGH
+        | Self::EXPLICIT_FALSE_OBFUSCATED;
+
+    pub const fn from_option_flags(
+        bold: Option<bool>,
+        italic: Option<bool>,
+        underlined: Option<bool>,
+        strikethrough: Option<bool>,
+        obfuscated: Option<bool>,
+    ) -> Self {
+        let mut explicit_false_flags = 0u8;
+        if matches!(bold, Some(false)) {
+            explicit_false_flags |= Self::EXPLICIT_FALSE_BOLD;
+        }
+        if matches!(italic, Some(false)) {
+            explicit_false_flags |= Self::EXPLICIT_FALSE_ITALIC;
+        }
+        if matches!(underlined, Some(false)) {
+            explicit_false_flags |= Self::EXPLICIT_FALSE_UNDERLINED;
+        }
+        if matches!(strikethrough, Some(false)) {
+            explicit_false_flags |= Self::EXPLICIT_FALSE_STRIKETHROUGH;
+        }
+        if matches!(obfuscated, Some(false)) {
+            explicit_false_flags |= Self::EXPLICIT_FALSE_OBFUSCATED;
+        }
+        Self {
+            bold: matches!(bold, Some(true)),
+            italic: matches!(italic, Some(true)),
+            underlined: matches!(underlined, Some(true)),
+            strikethrough: matches!(strikethrough, Some(true)),
+            obfuscated: matches!(obfuscated, Some(true)),
+            explicit_false_flags,
+        }
+    }
+
+    /// Style produced by a Vanilla legacy colour code (`Style.java:450-457`),
+    /// which explicitly sets all five decoration booleans to `false`.
+    pub const fn all_explicit_false() -> Self {
+        Self {
+            bold: false,
+            italic: false,
+            underlined: false,
+            strikethrough: false,
+            obfuscated: false,
+            explicit_false_flags: Self::ALL_EXPLICIT_FALSE,
+        }
+    }
+
+    pub fn set_bold(&mut self, value: bool) {
+        self.bold = value;
+        if value {
+            self.explicit_false_flags &= !Self::EXPLICIT_FALSE_BOLD;
+        } else {
+            self.explicit_false_flags |= Self::EXPLICIT_FALSE_BOLD;
+        }
+    }
+
+    pub fn set_italic(&mut self, value: bool) {
+        self.italic = value;
+        if value {
+            self.explicit_false_flags &= !Self::EXPLICIT_FALSE_ITALIC;
+        } else {
+            self.explicit_false_flags |= Self::EXPLICIT_FALSE_ITALIC;
+        }
+    }
+
+    pub fn set_underlined(&mut self, value: bool) {
+        self.underlined = value;
+        if value {
+            self.explicit_false_flags &= !Self::EXPLICIT_FALSE_UNDERLINED;
+        } else {
+            self.explicit_false_flags |= Self::EXPLICIT_FALSE_UNDERLINED;
+        }
+    }
+
+    pub fn set_strikethrough(&mut self, value: bool) {
+        self.strikethrough = value;
+        if value {
+            self.explicit_false_flags &= !Self::EXPLICIT_FALSE_STRIKETHROUGH;
+        } else {
+            self.explicit_false_flags |= Self::EXPLICIT_FALSE_STRIKETHROUGH;
+        }
+    }
+
+    pub fn set_obfuscated(&mut self, value: bool) {
+        self.obfuscated = value;
+        if value {
+            self.explicit_false_flags &= !Self::EXPLICIT_FALSE_OBFUSCATED;
+        } else {
+            self.explicit_false_flags |= Self::EXPLICIT_FALSE_OBFUSCATED;
+        }
+    }
 }
 
 /// The vanilla `Style` facts a `FormattedCharSequence` part boundary depends on:

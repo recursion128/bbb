@@ -124,13 +124,7 @@ pub(super) fn hud_component_run(run: StyledTextRun) -> HudComponentTextRun {
         visual: HudStyledTextRun {
             shadow_color: run.style.shadow_color,
             text: run.text,
-            style: bbb_client_render::HudTextStyle {
-                bold: run.style.bold == Some(true),
-                italic: run.style.italic == Some(true),
-                underlined: run.style.underlined == Some(true),
-                strikethrough: run.style.strikethrough == Some(true),
-                obfuscated: run.style.obfuscated == Some(true),
-            },
+            style: crate::component_text::hud_text_style(&run.style),
             color: run.style.color,
         },
     }

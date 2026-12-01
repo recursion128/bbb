@@ -217,13 +217,13 @@ fn legacy_color_name(value: u32) -> Option<ChatFormatting> {
 }
 
 pub(crate) fn hud_text_style(style: &ComponentStyle) -> bbb_client_render::HudTextStyle {
-    bbb_client_render::HudTextStyle {
-        bold: style.bold == Some(true),
-        italic: style.italic == Some(true),
-        underlined: style.underlined == Some(true),
-        strikethrough: style.strikethrough == Some(true),
-        obfuscated: style.obfuscated == Some(true),
-    }
+    bbb_client_render::HudTextStyle::from_option_flags(
+        style.bold,
+        style.italic,
+        style.underlined,
+        style.strikethrough,
+        style.obfuscated,
+    )
 }
 
 pub(crate) fn localized_or_fallback(
@@ -808,5 +808,58 @@ mod tests {
         assert_eq!(runs[0].style.hover_event, inherited.hover_event);
         assert_eq!(runs[0].style.font, inherited.font);
         assert_eq!(runs[0].style.shadow_color, inherited.shadow_color);
+    }
+
+    #[test]
+    fn world_text_runs_preserve_unset_vs_explicit_false_style_boundaries() {
+        use super::*;
+
+        let runs = [
+            StyledTextRun {
+                text: "A".to_string(),
+                style: ComponentStyle {
+                    underlined: Some(true),
+                    italic: None,
+                    ..ComponentStyle::default()
+                },
+            },
+            StyledTextRun {
+                text: "B".to_string(),
+                style: ComponentStyle {
+                    underlined: Some(true),
+                    italic: Some(false),
+                    ..ComponentStyle::default()
+                },
+            },
+        ];
+
+        let world = world_text_runs(&runs);
+        assert_eq!(world.len(), 2);
+        assert_ne!(world[0].style, world[1].style);
+        assert!(!world[0].style.italic && !world[1].style.italic);
+
+        let logical = world
+            .iter()
+            .flat_map(|run| {
+                let key = bbb_render_types::HudSubsequenceKey {
+                    style: run.style,
+                    color: run.color,
+                    shadow_color: run.shadow_color,
+                    font: run.font.as_deref(),
+                    target: run.event_id,
+                };
+                run.text
+                    .chars()
+                    .map(move |ch| (ch, bbb_render_types::HudSubsequence { payload: run, key }))
+            })
+            .collect::<Vec<_>>();
+        let visual = bbb_render_types::visual_order_indexed(&logical, false);
+        assert_eq!(
+            visual
+                .iter()
+                .map(|(ch, _, local_index)| (*ch, *local_index))
+                .collect::<Vec<_>>(),
+            [('A', 0), ('B', 0)]
+        );
     }
 }

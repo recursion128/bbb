@@ -336,13 +336,7 @@ fn hud_run_from_component(run: &StyledTextRun, base: &ComponentStyle) -> HudComp
         visual: HudStyledTextRun {
             shadow_color: style.shadow_color,
             text: run.text.clone(),
-            style: HudTextStyle {
-                bold: style.bold == Some(true),
-                italic: style.italic == Some(true),
-                underlined: style.underlined == Some(true),
-                strikethrough: style.strikethrough == Some(true),
-                obfuscated: style.obfuscated == Some(true),
-            },
+            style: crate::component_text::hud_text_style(&style),
             color: style.color,
         },
         font: style.font.clone(),

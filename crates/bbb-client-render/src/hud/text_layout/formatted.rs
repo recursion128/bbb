@@ -351,13 +351,13 @@ fn apply_format(run: &mut HudChatStyledChar, format: LegacyTextFormat) {
     match format {
         LegacyTextFormat::Color(color) => {
             run.color = Some(color);
-            run.style = HudTextStyle::default();
+            run.style = HudTextStyle::all_explicit_false();
         }
-        LegacyTextFormat::Bold => run.style.bold = true,
-        LegacyTextFormat::Italic => run.style.italic = true,
-        LegacyTextFormat::Underlined => run.style.underlined = true,
-        LegacyTextFormat::Strikethrough => run.style.strikethrough = true,
-        LegacyTextFormat::Obfuscated => run.style.obfuscated = true,
+        LegacyTextFormat::Bold => run.style.set_bold(true),
+        LegacyTextFormat::Italic => run.style.set_italic(true),
+        LegacyTextFormat::Underlined => run.style.set_underlined(true),
+        LegacyTextFormat::Strikethrough => run.style.set_strikethrough(true),
+        LegacyTextFormat::Obfuscated => run.style.set_obfuscated(true),
     }
 }
 

@@ -224,6 +224,7 @@ pub(crate) fn hud_disconnected_screen(
                         underlined: run.underlined,
                         strikethrough: run.strikethrough,
                         obfuscated: run.obfuscated,
+                        explicit_false_flags: 0,
                     },
                     color: run.color,
                 },

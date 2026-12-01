@@ -750,6 +750,47 @@ mod tests {
                 .collect::<Vec<_>>(),
             [('a', 0), ('b', 1)]
         );
+
+        // Vanilla `Style.equals` (`Style.java:582-588`) distinguishes unset (`None`)
+        // from explicit `Some(false)` flags, so adjacent underlined parts that differ
+        // only by unset vs explicitly-false italic start a fresh local index (`Font.java:358`).
+        let unset_italic = crate::HudSubsequenceKey {
+            style: crate::HudTextStyle::from_option_flags(None, None, Some(true), None, None),
+            ..Default::default()
+        };
+        let explicit_false_italic = crate::HudSubsequenceKey {
+            style: crate::HudTextStyle::from_option_flags(
+                None,
+                Some(false),
+                Some(true),
+                None,
+                None,
+            ),
+            ..Default::default()
+        };
+        let split_parts = [
+            (
+                'a',
+                crate::HudSubsequence {
+                    payload: "a",
+                    key: unset_italic,
+                },
+            ),
+            (
+                'b',
+                crate::HudSubsequence {
+                    payload: "b",
+                    key: explicit_false_italic,
+                },
+            ),
+        ];
+        assert_eq!(
+            visual_order_indexed(&split_parts, false)
+                .into_iter()
+                .map(|(ch, _, local_index)| (ch, local_index))
+                .collect::<Vec<_>>(),
+            [('a', 0), ('b', 0)]
+        );
     }
 
     #[test]

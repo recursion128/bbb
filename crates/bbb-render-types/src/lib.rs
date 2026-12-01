@@ -27,7 +27,8 @@ pub mod wasm_sync;
 
 pub use atlas_animation::{
     AtlasGpuAnimationFrame, AtlasGpuAnimationPlan, AtlasGpuAnimationSprite, AtlasMipPatch,
-    AtlasRect, SpriteAnimation, SpriteAnimationFrame, SpriteAnimationFrameTick, SpriteMipLevel,
+    AtlasRect, SpriteAnimation, SpriteAnimationCursor, SpriteAnimationFrame,
+    SpriteAnimationFrameTick, SpriteAnimationSchedule, SpriteMipLevel,
 };
 pub use bbb_facts::{
     cat_variants, color, temperature_animal_variants, wolf_variants, zombie_nautilus_variants,

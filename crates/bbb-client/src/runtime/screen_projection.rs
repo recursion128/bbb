@@ -865,13 +865,7 @@ pub(super) fn hud_command_suggestion_tooltip_runs(
         .map(|run| HudStyledTextRun {
             shadow_color: run.style.shadow_color,
             text: run.text,
-            style: HudTextStyle {
-                bold: run.style.bold == Some(true),
-                italic: run.style.italic == Some(true),
-                underlined: run.style.underlined == Some(true),
-                strikethrough: run.style.strikethrough == Some(true),
-                obfuscated: run.style.obfuscated == Some(true),
-            },
+            style: crate::component_text::hud_text_style(&run.style),
             color: run.style.color,
         })
         .collect()

@@ -627,13 +627,7 @@ fn hud_chat_run(text: &str, style: &bbb_protocol::ComponentStyle) -> HudStyledTe
     HudStyledTextRun {
         shadow_color: style.shadow_color,
         text: text.to_string(),
-        style: HudTextStyle {
-            bold: style.bold == Some(true),
-            italic: style.italic == Some(true),
-            underlined: style.underlined == Some(true),
-            strikethrough: style.strikethrough == Some(true),
-            obfuscated: style.obfuscated == Some(true),
-        },
+        style: crate::component_text::hud_text_style(style),
         color: style.color,
     }
 }
