@@ -521,7 +521,9 @@ fn handle_gameplay_binding(
             queue_player_input_command(counters, net_commands, after);
             let just_toggled_creative_flight =
                 maybe_toggle_creative_flight(input, counters, world, net_commands, before, after);
-            if should_queue_start_fall_flying(world, before, after) && !just_toggled_creative_flight
+            if !just_toggled_creative_flight
+                && should_queue_start_fall_flying(world, before, after)
+                && world.try_start_local_player_fall_flying()
             {
                 queue_player_command_action(
                     counters,
