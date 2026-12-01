@@ -132,6 +132,21 @@ impl<'a> AudioCommandResolver<'a> {
         &self,
         state: &LocalSoundEventState,
     ) -> Result<AudioCommand, AudioResolveError> {
+        self.play_local_sound_with_managed_music(state, false)
+    }
+
+    pub fn play_managed_music(
+        &self,
+        state: &LocalSoundEventState,
+    ) -> Result<AudioCommand, AudioResolveError> {
+        self.play_local_sound_with_managed_music(state, true)
+    }
+
+    fn play_local_sound_with_managed_music(
+        &self,
+        state: &LocalSoundEventState,
+        managed_music: bool,
+    ) -> Result<AudioCommand, AudioResolveError> {
         let (event_id, _) = self.event_id_for_holder(&state.sound)?;
         let sound = self.resolve_event_for_seed(&event_id, state.seed)?;
         let category = AudioCategory::from_world_source(&state.source);
@@ -146,6 +161,7 @@ impl<'a> AudioCommandResolver<'a> {
             seed: state.seed,
             category,
             sound,
+            managed_music,
         }))
     }
 

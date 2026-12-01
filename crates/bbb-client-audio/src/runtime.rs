@@ -863,6 +863,7 @@ impl NativeAudioRuntime {
                 command.category.clone(),
                 command.channel_gain,
                 command.playback_rate,
+                command.managed_music,
             ),
             AudioCommand::PlayPositionedSound(command) => self.play_positioned_sound(command),
             AudioCommand::PlayEntitySound(command) => self.play_spatial_sound(
@@ -897,6 +898,10 @@ impl NativeAudioRuntime {
                 self.stop_sounds(command);
                 Ok(())
             }
+            AudioCommand::StopManagedMusic => {
+                self.scheduler.stop_managed_music();
+                Ok(())
+            }
             AudioCommand::SetMusicGain(command) => {
                 self.set_music_gain(command.gain);
                 Ok(())
@@ -914,10 +919,20 @@ impl NativeAudioRuntime {
         category: AudioCategory,
         channel_gain: f32,
         playback_rate: f32,
+        managed_music: bool,
     ) -> Result<()> {
-        self.play_local_sound_with_role(sound, category, channel_gain, playback_rate, false, false)
+        self.play_local_sound_with_role(
+            sound,
+            category,
+            channel_gain,
+            playback_rate,
+            false,
+            false,
+            managed_music,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn play_local_sound_with_role(
         &mut self,
         sound: &ResolvedSound,
@@ -926,6 +941,7 @@ impl NativeAudioRuntime {
         playback_rate: f32,
         looping: bool,
         ambient_loop: bool,
+        managed_music: bool,
     ) -> Result<()> {
         let Some(launch) =
             self.scheduler
@@ -966,6 +982,7 @@ impl NativeAudioRuntime {
             handle,
             false,
             ambient_loop,
+            managed_music,
             channel_gain,
             launch.playback_rate,
         );
@@ -1073,6 +1090,7 @@ impl NativeAudioRuntime {
             handle,
             tickable,
             false,
+            false,
             channel_gain,
             launch.playback_rate,
         );
@@ -1124,13 +1142,16 @@ impl NativeAudioRuntime {
         let starts = self.scheduler.plan_and_update_ambient_loops(desired);
         for desired_index in starts {
             let desired = &desired[desired_index];
+            // Vanilla `AbstractSoundInstance.java:84-86` multiplies the ambient loop
+            // instance pitch (1.0) by the resolved `sounds.json` entry pitch.
             self.play_local_sound_with_role(
                 &desired.sound,
                 AudioCategory::Ambient,
                 desired.channel_gain,
-                1.0,
+                desired.sound.entry_pitch,
                 true,
                 true,
+                false,
             )?;
         }
         Ok(())
@@ -1717,6 +1738,7 @@ mod tests {
             },
             tickable: false,
             ambient_loop: false,
+            managed_music: true,
             base_channel_gain: 1.0,
             playback_rate: 1.0,
             minimum_delete_tick: MINIMUM_SOURCE_LIFETIME_TICKS,
@@ -1772,6 +1794,7 @@ mod tests {
             },
             tickable: false,
             ambient_loop: false,
+            managed_music: true,
             base_channel_gain: 1.0,
             playback_rate: 1.0,
             minimum_delete_tick: runtime
@@ -1891,6 +1914,38 @@ mod tests {
             .last_error
             .unwrap()
             .contains("active generation 4"));
+    }
+
+    #[cfg(not(feature = "device"))]
+    #[test]
+    fn ambient_loop_uses_resolved_entry_pitch() {
+        let path = unique_preload_path("ambient-pitch");
+        crate::preload::write_test_ogg(&path);
+        let mut runtime = NativeAudioRuntime::new_with_resource_generation(0).unwrap();
+        let sound = ResolvedSound {
+            event_id: "minecraft:ambient.nether_wastes.loop".to_string(),
+            sound_name: "minecraft:ambient/nether/nether_wastes/loop".to_string(),
+            ogg_path: path.clone(),
+            resource_generation: 0,
+            stream: false,
+            preload: false,
+            attenuation_distance: 16,
+            entry_volume: 1.0,
+            entry_pitch: 0.75,
+        };
+        runtime
+            .handle_command(&AudioCommand::SyncAmbientLoops(
+                crate::SyncAmbientLoopsCommand {
+                    loops: vec![crate::AmbientLoopSoundCommand {
+                        sound,
+                        channel_gain: 0.5,
+                    }],
+                },
+            ))
+            .unwrap();
+        assert_eq!(runtime.scheduler.playing.len(), 1);
+        assert_eq!(runtime.scheduler.playing[0].playback_rate, 0.75);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(not(feature = "device"))]

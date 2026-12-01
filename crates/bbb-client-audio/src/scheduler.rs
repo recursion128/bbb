@@ -74,6 +74,7 @@ pub(crate) struct ScheduledVoice<H> {
     pub(crate) handle: H,
     pub(crate) tickable: bool,
     pub(crate) ambient_loop: bool,
+    pub(crate) managed_music: bool,
     pub(crate) base_channel_gain: f32,
     pub(crate) playback_rate: f32,
     pub(crate) minimum_delete_tick: u64,
@@ -153,11 +154,11 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
             .map(|sound| sound.sound_name.as_str())
     }
 
+    // Vanilla `MusicManager.java:45,68,96` tracks only the background music
+    // instance started by the music manager, not arbitrary `SoundSource.MUSIC`
+    // sounds triggered by server packets or `/playsound`.
     fn latest_retained_music(&self) -> Option<&ScheduledVoice<H>> {
-        self.playing
-            .iter()
-            .rev()
-            .find(|sound| sound.category == AudioCategory::Music)
+        self.playing.iter().rev().find(|sound| sound.managed_music)
     }
 
     pub(crate) fn drain_playback_events(
@@ -273,6 +274,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
         handle: H,
         tickable: bool,
         ambient_loop: bool,
+        managed_music: bool,
         base_channel_gain: f32,
         playback_rate: f32,
     ) {
@@ -286,12 +288,21 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
             handle,
             tickable,
             ambient_loop,
+            managed_music,
             base_channel_gain,
             playback_rate,
             minimum_delete_tick: self
                 .tick_count
                 .saturating_add(MINIMUM_SOURCE_LIFETIME_TICKS),
         });
+    }
+
+    pub(crate) fn stop_managed_music(&mut self) {
+        for sound in &mut self.playing {
+            if sound.managed_music {
+                sound.handle.stop();
+            }
+        }
     }
 
     pub(crate) fn stop_sounds(&mut self, command: &StopSoundCommand) {
@@ -965,6 +976,7 @@ mod tests {
             },
             false,
             true,
+            false,
             0.5,
             1.0,
         );
@@ -983,6 +995,7 @@ mod tests {
             },
             false,
             true,
+            false,
             0.5,
             1.0,
         );
@@ -1061,5 +1074,66 @@ mod tests {
         assert!(!entity_bound_sound_is_missing(None, &active));
         assert!(!entity_bound_sound_is_missing(Some(123), &active));
         assert!(entity_bound_sound_is_missing(Some(404), &active));
+    }
+
+    #[test]
+    fn managed_music_tracking_and_stop_ignore_unmanaged_music_category_sounds() {
+        let mut scheduler =
+            VoiceScheduler::<MockVoiceHandle>::new(AudioChannelLimits::from_mono_sources(256));
+        let mock_voice = || MockVoiceHandle {
+            active: true,
+            streaming: false,
+            volume: 1.0,
+            rate: 1.0,
+            position: [0.0; 3],
+        };
+
+        // Server `/playsound ... music` voice must not masquerade as managed background music.
+        scheduler.push_voice(
+            &test_resolved_sound("minecraft:music.server_custom"),
+            AudioCategory::Music,
+            None,
+            [0.0; 3],
+            None,
+            mock_voice(),
+            false,
+            false,
+            false,
+            1.0,
+            1.0,
+        );
+        assert_eq!(scheduler.active_music_event_id(), None);
+        assert_eq!(scheduler.active_music_sound_name(), None);
+
+        // Managed background music is tracked independently of the server sound.
+        scheduler.push_voice(
+            &test_resolved_sound("minecraft:music.game"),
+            AudioCategory::Music,
+            None,
+            [0.0; 3],
+            None,
+            mock_voice(),
+            false,
+            false,
+            true,
+            1.0,
+            1.0,
+        );
+        assert_eq!(
+            scheduler.active_music_event_id(),
+            Some("minecraft:music.game")
+        );
+
+        // Stopping managed music stops only the managed track, leaving the server sound playing.
+        scheduler.stop_managed_music();
+        assert!(scheduler.playing[0].handle.is_active());
+        assert!(!scheduler.playing[1].handle.is_active());
+
+        // Explicit category-wide `/stopsound @s music` still stops the server music-category sound.
+        scheduler.stop_sounds(&StopSoundCommand {
+            category: Some(AudioCategory::Music),
+            name: None,
+        });
+        assert!(!scheduler.playing[0].handle.is_active());
     }
 }

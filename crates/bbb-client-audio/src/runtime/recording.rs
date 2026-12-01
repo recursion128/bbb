@@ -219,7 +219,7 @@ mod tests {
             entry_pitch: 1.0,
         };
         runtime
-            .play_local_sound_with_role(&sound, AudioCategory::Music, 1.0, 1.0, true, false)
+            .play_local_sound_with_role(&sound, AudioCategory::Music, 1.0, 1.0, true, false, true)
             .unwrap();
         runtime.flush_pending_decodes(Duration::from_secs(5));
         openal_state_mut(&mut runtime)

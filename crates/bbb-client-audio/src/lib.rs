@@ -47,4 +47,4 @@ pub use residency::probe_bounded_audio_file;
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "device", test)))]
 pub use runtime::NativeAudioRuntime;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-pub use webaudio::WebAudioRuntime;
+pub use webaudio::{set_web_audio_work_dispatcher, WebAudioRuntime};

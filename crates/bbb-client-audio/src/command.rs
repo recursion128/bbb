@@ -10,6 +10,7 @@ pub enum AudioCommand {
     PlayJukeboxSong(PlayJukeboxSongCommand),
     StopJukeboxSong(StopJukeboxSongCommand),
     StopSound(StopSoundCommand),
+    StopManagedMusic,
     SetMusicGain(SetMusicGainCommand),
     SyncAmbientLoops(SyncAmbientLoopsCommand),
     TickEntitySoundPositions(TickEntitySoundPositionsCommand),
@@ -25,6 +26,8 @@ pub struct PlayLocalSoundCommand {
     pub channel_gain: f32,
     pub playback_rate: f32,
     pub seed: i64,
+    #[serde(default)]
+    pub managed_music: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

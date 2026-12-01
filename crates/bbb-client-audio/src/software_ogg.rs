@@ -240,7 +240,6 @@ impl IncrementalOggDecoder {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn decode_ogg_planar(
     bytes: Vec<u8>,
     allow_streaming: bool,

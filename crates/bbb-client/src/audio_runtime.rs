@@ -111,6 +111,9 @@ pub(crate) trait AudioEventSink {
     fn set_sound_event_registry(&mut self, registry: SoundEventRegistry);
     fn set_jukebox_song_registry(&mut self, registry: JukeboxSongRegistry);
     fn play_local_sound(&mut self, state: &LocalSoundEventState);
+    fn play_managed_music(&mut self, state: &LocalSoundEventState) {
+        self.play_local_sound(state);
+    }
     fn play_positioned_sound(&mut self, state: &SoundEventState);
     fn play_entity_sound(&mut self, state: &SoundEntityEventState, position: Option<[f64; 3]>);
     fn play_jukebox_song(&mut self, state: &JukeboxLevelEventState);
@@ -535,6 +538,19 @@ impl AudioEventSink for NativeAudioRuntime {
         self.handle_resolved_command(command);
     }
 
+    fn play_managed_music(&mut self, state: &LocalSoundEventState) {
+        let command = {
+            let resolver = AudioCommandResolver::with_jukebox_registry(
+                &self.catalog,
+                &self.registry,
+                &self.jukebox_registry,
+                self.volume_settings,
+            );
+            resolver.play_managed_music(state)
+        };
+        self.handle_resolved_command(command);
+    }
+
     fn play_positioned_sound(&mut self, state: &SoundEventState) {
         let command = {
             let resolver = AudioCommandResolver::with_jukebox_registry(
@@ -603,6 +619,10 @@ impl AudioEventSink for NativeAudioRuntime {
             resolver.stop_sound(state)
         };
         self.submit_command(&command);
+    }
+
+    fn stop_music(&mut self) {
+        self.submit_command(&AudioCommand::StopManagedMusic);
     }
 
     fn set_music_gain(&mut self, gain: f32) {
@@ -862,6 +882,7 @@ fn audible_record(command: &AudioCommand, loops: &mut Vec<String>) -> Option<ser
             "category": c.category.as_ref().map(|category| format!("{category:?}")),
             "name": c.name,
         }),
+        AudioCommand::StopManagedMusic => serde_json::json!({"op": "stop_managed_music"}),
         AudioCommand::SetMusicGain(c) => {
             serde_json::json!({"op": "music_gain", "gain": round(f64::from(c.gain))})
         }

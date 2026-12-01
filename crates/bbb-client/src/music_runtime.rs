@@ -325,7 +325,7 @@ impl MusicRuntime {
         observation: AudioCommandObservation,
         audio: &mut dyn AudioEventSink,
     ) {
-        audio.play_local_sound(&music_sound(world, &selected.event_id));
+        audio.play_managed_music(&music_sound(world, &selected.event_id));
         self.current_music = Some(selected.event_id);
         self.pending_start = Some(observation);
         self.next_song_delay = i32::MAX;

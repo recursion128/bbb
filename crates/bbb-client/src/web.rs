@@ -1214,6 +1214,9 @@ async fn run_web_client_inner() -> Result<()> {
                     bbb_client_render::set_web_png_encode_dispatcher(
                         crate::terrain_upload::wasm_dispatch::spawn_from_main_thread,
                     );
+                    bbb_client_audio::set_web_audio_work_dispatcher(
+                        crate::terrain_upload::wasm_dispatch::spawn_from_main_thread,
+                    );
                     let (core_assets_tx, core_assets_rx) = bbb_render_types::wasm_sync::wait_slot();
                     let worker_particle_status: bbb_protocol::packets::ClientParticleStatus =
                         args.client_particles.into();
