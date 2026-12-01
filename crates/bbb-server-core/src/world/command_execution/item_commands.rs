@@ -135,12 +135,13 @@ impl ServerWorld {
         level: &crate::world::LevelId,
         pos: bbb_protocol::packets::BlockPos,
     ) -> Option<usize> {
-        self.level_by_id(level)
-            .chunks
-            .block_entities()
-            .get(pos)
-            .and_then(crate::block_entity::BlockEntity::container_slots)
-            .map(|items| items.len())
+        // `JukeboxBlockEntity` implements `ContainerSingleItem.BlockContainerSingleItem`
+        // (`JukeboxBlockEntity.java:22`, `ContainerSingleItem.java:22-24`).
+        let entity = self.level_by_id(level).chunks.block_entities().get(pos)?;
+        if entity.jukebox().is_some() {
+            return Some(1);
+        }
+        entity.container_slots().map(|items| items.len())
     }
 
     pub(in crate::world) fn unpack_item_command_vehicle(

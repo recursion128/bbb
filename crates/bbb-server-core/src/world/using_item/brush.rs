@@ -61,7 +61,11 @@ impl ServerWorld {
         let Some(player) = self.levels.player(connection_id) else {
             return false;
         };
-        match player.cold.cooldowns.is_on_cooldown(stack) {
+        match player
+            .cold
+            .cooldowns
+            .is_on_cooldown(stack, self.registries.content_registry())
+        {
             Ok(true) => return false,
             Ok(false) => {}
             Err(error) => {

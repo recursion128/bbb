@@ -298,12 +298,14 @@ impl ServerWorld {
         if cooldown_ticks <= 0 {
             return;
         }
+        let content_registry = self.registries.content_registry();
         let player = self
             .levels
             .player_mut(connection_id)
             .expect("the blocking session is connected");
         let group = crate::item_cooldowns::cooldown_group(
             super::runtime_item_in_hand(player, hand).summary(),
+            content_registry,
         )
         .map(str::to_owned);
         if let Ok(group) = group {

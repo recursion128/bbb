@@ -369,6 +369,9 @@ impl ServerWorld {
     /// Keeps [`SimulationGameRules`] in step with the rule table's own answer,
     /// which is what makes the projection a cache rather than a second store.
     pub(super) fn absorb_game_rule(&mut self, outcome: &AdminOutcome) {
+        if outcome.replayed {
+            return;
+        }
         if let Ok(AdminResult::GameRule(report)) = &outcome.result {
             self.game_rules.set(report.key, report.value);
         }

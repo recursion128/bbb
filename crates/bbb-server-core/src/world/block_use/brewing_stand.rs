@@ -233,7 +233,7 @@ impl ServerWorld {
 
     /// The `minecraft:brewing_fuel` members
     /// (`BrewingStandMenu.java:135-137`) over the live item tags.
-    fn brewing_fuel_tag(&self) -> Option<Arc<BTreeSet<i32>>> {
+    pub(in crate::world) fn brewing_fuel_tag(&self) -> Option<Arc<BTreeSet<i32>>> {
         self.datapack_tables.brewing_fuel_items(self.item_tags())
     }
 

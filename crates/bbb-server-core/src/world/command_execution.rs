@@ -172,8 +172,13 @@ impl ServerWorld {
             crate::world::game_master_blocks::loaded::after_load(slice, pos, previous_automatic)
         });
         self.finish_loaded_block_entity_side_effects(*level, pos, state, previous_jukebox_item);
+        // `BlockDataAccessor.setData` (`BlockDataAccessor.java:59`) calls
+        // `BlockEntity.setChanged()` (`BlockEntity.java:198`), notifying comparators.
+        self.with_level(level, |slice| {
+            let current_state = slice.block_state(pos);
+            slice.block_entity_set_changed(pos, current_state);
+        });
         let current = self.level_mut_by_id(level);
-        current.chunks.block_entities_mut().set_changed(pos);
         current
             .changed_block_broadcasts
             .insert((pos.x, pos.y, pos.z));
@@ -184,6 +189,44 @@ impl ServerWorld {
             .map(|entity| entity.command_data_with_resolver(&resolver))
             .transpose()
             .map_err(|error| bbb_protocol::component_literal_nbt(error.to_string()))
+    }
+
+    pub(crate) fn command_random(
+        &self,
+        level: &bbb_server_types::save::Java26LevelKey,
+    ) -> &crate::random::GameRandom {
+        &self.level_by_id(&self.require_level_id(level)).random
+    }
+
+    /// Ensures the candidate column is FULL-loaded before block queries read its
+    /// terrain (`Level.getBlockState` -> `Level.getChunk`, `Level.java:361-367`).
+    pub(crate) fn ensure_command_chunk_loaded(
+        &mut self,
+        level: &bbb_server_types::save::Java26LevelKey,
+        pos: BlockPos,
+    ) {
+        if !(-super::HORIZONTAL_LIMIT..super::HORIZONTAL_LIMIT).contains(&pos.x)
+            || !(-super::HORIZONTAL_LIMIT..super::HORIZONTAL_LIMIT).contains(&pos.z)
+        {
+            return;
+        }
+        let dimension = self.require_level_id(level);
+        let chunk = (pos.x >> 4, pos.z >> 4);
+        if self
+            .level_by_id(&dimension)
+            .chunks
+            .is_ticking_full(chunk.0, chunk.1)
+        {
+            return;
+        }
+        if let Err(error) = self.publish_full_columns(&dimension, &[chunk]) {
+            tracing::warn!(
+                event = "command.chunk_load_failed",
+                chunk_x = chunk.0,
+                chunk_z = chunk.1,
+                error = %error,
+            );
+        }
     }
 
     pub(in crate::world) fn playing_jukebox_item(

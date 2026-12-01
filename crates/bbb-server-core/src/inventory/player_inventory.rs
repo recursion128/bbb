@@ -1048,6 +1048,12 @@ impl PlayerInventoryMenu {
         self.brewing_fuels = Some(fuels);
     }
 
+    pub fn refresh_brewing_fuel(&mut self, fuels: &Arc<BTreeSet<i32>>) {
+        if self.brewing_fuels.is_some() {
+            self.brewing_fuels = Some(Arc::clone(fuels));
+        }
+    }
+
     pub(super) fn clear_brewing_fuel(&mut self) {
         self.brewing_fuels = None;
     }

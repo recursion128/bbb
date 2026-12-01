@@ -859,7 +859,7 @@ impl ServerWorld {
         self.levels[connection_id]
             .cold
             .cooldowns
-            .is_on_cooldown(stack)
+            .is_on_cooldown(stack, self.registries.content_registry())
             .unwrap_or(false)
     }
 

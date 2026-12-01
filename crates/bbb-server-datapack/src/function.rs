@@ -25,6 +25,8 @@ pub const MAX_COMMAND_LINE_CHARS: usize = 2_000_000;
 /// One held command line after the `fromLines` line surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionLine {
+    /// 1-based source line number (`CommandFunction.java:36`).
+    pub line_number: usize,
     /// The trimmed, continuation-folded line.
     pub line: Arc<[u16]>,
 }
@@ -107,7 +109,10 @@ pub fn parse_function_source(text: &str) -> Result<CommandFunctionSource, Functi
                 message,
             });
         }
-        lines.push(FunctionLine { line: line.into() });
+        lines.push(FunctionLine {
+            line_number,
+            line: line.into(),
+        });
     }
     Ok(CommandFunctionSource { lines })
 }

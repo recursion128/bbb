@@ -182,7 +182,7 @@ fn value_candidates(
             texts
         }
         // EntitySelectorOptions.java:264-304.
-        "type" if !type_parses(bare) => {
+        "type" if !type_parses(bare, world.plugins().content_registry()) => {
             let inversely = used
                 .iter()
                 .any(|(key, inverted)| *key == "type" && *inverted);
@@ -190,7 +190,16 @@ fn value_candidates(
                 .biome_tags()
                 .map(|tags| tags.tag_ids("minecraft:entity_type").collect())
                 .unwrap_or_default();
-            let ids = VANILLA_ENTITY_TYPES.iter().map(|entry| entry.resource_id);
+            let content_registry = world.plugins().content_registry();
+            let ids = VANILLA_ENTITY_TYPES
+                .iter()
+                .map(|entry| entry.resource_id)
+                .chain(
+                    content_registry
+                        .entities()
+                        .iter()
+                        .map(|entry| entry.resource_id.as_str()),
+                );
             let mut texts = Vec::new();
             texts.extend(
                 ids.clone()
@@ -247,7 +256,10 @@ fn prefixed_matches(contents: &str, prefix: &str, id: &str) -> bool {
 }
 
 /// Whether the `type` value reads: a tag is any identifier, a type must exist.
-fn type_parses(value: &str) -> bool {
+fn type_parses(
+    value: &str,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> bool {
     match value.strip_prefix('#') {
         Some(tag) => !tag.is_empty(),
         None => {
@@ -259,6 +271,7 @@ fn type_parses(value: &str) -> bool {
             VANILLA_ENTITY_TYPES
                 .iter()
                 .any(|entry| entry.resource_id == id)
+                || content_registry.entity_by_resource_id(&id).is_some()
         }
     }
 }

@@ -302,7 +302,7 @@ impl ServerWorld {
         if player
             .cold
             .cooldowns
-            .is_on_cooldown(&context.item)
+            .is_on_cooldown(&context.item, self.registries.content_registry())
             .unwrap_or(false)
         {
             return Ok(ItemUseResult::Pass);
@@ -419,11 +419,16 @@ impl ServerWorld {
         let ticks = cooldown
             .use_cooldown_ticks()
             .expect("validated use cooldown duration");
+        let content_registry = self.registries.content_registry();
         let player = self
             .levels
             .player_mut(connection_id)
             .expect("connection presence was checked");
-        let packet = match player.cold.cooldowns.add_cooldown(stack_before_use, ticks) {
+        let packet = match player
+            .cold
+            .cooldowns
+            .add_cooldown(stack_before_use, ticks, content_registry)
+        {
             Ok(packet) => packet,
             Err(_) => return,
         };

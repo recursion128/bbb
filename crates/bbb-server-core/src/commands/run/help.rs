@@ -33,7 +33,9 @@ pub(super) fn help(
         _ => unreachable!("help command is a greedy brigadier string"),
     };
 
-    let usage = smart_usage(node, source.permission);
+    let enabled_features = world.enabled_feature_ids();
+    let enabled_feature_refs: Vec<&str> = enabled_features.iter().map(String::as_str).collect();
+    let usage = smart_usage(node, source.permission, &enabled_feature_refs);
     for line in &usage {
         let mut text = prefix.clone();
         text.push_str(line);
@@ -42,14 +44,24 @@ pub(super) fn help(
     Ok(i32::try_from(usage.len()).expect("the command tree fits in i32"))
 }
 
-fn smart_usage(node: u16, permission: CommandPermission) -> Vec<String> {
+fn smart_usage(
+    node: u16,
+    permission: CommandPermission,
+    enabled_features: &[&str],
+) -> Vec<String> {
     let optional = catalog::node(node).executable;
-    catalog::usable_children(node, permission)
-        .map(|child| usage(child, permission, optional, false))
+    catalog::usable_children_with_features(node, permission, enabled_features)
+        .map(|child| usage(child, permission, enabled_features, optional, false))
         .collect()
 }
 
-fn usage(node: u16, permission: CommandPermission, optional: bool, deep: bool) -> String {
+fn usage(
+    node: u16,
+    permission: CommandPermission,
+    enabled_features: &[&str],
+    optional: bool,
+    deep: bool,
+) -> String {
     let current = catalog::node(node);
     let own_usage = usage_text(node);
     let own_usage = if optional {
@@ -72,15 +84,22 @@ fn usage(node: u16, permission: CommandPermission, optional: bool, deep: bool) -
     }
 
     let child_optional = current.executable;
-    let children = catalog::usable_children(node, permission).collect::<Vec<_>>();
+    let children =
+        catalog::usable_children_with_features(node, permission, enabled_features).collect::<Vec<_>>();
     if children.len() == 1 {
-        let child = usage(children[0], permission, child_optional, child_optional);
+        let child = usage(
+            children[0],
+            permission,
+            enabled_features,
+            child_optional,
+            child_optional,
+        );
         return format!("{own_usage} {child}");
     }
     if children.len() > 1 {
         let mut recursive = Vec::new();
         for child in &children {
-            let child_usage = usage(*child, permission, child_optional, true);
+            let child_usage = usage(*child, permission, enabled_features, child_optional, true);
             if !recursive.contains(&child_usage) {
                 recursive.push(child_usage);
             }

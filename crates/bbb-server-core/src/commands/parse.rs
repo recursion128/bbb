@@ -660,8 +660,7 @@ fn relevant_children(
         if !catalog::is_gamerule_node(child) {
             return catalog::is_usable(child, permission);
         }
-        let features =
-            enabled_features.get_or_insert_with(|| world.command_datapacks().enabled_features);
+        let features = enabled_features.get_or_insert_with(|| world.enabled_feature_ids());
         let refs = features.iter().map(String::as_str).collect::<Vec<_>>();
         catalog::is_usable_with_features(child, permission, &refs)
     };

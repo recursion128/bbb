@@ -334,8 +334,32 @@ pub(crate) enum DatapackInsertion {
     After(String),
 }
 
-/// Queued datapack reload operation computed against the latest committed
-/// generation when its turn starts (`MinecraftServer.java:1531-1547`).
+/// Who initiated a datapack reload, so asynchronous failures target only that
+/// caller (`ReloadCommand.java:18-24`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReloadInitiator {
+    Player(uuid::Uuid),
+    Console,
+    Other,
+}
+
+impl ReloadInitiator {
+    pub(crate) fn from_source(source: &commands::CommandSource) -> Self {
+        match source.identity {
+            commands::CommandSourceIdentity::Player => Self::Player(source.uuid),
+            commands::CommandSourceIdentity::Server => Self::Console,
+            commands::CommandSourceIdentity::Block { .. }
+            | commands::CommandSourceIdentity::StoredEntity { .. } => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QueuedDatapackReload {
+    pub(crate) op: DatapackReloadOp,
+    pub(crate) initiator: ReloadInitiator,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DatapackReloadOp {
     Rediscover,
@@ -351,8 +375,14 @@ pub(crate) enum DatapackReloadOp {
 impl ServerWorld {
     /// Queues a `/datapack enable|disable` or `/reload` operation to execute in
     /// command order (`DataPackCommand.java:213`, `MinecraftServer.java:1531-1547`).
-    pub(crate) fn enqueue_datapack_reload_op(&mut self, op: DatapackReloadOp) {
-        self.cold.pending_datapack_ops.push_back(op);
+    pub(crate) fn enqueue_datapack_reload_op(
+        &mut self,
+        op: DatapackReloadOp,
+        initiator: ReloadInitiator,
+    ) {
+        self.cold
+            .pending_datapack_ops
+            .push_back(QueuedDatapackReload { op, initiator });
     }
 
     /// Pops the next queued datapack reload operation and resolves its target
@@ -365,22 +395,22 @@ impl ServerWorld {
         if self.cold.in_flight_datapack_op.is_some() {
             return None;
         }
-        while let Some(op) = self.cold.pending_datapack_ops.pop_front() {
-            let target = match &op {
+        while let Some(queued) = self.cold.pending_datapack_ops.pop_front() {
+            let target = match &queued.op {
                 DatapackReloadOp::Rediscover => None,
                 DatapackReloadOp::Enable { .. } | DatapackReloadOp::Disable { .. } => {
                     let mut packs = self.committed_command_datapacks();
                     if !super::command_reads::apply_datapack_reload_op(
                         &packs.available,
                         &mut packs.selected,
-                        &op,
+                        &queued.op,
                     ) {
                         continue;
                     }
                     Some(packs.selected.into_iter().map(|pack| pack.id).collect())
                 }
             };
-            self.cold.in_flight_datapack_op = Some(op);
+            self.cold.in_flight_datapack_op = Some(queued);
             return Some(target);
         }
         None
@@ -400,25 +430,55 @@ impl ServerWorld {
     ///
     /// `MinecraftServer.reloadResources` replaces the resources on the server
     /// thread once the new generation is complete; a build that failed leaves
-    /// the running one untouched and `ReloadCommand.reloadPacks` reports
-    /// `commands.reload.failure`. Failure reaches everyone who could have asked
-    /// for the reload, because the answer arrives long after the command did
-    /// and the world no longer knows who that was.
+    /// the running one untouched and `ReloadCommand.reloadPacks`
+    /// (`ReloadCommand.java:18-24`) calls `source.sendFailure` on the
+    /// initiating command source instead of broadcasting to unrelated players.
     pub(super) fn install_datapacks(
         &mut self,
         startup: ReloadedDatapacks,
         events: &mut Vec<WorldEvent>,
     ) -> bool {
-        let installed = self.try_install_datapacks(startup, events);
-        if self.cold.in_flight_datapack_op.take().is_none() {
-            let _ = self.cold.pending_datapack_ops.pop_front();
+        let initiator = self
+            .cold
+            .in_flight_datapack_op
+            .take()
+            .or_else(|| self.cold.pending_datapack_ops.pop_front())
+            .map(|queued| queued.initiator);
+        self.try_install_datapacks(startup, initiator, events)
+    }
+
+    fn send_reload_failure(
+        &self,
+        initiator: Option<ReloadInitiator>,
+        reason: &str,
+        events: &mut Vec<WorldEvent>,
+    ) {
+        tracing::warn!(
+            event = "world.datapack_reload_failed",
+            reason,
+            "Failed to execute reload"
+        );
+        match initiator {
+            Some(ReloadInitiator::Player(uuid)) => {
+                if let Some(connection_id) = self.connection_of(uuid) {
+                    self.send_system_message(
+                        connection_id,
+                        SystemChat::from_component(commands::reload_failure(), false),
+                        events,
+                    );
+                }
+            }
+            Some(ReloadInitiator::Console) => {
+                events.push(WorldEvent::ConsoleMessage(commands::reload_failure()));
+            }
+            Some(ReloadInitiator::Other) | None => {}
         }
-        installed
     }
 
     fn try_install_datapacks(
         &mut self,
         startup: ReloadedDatapacks,
+        initiator: Option<ReloadInitiator>,
         events: &mut Vec<WorldEvent>,
     ) -> bool {
         match startup {
@@ -428,23 +488,15 @@ impl ServerWorld {
                         .registries
                         .same_frozen_registries(&startup.registries)
                 }) {
-                    self.broadcast(
-                        ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                            commands::reload_failure(),
-                            false,
-                        )),
+                    self.send_reload_failure(
+                        initiator,
+                        "reloaded datapacks changed frozen registries",
                         events,
                     );
                     return false;
                 }
                 let Ok(registries) = self.registries.reload_tags(&startup) else {
-                    self.broadcast(
-                        ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                            commands::reload_failure(),
-                            false,
-                        )),
-                        events,
-                    );
+                    self.send_reload_failure(initiator, "failed to reload registry tags", events);
                     return false;
                 };
                 if self
@@ -453,11 +505,9 @@ impl ServerWorld {
                     .values()
                     .any(|element_id| registries.dimension_type_index(element_id).is_none())
                 {
-                    self.broadcast(
-                        ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                            commands::reload_failure(),
-                            false,
-                        )),
+                    self.send_reload_failure(
+                        initiator,
+                        "reloaded datapacks dropped an active dimension type",
                         events,
                     );
                     return false;
@@ -467,11 +517,9 @@ impl ServerWorld {
                 )
                 .is_err()
                 {
-                    self.broadcast(
-                        ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                            commands::reload_failure(),
-                            false,
-                        )),
+                    self.send_reload_failure(
+                        initiator,
+                        "failed to encode reloaded tag update packet",
                         events,
                     );
                     return false;
@@ -479,11 +527,9 @@ impl ServerWorld {
                 // Reloadable resources finish preparing before the server-thread install
                 // (MinecraftServer.java:1504-1544; ReloadableServerResources.java:76-105).
                 let Ok(noise_resources) = self.prepare_noise_reloadable_resources(&startup) else {
-                    self.broadcast(
-                        ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                            commands::reload_failure(),
-                            false,
-                        )),
+                    self.send_reload_failure(
+                        initiator,
+                        "failed to prepare reloadable noise resources",
                         events,
                     );
                     return false;
@@ -521,7 +567,13 @@ impl ServerWorld {
                     ClientboundPlayPacket::UpdateTags(self.registries.published_tags().clone()),
                     events,
                 );
+                self.cold.damage_types =
+                    load_damage_type_registry(self.cold.config.datapacks.as_deref());
+                self.datapack_tables =
+                    DatapackRuntimeTables::load(self.cold.config.datapacks.as_ref());
                 let connections = self.levels.player_keys().copied().collect::<Vec<_>>();
+                let brewing_fuels = self.brewing_fuel_tag();
+                let utility_facts = self.utility_menu_facts();
                 if let Some(datapacks) = self.cold.config.datapacks.clone() {
                     for connection_id in &connections {
                         let player = self
@@ -533,6 +585,12 @@ impl ServerWorld {
                             &datapacks,
                             self.cold.crafting_item_tags.as_ref(),
                         );
+                        if let Some(fuels) = brewing_fuels.as_ref() {
+                            player.inventory.refresh_brewing_fuel(fuels);
+                        }
+                        player
+                            .inventory
+                            .attach_utility_facts(Arc::clone(&utility_facts));
                     }
                     // PlayerList.reloadResources (`PlayerList.java:841-855`).
                     for connection_id in connections {
@@ -545,10 +603,6 @@ impl ServerWorld {
                         self.send_initial_recipe_book(connection_id, events);
                     }
                 }
-                self.cold.damage_types =
-                    load_damage_type_registry(self.cold.config.datapacks.as_deref());
-                self.datapack_tables =
-                    DatapackRuntimeTables::load(self.cold.config.datapacks.as_ref());
                 // `MinecraftServer.reloadResources` hands the rebuilt library
                 // to `ServerFunctionManager.replaceLibrary`
                 // (ServerFunctionManager.java:78-81), which arms `postReload`
@@ -607,14 +661,8 @@ impl ServerWorld {
                 }
                 true
             }
-            ReloadedDatapacks::Failed(_) => {
-                self.broadcast(
-                    ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                        commands::reload_failure(),
-                        false,
-                    )),
-                    events,
-                );
+            ReloadedDatapacks::Failed(reason) => {
+                self.send_reload_failure(initiator, &reason, events);
                 false
             }
         }

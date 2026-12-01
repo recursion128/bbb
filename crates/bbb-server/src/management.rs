@@ -91,6 +91,14 @@ impl RuntimeGateway {
         }
     }
 
+    /// Announces that one or more management resources changed without a direct
+    /// management tool call (such as an in-game `/whitelist` or `/ban` edit).
+    pub fn publish_resource_changes(&self, uris: &[&'static str]) {
+        for &uri in uris {
+            let _ = self.changes.send(ResourceChange { uri });
+        }
+    }
+
     /// Fails every waiting caller at once, which is what a stopping server owes
     /// them instead of a silent timeout.
     pub fn abandon_pending(&self) {
@@ -165,7 +173,7 @@ impl AdminGateway for RuntimeGateway {
 ///
 /// Read from the tool catalog rather than declared again here: the catalog
 /// already derives it from the request the action belongs to.
-fn is_mutation(action: &str) -> bool {
+pub(crate) fn is_mutation(action: &str) -> bool {
     tool_by_name(action).is_some_and(|tool| !tool.read_only())
 }
 

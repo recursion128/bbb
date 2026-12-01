@@ -495,18 +495,29 @@ pub(crate) struct CommandCx<'w> {
     pub(crate) chat_signer: Option<Uuid>,
 }
 
+/// Compiles one `.mcfunction` line (`CommandFunction.fromLines`,
+/// `CommandFunction.java:77-81` through `parseCommand`, `:96-107`) and returns
+/// the parser diagnostic when compilation rejects it.
+pub(crate) fn compile_function_line(
+    line: &[u16],
+    world: &crate::world::ServerWorld,
+) -> Result<(), String> {
+    let parsed = parse::parse(line, world.function_compilation_permission(), world);
+    if let Some(failure) = parsed.failure(line) {
+        let plain = bbb_server_datapack::language::component_plain_text(&failure.message);
+        return Err(String::from_utf16_lossy(&plain));
+    }
+    if parsed.executable_node().is_none() {
+        return Err("Unknown or incomplete command".to_string());
+    }
+    Ok(())
+}
+
 /// Whether a `.mcfunction` line compiles, which is
 /// `CommandFunction.fromLines`'s dispatcher half
 /// (CommandFunction.java:77-81 through `parseCommand`, `:96-107`).
-///
-/// A line that does not compile takes the whole function down with it: vanilla
-/// wraps the `CommandSyntaxException` in an `IllegalArgumentException` (`:80`)
-/// and `ServerFunctionLibrary` logs the failed future and leaves the id out of
-/// the map (ServerFunctionLibrary.java:104-113). So this answers the question
-/// the loader asks, not the one the runner does.
 pub fn function_line_compiles(line: &[u16], world: &crate::world::ServerWorld) -> bool {
-    let parsed = parse::parse(line, world.function_compilation_permission(), world);
-    parsed.failure(line).is_none() && parsed.executable_node().is_some()
+    compile_function_line(line, world).is_ok()
 }
 
 /// What `CommandDispatcher.getCompletionSuggestions`

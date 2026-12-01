@@ -620,6 +620,7 @@ impl ServerRuntime {
         let (stop_world, world_stop) = std::sync::mpsc::sync_channel(1);
         let (world_done_tx, mut world_done) = oneshot::channel();
         let initial_list_revisions = world.admin_list_revisions();
+        let initial_allowlist_reload_revision = world.allowlist_reload_revision();
         let join_limiter = Arc::new(JoinAdmissionLimiter::new());
         let world_thread = WorldThread {
             world,
@@ -637,6 +638,8 @@ impl ServerRuntime {
             startup: self.startup.clone(),
             admission: admission_tx,
             admission_key: None,
+            published_list_revisions: initial_list_revisions,
+            published_allowlist_reload_revision: initial_allowlist_reload_revision,
             stop: world_stop,
             network: tokio::runtime::Handle::current(),
             in_flight_reload: None,

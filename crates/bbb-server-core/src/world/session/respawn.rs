@@ -103,6 +103,11 @@ impl ServerWorld {
             }
             let health = player.damage.health;
             player.damage = PlayerDamageState::created();
+            // `PlayerList.respawn` (`PlayerList.java:390`) constructs a fresh
+            // `ServerPlayer` with a fresh `ServerItemCooldowns`
+            // (`ServerPlayer.java:567`, `Player.java:169`) and `restoreFrom`
+            // (`ServerPlayer.java:1586`) does not carry cooldowns over.
+            player.cold.cooldowns = Default::default();
             player.cold.portal_cooldown = 0;
             // `restoreFrom`'s `restoreAll` arm (ServerPlayer.java:1592-1602)
             // keeps health, food, effects and the portal process.

@@ -532,8 +532,8 @@ pub(in crate::world) struct WorldCold {
     /// In-flight and queued `/datapack enable|disable` and `/reload` operations
     /// executed sequentially in command order (`DataPackCommand.java:213`,
     /// `MinecraftServer.java:1531-1547`).
-    pub(super) in_flight_datapack_op: Option<datapack_install::DatapackReloadOp>,
-    pub(super) pending_datapack_ops: VecDeque<datapack_install::DatapackReloadOp>,
+    pub(super) in_flight_datapack_op: Option<datapack_install::QueuedDatapackReload>,
+    pub(super) pending_datapack_ops: VecDeque<datapack_install::QueuedDatapackReload>,
     /// Synchronous runtime hooks installed by `bbb-server` for explicit saves
     /// (`/save-all`, `server.save`) and `/whitelist reload` so they execute in
     /// exact command order without `bbb-server-core` owning filesystem I/O.

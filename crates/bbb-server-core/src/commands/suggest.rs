@@ -119,8 +119,10 @@ pub(super) fn completions(
     let start = bbb_protocol::command_utf16_byte_cursor(input, start.min(cursor));
     let remaining = &command[offset + start..];
     let remaining_lower = remaining.to_lowercase();
+    let enabled_features = world.enabled_feature_ids();
+    let enabled_feature_refs: Vec<&str> = enabled_features.iter().map(String::as_str).collect();
     let mut candidates: Vec<Candidate> = Vec::new();
-    for child in catalog::implemented_children(parent) {
+    for child in catalog::implemented_children_with_features(parent, &enabled_feature_refs) {
         if catalog::is_literal(child) {
             // `LiteralCommandNode.listSuggestions`
             // (LiteralCommandNode.java:67-69) offers the literal only when it
@@ -833,17 +835,26 @@ fn tag_suggestions(
 /// `ItemParser` retains the suggestion stage reached by its parse
 /// (`ItemParser.java:124-191`, `:219-266`).
 fn item_argument_candidates(start: usize, remaining: &str, world: &ServerWorld) -> Vec<Candidate> {
+    let content_registry = world.plugins().content_registry();
     let item = scan_command_resource_location(remaining, 0)
         .ok()
         .filter(|(_, id)| {
             bbb_protocol::item_types::vanilla_item_type_for_resource_id(id).is_some()
+                || content_registry.item_by_resource_id(id).is_some()
         });
     let Some((end, _)) = item else {
         let contents = remaining.to_lowercase();
         return VANILLA_ITEM_TYPES
             .iter()
-            .filter(|entry| resource_matches(&contents, entry.resource_id))
-            .map(|entry| Candidate::at(start, plain(entry.resource_id)))
+            .map(|entry| entry.resource_id)
+            .chain(
+                content_registry
+                    .items()
+                    .iter()
+                    .map(|entry| entry.resource_id.as_str()),
+            )
+            .filter(|id| resource_matches(&contents, id))
+            .map(|id| Candidate::at(start, plain(id)))
             .collect();
     };
     if end == remaining.len() {

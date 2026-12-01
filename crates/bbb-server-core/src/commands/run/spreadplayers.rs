@@ -6,18 +6,22 @@ use crate::tick_rate::java_fixed_decimals;
 use bbb_protocol::{component_literal_nbt, packets::BlockPos, NbtSummaryValue};
 use bbb_server_types::fluid::block_state_is_air;
 
-use crate::chunk::ChunkStore;
 use crate::commands::parse::{ArgumentValue, ParseResult};
-use crate::commands::types::TeleportMove;
-use crate::commands::{translatable, CommandCx, CommandSource};
+use crate::commands::types::{CommandAttributeTarget, CommandDamageEntityRef, TeleportMove};
+use crate::commands::{translatable, CommandCx, CommandOrigin, CommandSource};
 use crate::world::ServerWorld;
+use bbb_server_types::save::Java26LevelKey;
 
 use super::{float_argument, select_damage_entity_states, vec2_argument, CommandRun, Outcome};
-use crate::commands::types::CommandDamageEntityRef;
-use crate::commands::CommandOrigin;
 
 /// `SpreadPlayersCommand.MAX_ITERATION_COUNT` (SpreadPlayersCommand.java:35).
 const MAX_ITERATION_COUNT: i32 = 10000;
+
+struct SpreadTarget {
+    victim: CommandAttributeTarget,
+    rotation: [f32; 2],
+    team: Option<bbb_protocol::JavaString>,
+}
 
 pub(super) fn spread_players(
     run: &mut CommandRun,
@@ -42,83 +46,107 @@ fn plan_spread(
     max_height: Option<i32>,
 ) -> Result<(Vec<TeleportMove>, NbtSummaryValue, i32), NbtSummaryValue> {
     let (min_y, max_y) = at.y_bounds(world);
-    world.with_entity_reads(|reads| {
-        let center = vec2_argument(parse, "center").position(at);
-        // `Vec2Argument.getVec2` (Vec2Argument.java:38-41) keeps X/Z as a `Vec2`.
-        let center_x = center[0] as f32;
-        let center_z = center[2] as f32;
-        let spread_distance = float_argument(parse, "spreadDistance");
-        let max_range = float_argument(parse, "maxRange");
-        let respect_teams = boolean_argument(parse, "respectTeams");
-        let targets = entity_targets(parse, source, reads, at)?;
-        // SpreadPlayersCommand.java:66, `:111-115`: the bare form uses
-        // `getMaxY() + 1`; `under` uses the typed height and refuses below minY.
-        let max_height = max_height.unwrap_or(max_y + 1);
-        if max_height < min_y {
-            return Err(translatable(
-                "commands.spreadplayers.failed.invalid.height",
-                vec![
-                    NbtSummaryValue::Int(max_height),
-                    NbtSummaryValue::Int(min_y),
-                ],
-            ));
-        }
-
-        // Vanilla draws `RandomSource.createThreadLocalInstance()`
-        // (SpreadPlayersCommand.java:117); borrow the level's live RNG so
-        // repeated calls in the same tick do not replay identical layouts.
-        let random = reads.random(&at.level);
-        let min_x = f64::from(center_x) - f64::from(max_range);
-        let min_z = f64::from(center_z) - f64::from(max_range);
-        let max_x = f64::from(center_x) + f64::from(max_range);
-        let max_z = f64::from(center_z) + f64::from(max_range);
+    let center = vec2_argument(parse, "center").position(at);
+    // `Vec2Argument.getVec2` (Vec2Argument.java:38-41) keeps X/Z as a `Vec2`.
+    let center_x = center[0] as f32;
+    let center_z = center[2] as f32;
+    let spread_distance = float_argument(parse, "spreadDistance");
+    let max_range = float_argument(parse, "maxRange");
+    let respect_teams = boolean_argument(parse, "respectTeams");
+    let (targets, count) = world.with_entity_reads(|reads| {
+        let found = entity_targets(parse, source, reads, at)?;
         let count = if respect_teams {
-            team_count(&targets, reads.scoreboard)
+            team_count(&found, reads.scoreboard)
         } else {
-            targets.len()
+            found.len()
         };
-        let mut positions = create_initial_positions(random, count, min_x, min_z, max_x, max_z);
-        let area = SpreadArea {
-            min_x,
-            min_z,
-            max_x,
-            max_z,
-            min_y,
-            max_height,
-        };
-        spread_positions(
-            [center_x, center_z],
-            f64::from(spread_distance),
-            &reads.blocks(&at.level).expect("served command level"),
-            random,
-            area,
-            &mut positions,
-            respect_teams,
-        )?;
-        let mut moves = Vec::with_capacity(targets.len());
-        let distance = set_target_positions(
-            &mut moves,
-            &reads.blocks(&at.level).expect("served command level"),
-            reads.scoreboard,
-            at,
-            &targets,
-            &positions,
-            area,
-            respect_teams,
-        );
-        let kind = if respect_teams { "teams" } else { "entities" };
-        let count = i32::try_from(positions.len()).unwrap_or(i32::MAX);
-        let report = translatable(
-            format!("commands.spreadplayers.success.{kind}"),
+        let owned = found
+            .iter()
+            .map(|target| SpreadTarget {
+                victim: target.attribute_target(),
+                rotation: target.rotation(),
+                team: if respect_teams {
+                    match target {
+                        CommandDamageEntityRef::Player(player) => reads
+                            .scoreboard
+                            .players_team(player.name)
+                            .map(|team| team.name.clone()),
+                        CommandDamageEntityRef::Stored(_) => None,
+                    }
+                } else {
+                    None
+                },
+            })
+            .collect::<Vec<_>>();
+        Ok((owned, count))
+    })?;
+    // SpreadPlayersCommand.java:66, `:111-115`: the bare form uses
+    // `getMaxY() + 1`; `under` uses the typed height and refuses below minY.
+    let max_height = max_height.unwrap_or(max_y + 1);
+    if max_height < min_y {
+        return Err(translatable(
+            "commands.spreadplayers.failed.invalid.height",
             vec![
-                NbtSummaryValue::Int(count),
-                NbtSummaryValue::Float(center_x.to_bits()),
-                NbtSummaryValue::Float(center_z.to_bits()),
-                component_literal_nbt(java_fixed_decimals(distance, 2)),
+                NbtSummaryValue::Int(max_height),
+                NbtSummaryValue::Int(min_y),
             ],
-        );
-        Ok((moves, report, count))
-    })
+        ));
+    }
+
+    // Vanilla draws `RandomSource.createThreadLocalInstance()`
+    // (SpreadPlayersCommand.java:117); borrow the level's live RNG so
+    // repeated calls in the same tick do not replay identical layouts.
+    let min_x = f64::from(center_x) - f64::from(max_range);
+    let min_z = f64::from(center_z) - f64::from(max_range);
+    let max_x = f64::from(center_x) + f64::from(max_range);
+    let max_z = f64::from(center_z) + f64::from(max_range);
+    let mut positions = create_initial_positions(
+        world.command_random(&at.level),
+        count,
+        min_x,
+        min_z,
+        max_x,
+        max_z,
+    );
+    let area = SpreadArea {
+        min_x,
+        min_z,
+        max_x,
+        max_z,
+        min_y,
+        max_height,
+    };
+    spread_positions(
+        [center_x, center_z],
+        f64::from(spread_distance),
+        world,
+        &at.level,
+        area,
+        &mut positions,
+        respect_teams,
+    )?;
+    let mut moves = Vec::with_capacity(targets.len());
+    let distance = set_target_positions(
+        &mut moves,
+        world,
+        at,
+        &targets,
+        &positions,
+        area,
+        respect_teams,
+    );
+    let kind = if respect_teams { "teams" } else { "entities" };
+    let count = i32::try_from(positions.len()).unwrap_or(i32::MAX);
+    let report = translatable(
+        format!("commands.spreadplayers.success.{kind}"),
+        vec![
+            NbtSummaryValue::Int(count),
+            NbtSummaryValue::Float(center_x.to_bits()),
+            NbtSummaryValue::Float(center_z.to_bits()),
+            component_literal_nbt(java_fixed_decimals(distance, 2)),
+        ],
+    );
+    Ok((moves, report, count))
 }
 
 fn entity_targets<'a>(
@@ -207,8 +235,8 @@ struct SpreadArea {
 fn spread_positions(
     [center_x, center_z]: [f32; 2],
     spread_dist: f64,
-    blocks: &ChunkStore,
-    random: &GameRandom,
+    world: &mut ServerWorld,
+    level: &Java26LevelKey,
     area: SpreadArea,
     positions: &mut [Position],
     respect_teams: bool,
@@ -250,7 +278,13 @@ fn spread_positions(
                     average.normalize();
                     positions[i].move_away(average);
                 } else {
-                    positions[i].randomize(random, min_x, min_z, max_x, max_z);
+                    positions[i].randomize(
+                        world.command_random(level),
+                        min_x,
+                        min_z,
+                        max_x,
+                        max_z,
+                    );
                 }
                 has_collisions = true;
             }
@@ -260,8 +294,8 @@ fn spread_positions(
         }
         if !has_collisions {
             for position in positions.iter_mut() {
-                if !position.is_safe(blocks, min_y, max_height) {
-                    position.randomize(random, min_x, min_z, max_x, max_z);
+                if !position.is_safe(world, level, min_y, max_height) {
+                    position.randomize(world.command_random(level), min_x, min_z, max_x, max_z);
                     has_collisions = true;
                 }
             }
@@ -287,13 +321,11 @@ fn spread_positions(
 }
 
 /// `SpreadPlayersCommand.setPlayerPositions` (SpreadPlayersCommand.java:235-282).
-#[allow(clippy::too_many_arguments)]
 fn set_target_positions(
     moves: &mut Vec<TeleportMove>,
-    blocks: &ChunkStore,
-    board: &crate::world::scoreboard::Scoreboard,
+    world: &mut ServerWorld,
     at: &CommandOrigin,
-    targets: &[CommandDamageEntityRef<'_>],
+    targets: &[SpreadTarget],
     positions: &[Position],
     area: SpreadArea,
     respect_teams: bool,
@@ -307,13 +339,7 @@ fn set_target_positions(
         rustc_hash::FxHashMap::default();
     for target in targets {
         let slot = if respect_teams {
-            let team = match target {
-                CommandDamageEntityRef::Player(player) => {
-                    board.players_team(player.name).map(|team| &team.name)
-                }
-                CommandDamageEntityRef::Stored(_) => None,
-            };
-            *team_slots.entry(team).or_insert_with(|| {
+            *team_slots.entry(target.team.as_ref()).or_insert_with(|| {
                 let slot = next_index;
                 next_index += 1;
                 slot
@@ -326,14 +352,14 @@ fn set_target_positions(
         let position = positions[slot];
         let dest = [
             f64::from(mth_floor(position.x)) + 0.5,
-            f64::from(position.spawn_y(blocks, min_y, max_height)),
+            f64::from(position.spawn_y(world, &at.level, min_y, max_height)),
             f64::from(mth_floor(position.z)) + 0.5,
         ];
         moves.push(TeleportMove {
-            victim: target.attribute_target(),
+            victim: target.victim.clone(),
             level: at.level.clone(),
             position: dest,
-            rotation: target.rotation(),
+            rotation: target.rotation,
             relatives_mask: 0,
             look_at: None,
             teleport_command_tail: false,
@@ -417,7 +443,15 @@ impl Position {
     }
 
     /// `SpreadPlayersCommand.Position.getSpawnY` (SpreadPlayersCommand.java:344-362).
-    fn spawn_y(self, blocks: &ChunkStore, min_y: i32, max_height: i32) -> i32 {
+    fn spawn_y(
+        self,
+        world: &mut ServerWorld,
+        level: &Java26LevelKey,
+        min_y: i32,
+        max_height: i32,
+    ) -> i32 {
+        world.ensure_command_chunk_loaded(level, self.block_pos(min_y));
+        let blocks = world.command_blocks(level);
         let mut y = max_height + 1;
         let mut air2_above = block_state_is_air(blocks.block_state_at(self.block_pos(y)));
         y -= 1;
@@ -435,8 +469,15 @@ impl Position {
     }
 
     /// `SpreadPlayersCommand.Position.isSafe` (SpreadPlayersCommand.java:364-368).
-    fn is_safe(self, blocks: &ChunkStore, min_y: i32, max_height: i32) -> bool {
-        let pos = self.block_pos(self.spawn_y(blocks, min_y, max_height) - 1);
+    fn is_safe(
+        self,
+        world: &mut ServerWorld,
+        level: &Java26LevelKey,
+        min_y: i32,
+        max_height: i32,
+    ) -> bool {
+        let pos = self.block_pos(self.spawn_y(world, level, min_y, max_height) - 1);
+        let blocks = world.command_blocks(level);
         let state = blocks.block_state_at(pos);
         pos.y < max_height
             && !state_liquid(state)

@@ -764,7 +764,7 @@ impl ServerWorld {
         if self.levels[connection_id]
             .cold
             .cooldowns
-            .is_on_cooldown(held.summary())
+            .is_on_cooldown(held.summary(), self.registries.content_registry())
             .unwrap_or(false)
         {
             self.use_item_on_server_swings(connection_id, update.hand, events);

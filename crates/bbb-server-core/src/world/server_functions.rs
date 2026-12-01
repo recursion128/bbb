@@ -23,7 +23,7 @@ use crate::commands::{
     CommandSource, CommandSourceIdentity, EntryOutput, ExecutionContext, ExecutionSource,
     ResultCallback,
 };
-use bbb_server_datapack::function::FunctionLibrary;
+use bbb_server_datapack::function::{FunctionLibrary, FunctionLoadWarning};
 use bbb_server_datapack::tag_loader::build_registry_tags;
 
 use super::{command_feedback_channel, CommandFeedbackChannel, ServerWorld, WorldEvent};
@@ -43,9 +43,17 @@ pub(crate) struct CompiledFunctionLibrary {
     /// `ServerFunctionManager.getTagNames()` (`:104-106`) beside the member
     /// list `getTag` (`:96-98`) answers with.
     tags: rustc_hash::FxHashMap<String, Arc<[String]>>,
+    /// Function compilation failures recorded by `compile_library`
+    /// (`ServerFunctionLibrary.java:104-109`).
+    compile_warnings: Vec<FunctionLoadWarning>,
 }
 
 impl CompiledFunctionLibrary {
+    /// Compilation diagnostics for functions dropped during `compile_library`.
+    #[cfg(test)]
+    pub(crate) fn compile_warnings(&self) -> &[FunctionLoadWarning] {
+        &self.compile_warnings
+    }
     /// `ServerFunctionManager.getFunctionNames()` (`:100-102`).
     pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
         self.functions.keys().map(String::as_str)
@@ -139,6 +147,7 @@ pub(super) fn compile_library(
 ) -> CompiledFunctionLibrary {
     let mut functions = rustc_hash::FxHashMap::default();
     let mut compiled_ids_owned = Vec::new();
+    let mut compile_warnings = Vec::new();
     for element in &library.functions {
         let mut body = if element.source.has_macros() {
             CommandFunctionBody::Macro {
@@ -164,13 +173,48 @@ pub(super) fn compile_library(
                 };
                 let Some(template) = parse_function_template(Arc::clone(&line.line), parameters)
                 else {
+                    let message = format!(
+                        "line {}: invalid macro template in function {}",
+                        line.line_number, element.id
+                    );
+                    tracing::error!(
+                        event = "function.compile_failed",
+                        function = %element.id,
+                        pack = %element.source_pack,
+                        line = line.line_number,
+                        error = "invalid macro template",
+                        "Failed to load function {}",
+                        element.id,
+                    );
+                    compile_warnings.push(FunctionLoadWarning {
+                        element_id: element.id.clone(),
+                        pack: element.source_pack.clone(),
+                        message,
+                    });
                     compiled = false;
                     break;
                 };
                 entries.push(CommandFunctionEntry::Macro(template));
                 continue;
             }
-            if !commands::function_line_compiles(&line.line, world) {
+            if let Err(error) = commands::compile_function_line(&line.line, world) {
+                let message = format!("line {}: {error}", line.line_number);
+                tracing::error!(
+                    event = "function.compile_failed",
+                    function = %element.id,
+                    pack = %element.source_pack,
+                    line = line.line_number,
+                    error = %error,
+                    "Failed to load function {} (line {}): {}",
+                    element.id,
+                    line.line_number,
+                    error,
+                );
+                compile_warnings.push(FunctionLoadWarning {
+                    element_id: element.id.clone(),
+                    pack: element.source_pack.clone(),
+                    message,
+                });
                 compiled = false;
                 break;
             }
@@ -195,15 +239,12 @@ pub(super) fn compile_library(
     }
     // `TagLoader.build` runs after the function map has been replaced
     // (ServerFunctionLibrary.java:113-114), so it resolves against the functions
-    // that compiled and spends the `required` flag here: an optional entry
-    // naming a function this pass dropped is skipped, a required one drops its
-    // whole tag (`tryBuildTag`, TagLoader.java:76-87), and a `#` reference reads
-    // the tags this same pass rebuilt. Vanilla's report of a dropped tag is a
-    // `LOGGER.error` (`:107-111`) and this crate has no sink for one.
+    // that compiled and spends the `required` flag here.
+    let mut tag_warnings = Vec::new();
     let tags: rustc_hash::FxHashMap<String, Arc<[String]>> = library
         .tags
         .as_ref()
-        .and_then(|entries| build_registry_tags(entries, &compiled_ids_owned, &mut Vec::new()))
+        .and_then(|entries| build_registry_tags(entries, &compiled_ids_owned, &mut tag_warnings))
         .map(|built| {
             built
                 .tags
@@ -212,9 +253,21 @@ pub(super) fn compile_library(
                 .collect()
         })
         .unwrap_or_default();
+    for warning in &tag_warnings {
+        let tag = warning.tag_id.as_deref().unwrap_or("<unknown>");
+        tracing::error!(
+            event = "function.tag_load_failed",
+            registry = %warning.registry_id,
+            tag = %tag,
+            detail = %warning.message,
+            "Failed to load function tag #{tag}: {}",
+            warning.message,
+        );
+    }
     CompiledFunctionLibrary {
         functions: Arc::new(functions),
         tags,
+        compile_warnings,
     }
 }
 

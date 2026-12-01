@@ -147,6 +147,16 @@ impl LevelCtx<'_, '_> {
         pos: BlockPos,
         slot: usize,
     ) -> CoreResult<Option<RuntimeItemStack>> {
+        if slot == 0 {
+            if let Some(jukebox) = self
+                .chunks
+                .block_entities()
+                .get(pos)
+                .and_then(BlockEntity::jukebox)
+            {
+                return Ok(Some(jukebox.item().clone()));
+            }
+        }
         let Some(container) = self.block_entity_container(pos) else {
             return Ok(None);
         };

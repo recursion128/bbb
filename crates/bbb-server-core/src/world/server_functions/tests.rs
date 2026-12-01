@@ -686,3 +686,19 @@ fn client_information_function_chat_and_system_messages_keep_their_channels() {
         assert_eq!(markers, expected);
     }
 }
+
+#[test]
+fn compile_library_records_function_id_line_and_error_for_rejected_command() {
+    let world = ServerWorld::new(ServerWorldConfig::default()).expect("fixture world");
+    let lib = library(&[("demo:broken", "# comment\n\nnot_a_real_command 123\n")], &[]);
+    let compiled = compile_library(&lib, &world);
+    assert!(compiled.definition("demo:broken").is_none());
+    let warnings = compiled.compile_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].element_id, "demo:broken");
+    assert!(
+        warnings[0].message.contains("line 3:"),
+        "expected source line number in warning, got {:?}",
+        warnings[0].message
+    );
+}

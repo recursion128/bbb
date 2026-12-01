@@ -231,6 +231,9 @@ pub(super) struct WorldThread {
     /// changes: the lists, the allowlist switch, the capacity or the count.
     pub(super) admission: watch::Sender<Arc<AdmissionSnapshot>>,
     pub(super) admission_key: Option<(u64, u64, bool, i32, usize)>,
+    /// Admin list revisions last announced to MCP resource subscribers.
+    pub(super) published_list_revisions: AdminListRevisions,
+    pub(super) published_allowlist_reload_revision: u64,
     /// The runtime's stop: a value or a dropped sender both end the loop.
     pub(super) stop: Receiver<()>,
     pub(super) network: Handle,
@@ -788,6 +791,7 @@ impl WorldThread {
                 }
             }
         }
+        self.publish_admin_list_changes(&events);
         self.publish_status(result.online_players, online_players, Instant::now());
         self.route_dispatcher.dispatch(
             events,
@@ -809,6 +813,48 @@ impl WorldThread {
             online_players,
         );
         Ok(requests)
+    }
+
+    /// Notifies MCP subscribers when an in-game command or disk reload changed
+    /// an admin list without producing a management tool outcome for that URI.
+    fn publish_admin_list_changes(&mut self, events: &[WorldEvent]) {
+        let current = self.world.admin_list_revisions();
+        let current_allowlist_reload = self.world.allowlist_reload_revision();
+        let mut changed = Vec::new();
+        if current.allowlist != self.published_list_revisions.allowlist
+            || current_allowlist_reload != self.published_allowlist_reload_revision
+        {
+            changed.push("bbb://server/allowlist");
+        }
+        if current.player_bans != self.published_list_revisions.player_bans {
+            changed.push("bbb://server/bans");
+        }
+        if current.ip_bans != self.published_list_revisions.ip_bans {
+            changed.push("bbb://server/ip_bans");
+        }
+        if current.operators != self.published_list_revisions.operators {
+            changed.push("bbb://server/operators");
+        }
+        self.published_list_revisions = current;
+        self.published_allowlist_reload_revision = current_allowlist_reload;
+        if changed.is_empty() {
+            return;
+        }
+        let mut mcp_notified = Vec::new();
+        for event in events {
+            if let WorldEvent::Admin(outcome) = event {
+                if outcome.result.is_ok() && crate::management::is_mutation(outcome.action) {
+                    mcp_notified.extend(bbb_server_admin::resources_changed_by(outcome.action));
+                }
+            }
+        }
+        changed.retain(|uri| !mcp_notified.contains(uri));
+        if !changed.is_empty() {
+            if !mcp_notified.contains(&"bbb://server/diagnostics") {
+                changed.push("bbb://server/diagnostics");
+            }
+            self.gateway.publish_resource_changes(&changed);
+        }
     }
 
     /// Publishes the status the listener answers with before any of the

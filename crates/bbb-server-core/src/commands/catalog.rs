@@ -363,6 +363,7 @@ const UNREGISTERED_SUBTREES: &[&[&str]] = &[
 /// inside one of the [`UNREGISTERED_SUBTREES`], and — if it is part of a
 /// `/gamerule` rule — whether the rule is one this server's feature set has at
 /// all.
+#[cfg(test)]
 fn implemented(index: u16) -> bool {
     implemented_with_features(index, DEFAULT_ENABLED_FEATURES_26_1)
 }
@@ -464,6 +465,7 @@ fn root_literal(index: u16) -> &'static VanillaCommandNode {
 }
 
 /// The children of `index` that `permission` may use, in the table's order.
+#[cfg(test)]
 pub(super) fn usable_children(
     index: u16,
     permission: CommandPermission,
@@ -499,11 +501,19 @@ pub(super) fn is_default_enabled_features(enabled_features: &[&str]) -> bool {
 /// `CommandDispatcher.getCompletionSuggestions`
 /// (com/mojang/brigadier/CommandDispatcher.java:299-311) iterates
 /// `parent.getChildren()` with no `canUse` check anywhere on the way.
+#[cfg(test)]
 pub(super) fn implemented_children(index: u16) -> impl Iterator<Item = u16> {
+    implemented_children_with_features(index, DEFAULT_ENABLED_FEATURES_26_1)
+}
+
+pub(super) fn implemented_children_with_features<'a>(
+    index: u16,
+    enabled_features: &'a [&'a str],
+) -> impl Iterator<Item = u16> + 'a {
     node(index)
         .children()
         .map(|child| child as u16)
-        .filter(|child| implemented(*child))
+        .filter(move |child| implemented_with_features(*child, enabled_features))
 }
 
 /// The path from the root down to `index`, one name per node.

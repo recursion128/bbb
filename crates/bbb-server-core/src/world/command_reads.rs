@@ -1223,13 +1223,13 @@ impl ServerWorld {
     /// world's `enabledFeatures`, as the `/datapack` readers ask for them.
     pub(crate) fn command_datapacks(&self) -> CommandDatapacks {
         let mut packs = self.committed_command_datapacks();
-        for op in self
+        for queued in self
             .cold
             .in_flight_datapack_op
             .iter()
             .chain(self.cold.pending_datapack_ops.iter())
         {
-            apply_datapack_reload_op(&packs.available, &mut packs.selected, op);
+            apply_datapack_reload_op(&packs.available, &mut packs.selected, &queued.op);
         }
         packs
     }

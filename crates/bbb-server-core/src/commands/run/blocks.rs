@@ -383,9 +383,13 @@ fn clone_dimension(
     Ok(level)
 }
 
-/// `Level.hasChunksAt` (`CloneCommands.java:189-191`) over the closed box.
+/// `Level.hasChunksAt` (`CloneCommands.java:189-191`, `LevelReader.java:193-213`)
+/// over the closed box: vertical intersection with build height and all covered
+/// columns loaded.
 fn box_loaded(blocks: &ChunkStore, region: BlockBox) -> bool {
-    if !blocks.is_in_world_bounds(region.min) || !blocks.is_in_world_bounds(region.max) {
+    let min_y = blocks.min_y();
+    let max_y = min_y + blocks.section_count() as i32 * 16 - 1;
+    if region.max.y < min_y || region.min.y > max_y {
         return false;
     }
     let min_chunk_x = region.min.x >> 4;

@@ -19,6 +19,24 @@ impl ServerWorld {
         slot: usize,
         item: RuntimeItemStack,
     ) -> CoreResult<()> {
+        // `ContainerSingleItem.setItem` -> `JukeboxBlockEntity.setTheItem`
+        // (`ContainerSingleItem.java:52-56`, `JukeboxBlockEntity.java:113-123`).
+        if slot == 0 {
+            if let Some(state) = self
+                .level_by_id(dimension)
+                .chunks
+                .block_entities()
+                .get(pos)
+                .filter(|entity| entity.jukebox().is_some())
+                .map(BlockEntity::block_state)
+            {
+                let new_state =
+                    crate::block_behavior::jukebox::with_has_record(state, !item.is_empty())
+                        .unwrap_or(state);
+                self.set_the_jukebox_item(*dimension, pos, new_state, item);
+                return Ok(());
+            }
+        }
         let Some(container) = self.with_level(dimension, |level| level.block_entity_container(pos))
         else {
             return Ok(());

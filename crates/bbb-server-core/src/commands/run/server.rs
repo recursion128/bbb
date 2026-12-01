@@ -199,6 +199,7 @@ pub(super) enum PackInsertion {
 pub(super) fn enable_pack(
     run: &mut CommandRun,
     parse: &ParseResult,
+    source: &CommandSource,
     cx: &mut CommandCx<'_>,
     insertion: PackInsertion,
 ) -> Outcome {
@@ -255,7 +256,7 @@ pub(super) fn enable_pack(
         );
         Ok::<_, NbtSummaryValue>((selected, op))
     }?;
-    Ok(reload_selection(cx, selected, op))
+    Ok(reload_selection(cx, source, selected, op))
 }
 
 /// `DataPackCommand.disablePack` (DataPackCommand.java:222-229). The chat link
@@ -264,6 +265,7 @@ pub(super) fn enable_pack(
 pub(super) fn disable_pack(
     run: &mut CommandRun,
     parse: &ParseResult,
+    source: &CommandSource,
     cx: &mut CommandCx<'_>,
 ) -> Outcome {
     let (selected, op) = {
@@ -283,7 +285,7 @@ pub(super) fn disable_pack(
         );
         Ok::<_, NbtSummaryValue>((selected, op))
     }?;
-    Ok(reload_selection(cx, selected, op))
+    Ok(reload_selection(cx, source, selected, op))
 }
 
 /// `DataPackCommand.createPack` (DataPackCommand.java:165-211): the two
@@ -343,11 +345,15 @@ pub(super) fn create_pack(
 
 fn reload_selection(
     cx: &mut CommandCx<'_>,
+    source: &CommandSource,
     selected: Vec<CommandDatapack>,
     op: crate::world::datapack_install::DatapackReloadOp,
 ) -> i32 {
     let ids: Vec<String> = selected.iter().map(|pack| pack.id.clone()).collect();
-    cx.world.enqueue_datapack_reload_op(op);
+    cx.world.enqueue_datapack_reload_op(
+        op,
+        crate::world::datapack_install::ReloadInitiator::from_source(source),
+    );
     cx.events.push(WorldEvent::ReloadRequested {
         selected: Some(ids),
     });
@@ -474,10 +480,16 @@ fn debug_profiler_results(sample: Option<CommandDebugProfilerSample>) -> (f64, i
 
 /// `ReloadCommand.register` (ReloadCommand.java:44-49): the answer goes out
 /// before the reload runs, and the reload itself is the server's work.
-pub(super) fn reload(run: &mut CommandRun, cx: &mut CommandCx<'_>) -> i32 {
+pub(super) fn reload(
+    run: &mut CommandRun,
+    source: &CommandSource,
+    cx: &mut CommandCx<'_>,
+) -> i32 {
     run.succeed(translatable("commands.reload.success", Vec::new()), true);
-    cx.world
-        .enqueue_datapack_reload_op(crate::world::datapack_install::DatapackReloadOp::Rediscover);
+    cx.world.enqueue_datapack_reload_op(
+        crate::world::datapack_install::DatapackReloadOp::Rediscover,
+        crate::world::datapack_install::ReloadInitiator::from_source(source),
+    );
     cx.events
         .push(WorldEvent::ReloadRequested { selected: None });
     0

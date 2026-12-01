@@ -1090,19 +1090,23 @@ fn dispatch(
         ["damage", "target", "amount", "damageType", "by", "entity", "from", "cause"] => {
             damage_entity(run, parse, source, cx, Some(DamageSourceShape::ByFrom))
         }
-        ["datapack", "enable", "name"] => enable_pack(run, parse, cx, PackInsertion::Default),
+        ["datapack", "enable", "name"] => {
+            enable_pack(run, parse, source, cx, PackInsertion::Default)
+        }
         ["datapack", "enable", "name", "after", "existing"] => {
-            enable_pack(run, parse, cx, PackInsertion::After)
+            enable_pack(run, parse, source, cx, PackInsertion::After)
         }
         ["datapack", "enable", "name", "before", "existing"] => {
-            enable_pack(run, parse, cx, PackInsertion::Before)
+            enable_pack(run, parse, source, cx, PackInsertion::Before)
         }
-        ["datapack", "enable", "name", "last"] => enable_pack(run, parse, cx, PackInsertion::Last),
+        ["datapack", "enable", "name", "last"] => {
+            enable_pack(run, parse, source, cx, PackInsertion::Last)
+        }
         ["datapack", "enable", "name", "first"] => {
-            enable_pack(run, parse, cx, PackInsertion::First)
+            enable_pack(run, parse, source, cx, PackInsertion::First)
         }
-        ["datapack", "disable", "name"] => disable_pack(run, parse, cx),
-        ["reload"] => Ok(reload(run, cx)),
+        ["datapack", "disable", "name"] => disable_pack(run, parse, source, cx),
+        ["reload"] => Ok(reload(run, source, cx)),
         ["msg", "targets", "message"] => message_players(run, parse, source, cx),
         ["whitelist", "reload"] => Ok(reload_whitelist(run, cx)),
         ["save-all"] => save_all(run, cx, false),
@@ -1571,8 +1575,16 @@ pub(super) fn execute_condition_count(
         )),
         ExecuteCondition::Biome { pos, tag, id } => {
             let pos = blocks::loaded_block_pos_of(*pos, blocks, at)?;
+            // `ExecuteCommand.java:494-495` calls `Level.getBiome`, which selects among the
+            // eight surrounding quarts via `BiomeManager.getBiome` (`BiomeManager.java:31-64`).
+            let (qx, qy, qz) = bbb_server_worldgen::noise::biome::fuzzy_biome_quart_position(
+                bbb_server_worldgen::noise::biome::biome_zoom_seed(world.seed()),
+                pos.x,
+                pos.y,
+                pos.z,
+            );
             let Some(biome) = blocks
-                .biome_id_at(pos.x, pos.y, pos.z)
+                .biome_id_at_quart_or_source(qx, qy, qz)
                 .and_then(|biome| world.registry_element_id("minecraft:worldgen/biome", biome))
             else {
                 return Ok(None);

@@ -44,14 +44,16 @@ pub(super) fn use_item(
     };
     world.start_using_item(context.connection_id, context.hand);
     world.play_instrument(context, &instrument, events);
+    let content_registry = world.registries.content_registry();
     let player = world
         .levels
         .player_mut(context.connection_id)
         .expect("connection presence was checked");
-    if let Ok(packet) = player
-        .cold
-        .cooldowns
-        .add_cooldown(&context.item, instrument.use_ticks())
+    if let Ok(packet) =
+        player
+            .cold
+            .cooldowns
+            .add_cooldown(&context.item, instrument.use_ticks(), content_registry)
     {
         events.push(send(
             context.connection_id,
