@@ -188,11 +188,17 @@ class ResolutionTests(unittest.TestCase):
             root = Path(directory)
             first = root / "net/minecraft/world/entity/Selector.java"
             second = root / "net/minecraft/commands/Selector.java"
+            unique = root / "net/minecraft/server/MinecraftServer.java"
             first.parent.mkdir(parents=True)
             second.parent.mkdir(parents=True)
+            unique.parent.mkdir(parents=True)
             first.write_text("\n".join(f"world {n}" for n in range(1, 31)) + "\n", encoding="utf-8")
             second.write_text("\n".join(f"cmd {n}" for n in range(1, 15)) + "\n", encoding="utf-8")
-            index = {"Selector.java": [first, second]}
+            unique.write_text("\n".join(f"srv {n}" for n in range(1, 15)) + "\n", encoding="utf-8")
+            index = {
+                "Selector.java": [first, second],
+                "MinecraftServer.java": [unique],
+            }
             path, _ = CHECK.resolve(
                 index, "Selector.java", 5, 10, package_hint="commands"
             )
@@ -201,6 +207,54 @@ class ResolutionTests(unittest.TestCase):
                 index, "Selector.java", 20, 25, package_hint="commands"
             )
             self.assertIsNone(oor_path)
+
+            # Unmatched package hints must fail instead of falling back (duplicate or unique).
+            bad_dup, _ = CHECK.resolve(
+                index, "Selector.java", 5, 10, package_hint="net/minecraft/bogus"
+            )
+            self.assertIsNone(bad_dup)
+            bad_unique, _ = CHECK.resolve(
+                index, "MinecraftServer.java", 5, 10, package_hint="net/minecraft/bogus"
+            )
+            self.assertIsNone(bad_unique)
+            good_unique, _ = CHECK.resolve(
+                index, "MinecraftServer.java", 5, 10, package_hint="net/minecraft/server"
+            )
+            self.assertEqual(good_unique, unique)
+            # Partial directory-name suffix must not match.
+            partial_dir, _ = CHECK.resolve(
+                index, "MinecraftServer.java", 5, 10, package_hint="erver"
+            )
+            self.assertIsNone(partial_dir)
+
+    def test_main_rejects_wrong_qualified_package_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            vanilla = _make_prepared_vanilla(root)
+            repo = root / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            _git(repo, "config", "user.name", "Anchor Test")
+            _git(repo, "config", "user.email", "anchor@example.invalid")
+            (repo / "src.rs").write_text(
+                "// net/minecraft/wrong/MinecraftServer.java:2-4\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "src.rs")
+            _git(repo, "commit", "-qm", "wrong package")
+
+            env = dict(os.environ)
+            env["BBB_VANILLA_ROOT"] = str(vanilla)
+            with patch.dict(os.environ, env, clear=True):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = CHECK.main(["--repo-root", str(repo), "--all"])
+                output = buf.getvalue()
+                self.assertEqual(code, 1, output)
+                self.assertIn(
+                    "MISSING FILE            net/minecraft/wrong/MinecraftServer.java:2-4",
+                    output,
+                )
 
     def test_all_and_empty_diff_fallback_and_library_jar_skip(self) -> None:
         import zipfile

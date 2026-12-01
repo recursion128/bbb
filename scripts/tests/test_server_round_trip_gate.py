@@ -335,5 +335,73 @@ class NoiseResumeStepTests(unittest.TestCase):
         self.assertLess(official_assert, flush)
 
 
+class FreshnessCheckTests(unittest.TestCase):
+    STAMP_LIB = ROOT / "scripts" / "gate-stamp-lib.sh"
+
+    def _run_freshness(self, repo: Path, binary: Path) -> subprocess.CompletedProcess[str]:
+        if os.name != "posix":
+            self.skipTest("POSIX shell harness")
+        snippet = '. "$1"; require_fresh_bin "$2" "$3" "test gate"'
+        return subprocess.run(
+            ["sh", "-eu", "-c", snippet, "sh", str(self.STAMP_LIB), str(repo), str(binary)],
+            env={"PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+        )
+
+    @staticmethod
+    def _escape_make(path: Path) -> str:
+        return str(path).replace("\\", "\\\\").replace(" ", "\\ ")
+
+    def test_require_fresh_bin_handles_paths_with_spaces_and_missing_deps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "checkout with spaces"
+            src_dir = repo / "crates" / "pkg" / "src"
+            git_dir = repo / ".git" / "refs"
+            ev_dir = repo / "docs" / "evidence"
+            bin_dir = Path(directory) / "target dir with spaces" / "debug"
+            for folder in (src_dir, git_dir, ev_dir, bin_dir):
+                folder.mkdir(parents=True)
+
+            src = src_dir / "main file.rs"
+            src.write_text("fn main() {}\n", encoding="utf-8")
+            git_ref = git_dir / "HEAD"
+            git_ref.write_text("ref\n", encoding="utf-8")
+            ev_file = ev_dir / "sample.json"
+            ev_file.write_text("{}\n", encoding="utf-8")
+
+            binary = bin_dir / "bbb-server"
+            binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            binary.chmod(0o755)
+            os.utime(src, (1_700_000_000, 1_700_000_000))
+            os.utime(binary, (1_700_000_100, 1_700_000_100))
+            # Ignored paths can be newer than the binary without tripping freshness.
+            os.utime(git_ref, (1_700_000_200, 1_700_000_200))
+            os.utime(ev_file, (1_700_000_200, 1_700_000_200))
+
+            dep_info = Path(f"{binary}.d")
+            dep_info.write_text(
+                f"{self._escape_make(binary)}: \\\n"
+                f"  {self._escape_make(src)} {self._escape_make(git_ref)} {self._escape_make(ev_file)}\n"
+                f"{self._escape_make(src)}:\n",
+                encoding="utf-8",
+            )
+
+            fresh = self._run_freshness(repo, binary)
+            self.assertEqual(0, fresh.returncode, fresh.stderr)
+
+            # Touching the source file in a path containing spaces must fail freshness.
+            os.utime(src, (1_700_000_300, 1_700_000_300))
+            stale = self._run_freshness(repo, binary)
+            self.assertEqual(1, stale.returncode, stale.stderr)
+            self.assertIn(str(src), stale.stderr)
+
+            # A missing/deleted dependency must fail closed rather than pass silently.
+            src.unlink()
+            missing = self._run_freshness(repo, binary)
+            self.assertEqual(1, missing.returncode, missing.stderr)
+            self.assertIn("could not verify freshness", missing.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

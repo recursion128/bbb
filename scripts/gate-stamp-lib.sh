@@ -48,34 +48,110 @@ record_gate_stamp() {
 # `find` does the comparison, so this needs no GNU-only `-printf` and no
 # `-nt` test operator, and behaves the same on both supported platforms.
 require_fresh_bin() {
+  fresh_repo=$1
   fresh_bin=$2
   fresh_label=$3
   [ -x "$fresh_bin" ] || return 0
   [ -f "$fresh_bin.d" ] || return 0
-  # Everything after the `<target>:` prefix is a path the build read, minus two
-  # kinds of dependency that cannot mean "rebuild me":
+  # Everything after the unescaped `<target>:` prefix is a Make-escaped
+  # dependency path (spaces are encoded as `\ `), minus two kinds of dependency
+  # that cannot mean "rebuild me":
   #
   # * anything under `.git`, because a build script that stamps the commit into
   #   the binary lists the ref file, and that would make every binary stale one
   #   commit after it was built with no code having changed;
   # * anything under `docs/evidence`, because those are generated outputs, not
   #   inputs a rebuild would change.
-  fresh_deps=$(
-    sed 's/^[^:]*://' "$fresh_bin.d" |
-      tr ' ' '\n' |
-      grep -v '/\.git/' |
-      grep -v '/docs/evidence/' |
-      tr '\n' ' '
-  )
-  [ -n "$fresh_deps" ] || return 0
-  # Unquoted on purpose: the dep list is whitespace-separated and every path in
-  # this workspace is space-free.
-  # shellcheck disable=SC2086
-  fresh_newer=$(find $fresh_deps -newer "$fresh_bin" -print 2>/dev/null | head -1)
-  if [ -n "$fresh_newer" ]; then
-    echo "$fresh_label: $fresh_bin was built before $fresh_newer" >&2
-    echo "$fresh_label fix: rebuild the workspace before running this harness, or point the matching BBB_*_BIN at a current binary" >&2
+  if ! fresh_parsed=$(
+    awk '
+      {
+        sub(/\r$/, "")
+        while (sub(/\\$/, "")) {
+          if ((getline next_line) <= 0) break
+          sub(/\r$/, "", next_line)
+          $0 = $0 next_line
+        }
+        n = length($0)
+        colon = 0
+        escaped = 0
+        for (i = 1; i <= n; i++) {
+          c = substr($0, i, 1)
+          if (escaped) {
+            escaped = 0
+          } else if (c == "\\") {
+            escaped = 1
+          } else if (c == ":") {
+            colon = i
+            break
+          }
+        }
+        if (colon == 0) next
+        tok = ""
+        escaped = 0
+        for (i = colon + 1; i <= n; i++) {
+          c = substr($0, i, 1)
+          if (escaped) {
+            if (c == " " || c == "\t" || c == "\\" || c == ":" || c == "#") {
+              tok = tok c
+            } else {
+              tok = tok "\\" c
+            }
+            escaped = 0
+          } else if (c == "\\") {
+            escaped = 1
+          } else if (c == " " || c == "\t") {
+            if (tok != "") {
+              if (!seen[tok]++) print tok
+              tok = ""
+            }
+          } else {
+            tok = tok c
+          }
+        }
+        if (escaped) tok = tok "\\"
+        if (tok != "" && !seen[tok]++) print tok
+      }
+    ' "$fresh_bin.d"
+  ); then
+    echo "$fresh_label: could not parse dep-info $fresh_bin.d" >&2
     return 1
   fi
-  return 0
+  [ -n "$fresh_parsed" ] || return 0
+  printf '%s\n' "$fresh_parsed" | {
+    fresh_check_batch() {
+      [ "$#" -gt 0 ] || return 0
+      if ! fresh_out=$(find "$@" -prune -newer "$fresh_bin" -print); then
+        echo "$fresh_label: could not verify freshness of $fresh_bin from $fresh_bin.d" >&2
+        return 1
+      fi
+      if [ -n "$fresh_out" ]; then
+        fresh_newer=$(printf '%s\n' "$fresh_out" | sed -n '1p')
+        echo "$fresh_label: $fresh_bin was built before $fresh_newer" >&2
+        echo "$fresh_label fix: rebuild the workspace before running this harness, or point the matching BBB_*_BIN at a current binary" >&2
+        return 1
+      fi
+      return 0
+    }
+    set --
+    while IFS= read -r fresh_dep; do
+      case "$fresh_dep" in
+        ""|*/.git/*|.git/*|*/docs/evidence/*|docs/evidence/*)
+          continue
+          ;;
+      esac
+      case "$fresh_dep" in
+        /*) ;;
+        *) fresh_dep="${fresh_repo%/}/$fresh_dep" ;;
+      esac
+      case "$fresh_dep" in
+        -*|\!|\(|\)) fresh_dep="./$fresh_dep" ;;
+      esac
+      set -- "$@" "$fresh_dep"
+      if [ "$#" -ge 200 ]; then
+        fresh_check_batch "$@" || exit 1
+        set --
+      fi
+    done
+    fresh_check_batch "$@" || exit 1
+  }
 }

@@ -360,6 +360,79 @@ class WorldReadingTest(unittest.TestCase):
         (region_dir / region_name(0, 0)).write_bytes(b"\x00" * (SECTOR_BYTES // 2))
         with self.assertRaises(AnvilError):
             read_chunk(region_dir, 0, 0)
+        # Missing timestamp sector (< 8 KiB) is also a truncated header.
+        (region_dir / region_name(0, 0)).write_bytes(b"\x00" * SECTOR_BYTES)
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+    def test_invalid_slot_framing_is_refused_and_valid_external_stub_reads(self) -> None:
+        root = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+        region_dir = root / "region"
+        region_dir.mkdir(parents=True)
+        region_path = region_dir / region_name(0, 0)
+        valid_tag = _chunk_tag([_section(-4, ["minecraft:stone"], None)])
+        valid_payload = zlib.compress(valid_tag)
+
+        def write_raw(sector: int, count: int, tail: bytes) -> None:
+            header = bytearray(SECTOR_BYTES * 2)
+            header[0:3] = sector.to_bytes(3, "big")
+            header[3] = count
+            region_path.write_bytes(bytes(header) + tail)
+
+        # Header-overlapping sectors (< 2) with non-zero raw offset.
+        write_raw(0, 1, b"\x00" * SECTOR_BYTES)
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+        write_raw(1, 1, b"\x00" * SECTOR_BYTES)
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # Non-zero sector with zero sector_count.
+        write_raw(2, 0, b"\x00" * SECTOR_BYTES)
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # Sector start past EOF.
+        write_raw(5, 1, b"\x00" * SECTOR_BYTES)
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # Declared length 0 must not call read(-1) to EOF.
+        zero_body = struct.pack(">i", 0) + b"\x02" + valid_payload
+        write_raw(2, 1, zero_body.ljust(SECTOR_BYTES, b"\x00"))
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # Negative signed 32-bit length.
+        neg_body = struct.pack(">i", -4) + b"\x02" + valid_payload
+        write_raw(2, 1, neg_body.ljust(SECTOR_BYTES, b"\x00"))
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # Inline payload spilling past allocated 1-sector slot even though file has a 2nd sector.
+        big_tag = _chunk_tag([_section(y, ["minecraft:air", "minecraft:stone"], [y & 0xF] * 256) for y in range(-4, 20)])
+        big_payload = zlib.compress(big_tag, level=0)
+        self.assertGreater(len(big_payload), SECTOR_BYTES - 5)
+        spill_body = struct.pack(">i", len(big_payload) + 1) + b"\x02" + big_payload
+        write_raw(2, 1, spill_body.ljust(SECTOR_BYTES * 2, b"\x00"))
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # External stream stub with unexpected inline bytes (length != 1) is rejected.
+        ext_path = region_dir / "c.0.0.mcc"
+        ext_path.write_bytes(valid_payload)
+        bad_ext = struct.pack(">i", 2) + bytes([0x80 | 2]) + b"\x00"
+        write_raw(2, 1, bad_ext.ljust(SECTOR_BYTES, b"\x00"))
+        with self.assertRaises(AnvilError):
+            read_chunk(region_dir, 0, 0)
+
+        # Valid external stream stub (length == 1) decodes from c.0.0.mcc.
+        good_ext = struct.pack(">i", 1) + bytes([0x80 | 2])
+        write_raw(2, 1, good_ext.ljust(SECTOR_BYTES, b"\x00"))
+        decoded = read_chunk(region_dir, 0, 0)
+        self.assertIsNotNone(decoded)
+        assert decoded is not None
+        self.assertEqual(chunk_block_state(decoded, 0, -60, 0), BlockState("minecraft:stone"))
 
     def test_a_missing_section_reads_as_unwritten(self) -> None:
         chunk = decode_nbt(_chunk_tag([_section(-4, ["minecraft:air"], None)]))

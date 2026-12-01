@@ -26,6 +26,8 @@ HISTORICAL_SNAPSHOT_RE = re.compile(
     r"|/tmp/bbb-[^` )]+/(?:report|evidence)"
 )
 DEFERRED_MARKER_RE = re.compile(r"(?:^|[^A-Za-z0-9_-])deferred(?:[^A-Za-z0-9_-]|$)", re.IGNORECASE)
+STATUS_MARKER_RE = re.compile(r"`\s*(?:not[- ]needed|deferred)\s*`", re.IGNORECASE)
+NOT_NEEDED_REOPEN_RE = re.compile(r"(Reopen when |重开条件[：:])")
 
 
 def _matching_lines(path: Path, rel_label: str, pattern: re.Pattern[str]) -> list[str]:
@@ -40,10 +42,11 @@ def _matching_lines(path: Path, rel_label: str, pattern: re.Pattern[str]) -> lis
 
 def _parse_ledger_items(
     path: Path, rel_label: str
-) -> tuple[list[str], list[str], list[str], list[str]]:
+) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     nodomain: list[str] = []
     misplaced: list[str] = []
     missing_reopen: list[str] = []
+    missing_not_needed_reopen: list[str] = []
     missing_evidence: list[str] = []
 
     section = ""
@@ -59,14 +62,25 @@ def _parse_ledger_items(
         has_deferred = bool(DEFERRED_MARKER_RE.search(item))
         if item_section == "not needed" and has_deferred:
             misplaced.append(f"{item_line}:{item}")
-        if has_deferred and "Reopen when " not in item:
-            missing_reopen.append(f"{item_line}:{item}")
-        if (
-            item_section == "not needed"
-            and "vanilla" not in item.lower()
-            and "`" not in item
-        ):
-            missing_evidence.append(f"{item_line}:{item}")
+        if has_deferred:
+            reopen_idx = item.find("Reopen when ")
+            if reopen_idx == -1 or not item[reopen_idx + len("Reopen when ") :].strip():
+                missing_reopen.append(f"{item_line}:{item}")
+        if item_section == "not needed":
+            reopen_match = NOT_NEEDED_REOPEN_RE.search(item)
+            if reopen_match is None or not item[reopen_match.end() :].strip():
+                missing_not_needed_reopen.append(f"{item_line}:{item}")
+                evidence_text = item
+            else:
+                evidence_text = item[: reopen_match.start()]
+            # Validate evidence independently of the `not-needed` status marker
+            # and the reopening clause.
+            evidence_without_status = STATUS_MARKER_RE.sub("", evidence_text)
+            if (
+                "vanilla" not in evidence_without_status.lower()
+                and "`" not in evidence_without_status
+            ):
+                missing_evidence.append(f"{item_line}:{item}")
         item = ""
         item_line = 0
         item_section = ""
@@ -96,7 +110,7 @@ def _parse_ledger_items(
             flush_item()
 
     flush_item()
-    return nodomain, misplaced, missing_reopen, missing_evidence
+    return nodomain, misplaced, missing_reopen, missing_not_needed_reopen, missing_evidence
 
 
 OFFLINE_NO_VANILLA_GENERATORS: tuple[str, ...] = (
@@ -267,10 +281,10 @@ def run_docs_lint(
         )
         failed = True
 
-    c_nodom, c_mis, c_reopen, c_ev = _parse_ledger_items(
+    c_nodom, c_mis, c_reopen, c_nn_reopen, c_ev = _parse_ledger_items(
         client_ledger, str(client_ledger)
     )
-    s_nodom, s_mis, s_reopen, s_ev = _parse_ledger_items(
+    s_nodom, s_mis, s_reopen, s_nn_reopen, s_ev = _parse_ledger_items(
         server_ledger, str(server_ledger)
     )
 
@@ -301,6 +315,16 @@ def run_docs_lint(
             file=sys.stderr,
         )
         print("\n".join(deferred_without_reopen), file=sys.stderr)
+        failed = True
+
+    not_needed_without_reopen = c_nn_reopen + s_nn_reopen
+    if not_needed_without_reopen:
+        print(
+            "feature ledger lint: # Not needed items need an explicit reopening condition "
+            "('Reopen when ...' or '重开条件：...'):",
+            file=sys.stderr,
+        )
+        print("\n".join(not_needed_without_reopen), file=sys.stderr)
         failed = True
 
     not_needed_without_evidence = c_ev + s_ev

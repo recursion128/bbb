@@ -54,7 +54,7 @@ class DocsLintTests(unittest.TestCase):
 
 ## Vanilla exclusions
 
-- Vanilla `ExampleOwner.method` has no client behavior.
+- Vanilla `ExampleOwner.method` has no client behavior. Reopen when client support is scoped.
 """,
             encoding="utf-8",
         )
@@ -72,7 +72,7 @@ class DocsLintTests(unittest.TestCase):
 
 ## Vanilla server exclusions
 
-- Vanilla `DedicatedServer` fixture has no declared server behavior.
+- Vanilla `DedicatedServer` fixture has no declared server behavior. Reopen when server scope expands.
 """,
             encoding="utf-8",
         )
@@ -254,13 +254,36 @@ class DocsLintTests(unittest.TestCase):
         self.assertIn("deferred items need an explicit 'Reopen when ...'", result.stdout)
 
     def test_not_needed_item_without_evidence_anchor_fails(self) -> None:
+        for replacement in (
+            "- This behavior is unnecessary. Reopen when scope changes.",
+            # The `not-needed` status marker backticks must not count as evidence.
+            "- **This behavior is `not-needed`.** Reopen when `FutureOwner` is added.",
+        ):
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as directory:
+                repo = self.make_repo(Path(directory))
+                ledger = repo / "docs" / "unsupported-client-features.md"
+                ledger.write_text(
+                    ledger.read_text(encoding="utf-8").replace(
+                        "- Vanilla `ExampleOwner.method` has no client behavior. Reopen when client support is scoped.",
+                        replacement,
+                    ),
+                    encoding="utf-8",
+                )
+                result = self.run_lint(repo)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(
+                    "# Not needed items need a Vanilla statement or source-code anchor",
+                    result.stdout,
+                )
+
+    def test_not_needed_item_without_reopen_condition_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = self.make_repo(Path(directory))
             ledger = repo / "docs" / "unsupported-client-features.md"
             ledger.write_text(
                 ledger.read_text(encoding="utf-8").replace(
-                    "- Vanilla `ExampleOwner.method` has no client behavior.",
-                    "- This behavior is unnecessary.",
+                    " Reopen when client support is scoped.", ""
                 ),
                 encoding="utf-8",
             )
@@ -268,7 +291,7 @@ class DocsLintTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(
-            "# Not needed items need a Vanilla statement or source-code anchor",
+            "# Not needed items need an explicit reopening condition",
             result.stdout,
         )
 

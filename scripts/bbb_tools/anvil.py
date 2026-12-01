@@ -252,25 +252,58 @@ def read_chunk(region_dir: Path, chunk_x: int, chunk_z: int) -> dict[str, Any] |
     # answer. A file with a partial header is a different thing -- real
     # corruption -- and this reader is evidence tooling, so it fails closed
     # there rather than reporting an empty region.
-    if path.stat().st_size == 0:
+    size = path.stat().st_size
+    if size == 0:
         return None
+    if size < SECTOR_BYTES * 2:
+        raise AnvilError(f"{path} is shorter than its header")
     with path.open("rb") as handle:
         table = handle.read(SECTOR_BYTES)
         if len(table) < SECTOR_BYTES:
             raise AnvilError(f"{path} is shorter than its sector table")
         index = slot_index(chunk_x, chunk_z) * 4
         entry = table[index : index + 4]
+        raw_offset = int.from_bytes(entry, "big")
+        if raw_offset == 0:
+            return None
         sector = int.from_bytes(entry[:3], "big")
         sector_count = entry[3]
-        if sector == 0 or sector_count == 0:
-            return None
-        handle.seek(sector * SECTOR_BYTES)
-        header = handle.read(5)
-        if len(header) < 5:
-            raise AnvilError(f"{path} chunk {chunk_x},{chunk_z} has no chunk header")
-        length = int.from_bytes(header[:4], "big")
-        compression = header[4]
+        # `RegionFile` rejects header-overlapping offsets (< 2), zero sector
+        # counts, and out-of-bounds sector starts (RegionFile.java:86-94).
+        if sector < 2:
+            raise AnvilError(
+                f"{path} chunk {chunk_x},{chunk_z} sector {sector} overlaps header"
+            )
+        if sector_count == 0:
+            raise AnvilError(
+                f"{path} chunk {chunk_x},{chunk_z} has zero sector count"
+            )
+        slot_offset = sector * SECTOR_BYTES
+        if slot_offset >= size:
+            raise AnvilError(
+                f"{path} chunk {chunk_x},{chunk_z} sector {sector} is past EOF ({size} bytes)"
+            )
+        # Bound the read strictly to the allocated slot (RegionFile.java:118-152).
+        sectors_length = sector_count * SECTOR_BYTES
+        handle.seek(slot_offset)
+        slot = handle.read(sectors_length)
+        if len(slot) < 5:
+            raise AnvilError(f"{path} chunk {chunk_x},{chunk_z} has truncated chunk header")
+        length = int.from_bytes(slot[:4], "big", signed=True)
+        compression = slot[4]
+        if length == 0:
+            raise AnvilError(f"{path} chunk {chunk_x},{chunk_z} has zero length")
+        stream_length = length - 1
+        if stream_length < 0:
+            raise AnvilError(
+                f"{path} chunk {chunk_x},{chunk_z} has negative declared length {length}"
+            )
         if compression & EXTERNAL_STREAM_FLAG:
+            if stream_length != 0:
+                raise AnvilError(
+                    f"{path} chunk {chunk_x},{chunk_z} external stub declares inline length "
+                    f"{stream_length}"
+                )
             external = region_dir / f"c.{chunk_x}.{chunk_z}.mcc"
             if not external.is_file():
                 raise AnvilError(
@@ -279,7 +312,13 @@ def read_chunk(region_dir: Path, chunk_x: int, chunk_z: int) -> dict[str, Any] |
             body = external.read_bytes()
             compression &= ~EXTERNAL_STREAM_FLAG
         else:
-            body = handle.read(length - 1)
+            available = len(slot) - 5
+            if stream_length > available:
+                raise AnvilError(
+                    f"{path} chunk {chunk_x},{chunk_z} stream length {stream_length} exceeds "
+                    f"allocated slot bytes ({available})"
+                )
+            body = slot[5 : 5 + stream_length]
     return decode_nbt(decompress_chunk(compression, body))
 
 

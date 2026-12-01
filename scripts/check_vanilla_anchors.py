@@ -293,6 +293,25 @@ def _read_cached_lines(
     return lines
 
 
+def matching_candidates(
+    index: dict[str, list[Path]],
+    name: str,
+    *,
+    package_hint: str | None = None,
+) -> list[Path]:
+    """Candidate source paths matching `name` and, when supplied, `package_hint`."""
+    candidates = index.get(name, [])
+    if not package_hint:
+        return candidates
+    suffix = f"/{package_hint}/{name}"
+    direct = f"{package_hint}/{name}"
+    return [
+        candidate
+        for candidate in candidates
+        if candidate.as_posix() == direct or candidate.as_posix().endswith(suffix)
+    ]
+
+
 def resolve(
     index: dict[str, list[Path]],
     name: str,
@@ -303,17 +322,7 @@ def resolve(
     file_cache: dict[Path, list[str]] | None = None,
 ) -> tuple[Path | None, list[str] | None]:
     """The matching candidate file that contains the whole range, with its lines."""
-    candidates = index.get(name, [])
-    if package_hint and len(candidates) > 1:
-        suffix = f"/{package_hint}/{name}"
-        direct = f"{package_hint}/{name}"
-        narrowed = [
-            candidate
-            for candidate in candidates
-            if candidate.as_posix().endswith(suffix) or candidate.as_posix().endswith(direct)
-        ]
-        if narrowed:
-            candidates = narrowed
+    candidates = matching_candidates(index, name, package_hint=package_hint)
 
     fallback: tuple[Path, list[str]] | None = None
     for candidate in candidates:
@@ -388,7 +397,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if name in lib_classes:
                     library_skipped += 1
                     continue
-                print(f"MISSING FILE            {name}:{first}-{last}")
+                label = f"{pkg_hint}/{name}" if pkg_hint else name
+                print(f"MISSING FILE            {label}:{first}-{last}")
+                bad += 1
+                continue
+            candidates = matching_candidates(index, name, package_hint=pkg_hint)
+            if not candidates:
+                label = f"{pkg_hint}/{name}" if pkg_hint else name
+                print(f"MISSING FILE            {label}:{first}-{last}")
                 bad += 1
                 continue
             path, lines = resolve(
@@ -402,7 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if path is None or lines is None:
                 sizes = ", ".join(
                     str(len(_read_cached_lines(candidate, file_cache) or ()))
-                    for candidate in index[name]
+                    for candidate in candidates
                 )
                 label = f"{pkg_hint}/{name}" if pkg_hint else name
                 print(f"OUT OF RANGE            {label}:{first}-{last} (candidate lengths: {sizes})")

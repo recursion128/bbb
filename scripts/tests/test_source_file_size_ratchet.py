@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,10 @@ from pathlib import Path
 import source_file_size_ratchet as ratchet
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
 
 
 def _write(path: Path, lines: int, *, generated: bool = False) -> None:
@@ -47,10 +52,15 @@ class SourceFileSizeRatchetTests(unittest.TestCase):
         return json.loads(self.data_path.read_text(encoding="utf-8"))["pinned"]
 
     def test_scan_skips_generated_files_and_counts_the_rest(self) -> None:
+        _write(self.root / self.crate / "target" / "selector.rs", 12)
         counts = ratchet.scan(self.root, ratchet.load_data(self.root))
         self.assertEqual(
             counts,
-            {(self.crate / "small.rs").as_posix(): 10, (self.crate / "big.rs").as_posix(): 40},
+            {
+                (self.crate / "small.rs").as_posix(): 10,
+                (self.crate / "big.rs").as_posix(): 40,
+                (self.crate / "target" / "selector.rs").as_posix(): 12,
+            },
         )
 
     def test_check_passes_when_every_file_is_within_its_bound(self) -> None:
@@ -82,10 +92,64 @@ class SourceFileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(ratchet.main(["update", "--repo-root", str(self.root)]), 0)
         self.assertEqual(self._load_pins(), {(self.crate / "big.rs").as_posix(): 30})
 
+    def test_workspace_membership_derives_roots_and_catches_unlisted_member(self) -> None:
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/fake", "crates/extra"]\n',
+            encoding="utf-8",
+        )
+        _write(self.root / "crates" / "extra" / "src" / "lib.rs", 25)
+        self.assertEqual(
+            ratchet.workspace_roots(self.root),
+            ["crates/extra", "crates/fake"],
+        )
+        # Even though fixture JSON only declared `crates/fake`, `crates/extra` is scanned.
+        self.assertEqual(ratchet.main(["check", "--repo-root", str(self.root)]), 1)
+
+    def test_pin_policy_rejects_new_pins_raised_pins_and_raised_line_cap(self) -> None:
+        _git(self.root, "init", "-q", "-b", "main")
+        _git(self.root, "config", "user.name", "Ratchet Test")
+        _git(self.root, "config", "user.email", "ratchet@example.invalid")
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/fake"]\n',
+            encoding="utf-8",
+        )
+        _git(self.root, "add", ".")
+        _git(self.root, "commit", "-qm", "baseline")
+
+        # Lowering an existing pin passes against baseline.
+        _write(self.root / self.crate / "big.rs", 35)
+        self._save({"big.rs": 35})
+        self.assertEqual(ratchet.main(["check", "--repo-root", str(self.root)]), 0)
+
+        # Adding a brand-new pin fails policy check even if the file fits the new pin.
+        _write(self.root / self.crate / "sneaky.rs", 25)
+        self._save({"big.rs": 35, "sneaky.rs": 25})
+        self.assertEqual(ratchet.main(["check", "--repo-root", str(self.root)]), 1)
+
+        # Raising an existing pin fails policy check.
+        (self.root / self.crate / "sneaky.rs").unlink()
+        _write(self.root / self.crate / "big.rs", 40)
+        self._save({"big.rs": 50})
+        self.assertEqual(ratchet.main(["check", "--repo-root", str(self.root)]), 1)
+
+        # Raising line_cap fails policy check even when committed on a branch.
+        _git(self.root, "checkout", "-qb", "worker/raise-cap")
+        data = ratchet.load_data(self.root)
+        data["line_cap"] = 50
+        data["pinned"] = {}
+        self.data_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        _git(self.root, "add", str(ratchet.DATA_PATH))
+        _git(self.root, "commit", "-qm", "raise cap")
+        self.assertEqual(ratchet.main(["check", "--repo-root", str(self.root)]), 1)
+
     def test_repository_data_is_current(self) -> None:
         data = ratchet.load_data(REPO_ROOT)
         self.assertEqual(data["schema_version"], ratchet.SCHEMA_VERSION)
         self.assertEqual(data["line_cap"], 3000)
+        ws_roots = ratchet.workspace_roots(REPO_ROOT)
+        self.assertIsNotNone(ws_roots)
+        assert ws_roots is not None
+        self.assertGreaterEqual(len(ws_roots), 24)
         counts = ratchet.scan(REPO_ROOT, data)
         self.assertEqual(ratchet.offenders(data, counts), [])
         self.assertEqual(ratchet.stale_pins(data, counts), [])
