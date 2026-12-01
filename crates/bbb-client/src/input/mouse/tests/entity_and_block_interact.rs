@@ -1990,3 +1990,124 @@ fn toggle_use_latches_use_item_across_release_until_second_press() {
         NetCommand::PlayerAction(action) if action.action == PlayerActionKind::ReleaseUseItem
     ));
 }
+
+#[test]
+fn right_mouse_press_with_lead_on_cow_leashed_to_other_player_milks_with_offhand_bucket() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let commands = Some(tx);
+    let mut input = ClientInputState::new(true);
+    let mut world = world_with_crosshair_entity_type(123, bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID);
+    world.apply_login(&PlayLogin {
+        player_id: 1,
+        hardcore: false,
+        levels: vec!["minecraft:overworld".to_string()],
+        max_players: 20,
+        chunk_radius: 8,
+        simulation_distance: 6,
+        reduced_debug_info: false,
+        show_death_screen: true,
+        do_limited_crafting: false,
+        common_spawn_info: CommonPlayerSpawnInfo {
+            dimension_type_id: 0,
+            dimension: "minecraft:overworld".to_string(),
+            seed: 0,
+            game_type: 0,
+            previous_game_type: -1,
+            is_debug: false,
+            is_flat: false,
+            last_death_location: None,
+            portal_cooldown: 0,
+            sea_level: 63,
+        },
+        enforces_secure_chat: true,
+    });
+    world.set_local_player_pose(LocalPlayerPoseState::default());
+    world.apply_add_entity(AddEntity {
+        id: 123,
+        uuid: Uuid::from_u128(123),
+        entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID,
+        position: ProtocolVec3d {
+            x: 0.0,
+            y: 1.0,
+            z: 3.0,
+        },
+        delta_movement: ProtocolVec3d::default(),
+        x_rot: 0.0,
+        y_rot: 0.0,
+        y_head_rot: 0.0,
+        data: 0,
+    });
+    world.apply_add_entity(AddEntity {
+        id: 200,
+        uuid: Uuid::from_u128(200),
+        entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+        position: ProtocolVec3d {
+            x: 2.0,
+            y: 1.0,
+            z: 3.0,
+        },
+        delta_movement: ProtocolVec3d::default(),
+        x_rot: 0.0,
+        y_rot: 0.0,
+        y_head_rot: 0.0,
+        data: 0,
+    });
+    assert!(world.apply_set_entity_link(bbb_protocol::packets::SetEntityLink {
+        source_id: 123,
+        dest_id: 200,
+    }));
+    world.apply_update_tags(UpdateTags {
+        registries: vec![RegistryTags {
+            registry: "minecraft:item".to_string(),
+            tags: vec![TagNetworkPayload {
+                tag: "minecraft:cow_food".to_string(),
+                entries: vec![bbb_protocol::item_types::VANILLA_ITEM_WHEAT_ID],
+            }],
+        }],
+    });
+    world.apply_set_player_inventory(ProtocolSetPlayerInventory {
+        slot: 0,
+        item: item_stack(bbb_protocol::item_types::VANILLA_ITEM_LEAD_ID, 1),
+    });
+    world.apply_set_player_inventory(ProtocolSetPlayerInventory {
+        slot: VANILLA_PLAYER_INVENTORY_OFFHAND_SLOT,
+        item: item_stack(bbb_protocol::item_types::VANILLA_ITEM_BUCKET_ID, 1),
+    });
+
+    let mut counters = NetCounters::default();
+    handle_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Right,
+        ElementState::Pressed,
+    );
+
+    assert_eq!(counters.interact_entity_commands_queued, 2);
+    assert_eq!(counters.use_item_commands_queued, 1);
+    assert_eq!(counters.swing_commands_queued, 1);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        NetCommand::InteractEntity(cmd) if cmd.packet.entity_id == 123 && cmd.packet.hand == InteractionHand::MainHand
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        NetCommand::UseItem(cmd) if cmd.packet.hand == InteractionHand::MainHand
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        NetCommand::InteractEntity(cmd) if cmd.packet.entity_id == 123 && cmd.packet.hand == InteractionHand::OffHand
+    ));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        NetCommand::Swing(InteractionHand::OffHand)
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        world
+            .local_item_in_hand(InteractionHand::OffHand)
+            .and_then(|stack| stack.item_id),
+        Some(bbb_protocol::item_types::VANILLA_ITEM_MILK_BUCKET_ID)
+    );
+}

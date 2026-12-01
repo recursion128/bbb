@@ -307,6 +307,19 @@ impl WorldStore {
                     LocalInteractionSuccess::client_without_item(),
                 ));
             }
+            if held_item_id == Some(VANILLA_ITEM_LEAD_ID) {
+                // `Entity.interact` (`Entity.java:2222-2240`) skips lead
+                // handling when the current leash holder is another `Player`,
+                // returning `PASS` so mob and offhand interactions proceed.
+                return match self.entity_type_id(holder_id) {
+                    Some(VANILLA_ENTITY_TYPE_PLAYER_ID) => {
+                        LocalTargetUsePrediction::Result(LocalInteractionResult::Pass)
+                    }
+                    Some(_) | None => LocalTargetUsePrediction::UnsupportedEntityInteract(
+                        VANILLA_DEFAULT_ENTITY_INTERACT_OWNER,
+                    ),
+                };
+            }
         }
         if held_item_id == Some(VANILLA_ITEM_LEAD_ID) {
             return LocalTargetUsePrediction::UnsupportedEntityInteract(

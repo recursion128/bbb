@@ -19,7 +19,10 @@ fn fixed_client_branch_results_match_bed_note_light_fence_piston_and_dragon_egg(
         ("minecraft:moving_piston", pass()),
         (
             "minecraft:dragon_egg",
-            success(LocalInteractionSuccess::client_item_interaction()),
+            success(LocalInteractionSuccess {
+                particle_action: Some(LocalInteractionParticleAction::DragonEgg { pos: POS }),
+                ..LocalInteractionSuccess::client_item_interaction()
+            }),
         ),
     ] {
         let mut world = block_use_world_first_state(name, VANILLA_GAME_TYPE_SURVIVAL_ID as i8);
@@ -713,16 +716,17 @@ fn weathering_copper_statue_routes_pose_wax_scrape_and_unaffected_axe_branches()
     set_main_hand_stack(&mut pose, item_stack(VANILLA_ITEM_HONEYCOMB_ID, 2));
     assert_eq!(
         use_main_hand(&mut pose, 159),
-        success(LocalInteractionSuccess {
-            sound_action: Some(LocalInteractionSoundAction::BlockPositioned {
-                pos: POS,
-                sound_resource_id: "minecraft:item.honeycomb.wax_on",
-                volume_bits: 1.0_f32.to_bits(),
-                pitch_bits: 1.0_f32.to_bits(),
-            }),
-            ..LocalInteractionSuccess::client_item_interaction()
-        }),
-        "the owner PASS reaches HoneycombItem.useOn"
+        success(LocalInteractionSuccess::client_item_interaction()),
+        "the owner PASS reaches HoneycombItem.useOn and delegates wax_on audio to level event 3003"
+    );
+    assert_eq!(
+        pose.take_pending_local_level_events(),
+        vec![bbb_protocol::packets::LevelEvent {
+            event_type: 3003,
+            pos: POS,
+            data: 0,
+            global: false,
+        }]
     );
     assert_eq!(
         pose.probe_block(POS).and_then(|block| block.block_name),

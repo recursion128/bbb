@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use bbb_protocol::{
     block_state_types::{
@@ -10,7 +10,7 @@ use bbb_protocol::{
         vanilla_block_type, VanillaBlockAnalogOutputOverride, VanillaBlockRedstoneSignalOverride,
         VanillaBlockUseWithoutItemOverride,
     },
-    item_types::vanilla_item_type_for_resource_id,
+    item_types::VANILLA_ITEM_AIR_ID,
     packets::{DataComponentPatchSummary, Direction},
     JavaString,
 };
@@ -540,7 +540,9 @@ impl WorldStore {
                     return None;
                 };
                 let id = String::from_utf16(resource_id.units()).ok()?;
-                let item_id = vanilla_item_type_for_resource_id(&id)?.id;
+                let normalized = normalize_resource_id(&id);
+                let item_id =
+                    self.registry_holder_id_by_resource_id("minecraft:item", &normalized)?;
                 self.items
                     .effective_component_patch(item_id, &DataComponentPatchSummary::default())
                     .and_then(|patch| patch.jukebox_song_id)
@@ -651,6 +653,16 @@ fn container_slots_from_root(
     slots
 }
 
+fn normalize_resource_id(id: &str) -> Cow<'_, str> {
+    if id.contains(':') {
+        Cow::Borrowed(id)
+    } else {
+        Cow::Owned(format!("minecraft:{id}"))
+    }
+}
+
+/// Computes slot `(count, max_stack_size)` for `AbstractContainerMenu.getRedstoneSignalFromContainer`
+/// (`AbstractContainerMenu.java:751-767`), resolving both Vanilla and custom session items.
 fn item_stack_fullness(
     world: &WorldStore,
     item: &[(JavaString, NbtValue<'_>)],
@@ -658,12 +670,17 @@ fn item_stack_fullness(
     let Some(NbtValue::String(resource_id)) = find_nbt_entry(item, "id") else {
         return Some(None);
     };
-    let Some(item_type) = String::from_utf16(resource_id.units())
-        .ok()
-        .and_then(|id| vanilla_item_type_for_resource_id(&id))
+    let Ok(id) = String::from_utf16(resource_id.units()) else {
+        return Some(None);
+    };
+    let normalized = normalize_resource_id(&id);
+    let Some(item_id) = world.registry_holder_id_by_resource_id("minecraft:item", &normalized)
     else {
         return Some(None);
     };
+    if item_id == VANILLA_ITEM_AIR_ID {
+        return Some(None);
+    }
     let count = find_nbt_entry(item, "count").and_then(nbt_int).unwrap_or(1);
     if !(1..=99).contains(&count) {
         return Some(None);
@@ -676,11 +693,7 @@ fn item_stack_fullness(
         .and_then(nbt_int);
     let max_stack_size = component_max
         .filter(|value| (1..=99).contains(value))
-        .unwrap_or_else(|| {
-            world
-                .items
-                .item_max_stack_size_for_protocol_id(item_type.id)
-        })
+        .unwrap_or_else(|| world.items.item_max_stack_size_for_protocol_id(item_id))
         .clamp(1, 99);
     if count > max_stack_size {
         return Some(None);

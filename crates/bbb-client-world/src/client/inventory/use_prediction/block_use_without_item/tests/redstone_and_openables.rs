@@ -383,6 +383,58 @@ fn comparator_reads_synchronized_decorated_pot_inventory() {
 }
 
 #[test]
+fn comparator_reads_custom_session_item_fullness_from_decorated_pot() {
+    let mut builder = bbb_protocol::content_registry::ContentRegistryBuilder::new();
+    builder.register_item(bbb_protocol::content_registry::ModItemRegistration {
+        resource_id: "bbb_demo:relic".to_string(),
+        max_stack_size: 16,
+        is_block_item: false,
+    });
+    let registry = std::sync::Arc::new(builder.freeze().expect("valid modded registry"));
+
+    let mut world = block_use_world_with_entity(
+        "minecraft:comparator",
+        [
+            ("facing", "north"),
+            ("mode", "compare"),
+            ("powered", "false"),
+        ],
+        VANILLA_GAME_TYPE_SURVIVAL_ID as i8,
+        VANILLA_BLOCK_ENTITY_TYPE_COMPARATOR_ID,
+    );
+    world.set_content_registry(registry);
+    insert_air_chunk(&mut world, ChunkPos { x: 0, z: -1 });
+    insert_air_chunk(&mut world, ChunkPos { x: -1, z: 0 });
+    let pot_pos = BlockPos { z: -1, ..POS };
+    set_block_at(
+        &mut world,
+        pot_pos,
+        state_id(
+            "minecraft:decorated_pot",
+            [
+                ("cracked", "false"),
+                ("facing", "north"),
+                ("waterlogged", "false"),
+            ],
+        ),
+    );
+    insert_block_entity_record(
+        &mut world,
+        pot_pos,
+        VANILLA_BLOCK_ENTITY_TYPE_DECORATED_POT_ID,
+        decorated_pot_item_nbt("bbb_demo:relic", 8),
+    );
+
+    assert_eq!(
+        use_main_hand(&mut world, 46),
+        comparator_click_success(true)
+    );
+    // 8 / 16 = 0.5 -> floor(0.5 * 14) + 1 = 8.
+    assert_eq!(world.comparator_output_at(POS), Some(8));
+    assert_eq!(block_property(&world, "powered").as_deref(), Some("true"));
+}
+
+#[test]
 fn comparator_requires_exactly_one_matching_item_frame() {
     let mut world = block_use_world_with_entity(
         "minecraft:comparator",

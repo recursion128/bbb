@@ -2,6 +2,7 @@ use super::*;
 
 const BREAKING_PARTICLE_FACE_OFFSET: f64 = 0.1_f32 as f64;
 const BREAKING_PARTICLE_DIAMETER: f64 = 0.2_f32 as f64;
+const CAMPFIRE_DOWSE_ROUNDS: usize = 20;
 const DRAGON_EGG_TELEPORT_ATTEMPTS: usize = 1_000;
 const DRAGON_EGG_PORTAL_PARTICLES: usize = 128;
 
@@ -97,6 +98,12 @@ impl NativeParticleRuntime {
             LocalInteractionParticleAction::CandleExtinguish { pos, candles } => {
                 self.spawn_candle_smoke(out, pos, candle_wick_offsets(candles, false))
             }
+            LocalInteractionParticleAction::CampfireDowse { pos, signal_fire } => {
+                self.spawn_campfire_dowse(out, pos, signal_fire)
+            }
+            LocalInteractionParticleAction::DragonEgg { pos } => {
+                self.spawn_dragon_egg_attack(out, world, pos)
+            }
             LocalInteractionParticleAction::EquineBabyFeeding { position_bits }
             | LocalInteractionParticleAction::TadpoleFeeding { position_bits } => {
                 if let Some(kind) = self.defined(ParticleKind::HAPPY_VILLAGER) {
@@ -175,6 +182,80 @@ impl NativeParticleRuntime {
                     z: 0.0,
                 },
             ));
+        }
+    }
+
+    /// `CampfireBlock.dowse` (`CampfireBlock.java:192-197`) and
+    /// `CampfireBlock.makeParticles` (`CampfireBlock.java:234-258`).
+    fn spawn_campfire_dowse(
+        &mut self,
+        out: &mut ParticleEngine,
+        pos: WorldBlockPos,
+        signal_fire: bool,
+    ) {
+        let plume_kind = self.defined(if signal_fire {
+            ParticleKind::CAMPFIRE_SIGNAL_SMOKE
+        } else {
+            ParticleKind::CAMPFIRE_COSY_SMOKE
+        });
+        let smoke_kind = self.defined(ParticleKind::SMOKE);
+        for _ in 0..CAMPFIRE_DOWSE_ROUNDS {
+            let x_offset = self.particle_level_random.next_f64() / 3.0;
+            let x_sign = if self.particle_level_random.next_boolean() {
+                1.0
+            } else {
+                -1.0
+            };
+            let y_offset =
+                self.particle_level_random.next_f64() + self.particle_level_random.next_f64();
+            let z_offset = self.particle_level_random.next_f64() / 3.0;
+            let z_sign = if self.particle_level_random.next_boolean() {
+                1.0
+            } else {
+                -1.0
+            };
+            if let Some(kind) = plume_kind {
+                out.spawn(particle_spawn(
+                    kind,
+                    Vec3d {
+                        x: f64::from(pos.x) + 0.5 + x_offset * x_sign,
+                        y: f64::from(pos.y) + y_offset,
+                        z: f64::from(pos.z) + 0.5 + z_offset * z_sign,
+                    },
+                    Vec3d {
+                        x: 0.0,
+                        y: 0.07,
+                        z: 0.0,
+                    },
+                ));
+            }
+            let smoke_x_offset = self.particle_level_random.next_f64() / 4.0;
+            let smoke_x_sign = if self.particle_level_random.next_boolean() {
+                1.0
+            } else {
+                -1.0
+            };
+            let smoke_z_offset = self.particle_level_random.next_f64() / 4.0;
+            let smoke_z_sign = if self.particle_level_random.next_boolean() {
+                1.0
+            } else {
+                -1.0
+            };
+            if let Some(kind) = smoke_kind {
+                out.spawn(particle_spawn(
+                    kind,
+                    Vec3d {
+                        x: f64::from(pos.x) + 0.5 + smoke_x_offset * smoke_x_sign,
+                        y: f64::from(pos.y) + 0.4,
+                        z: f64::from(pos.z) + 0.5 + smoke_z_offset * smoke_z_sign,
+                    },
+                    Vec3d {
+                        x: 0.0,
+                        y: 0.005,
+                        z: 0.0,
+                    },
+                ));
+            }
         }
     }
 
@@ -491,4 +572,119 @@ fn block_shape_bounds(boxes: &[([f64; 3], [f64; 3])]) -> Option<([f64; 3], [f64;
             (min, max)
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbb_client_world::{
+        ChunkColumn, ChunkPos, ChunkSection, ChunkState, LightData, PaletteDomain, PaletteKind,
+        PalettedContainerData, WorldDimension,
+    };
+
+    #[test]
+    fn campfire_dowse_and_dragon_egg_interaction_actions_spawn_vanilla_particle_counts() {
+        let mut runtime = NativeParticleRuntime::for_tests();
+        let mut world = WorldStore::with_dimension(WorldDimension {
+            min_y: 0,
+            height: 16,
+        });
+        let air_state_id = bbb_client_world::vanilla_air_block_state_id();
+        let stone_state_id = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+            bbb_protocol::block_types::VANILLA_BLOCK_STONE_ID,
+        )
+        .expect("stone block state");
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                world.insert_decoded_chunk(ChunkColumn {
+                    pos: ChunkPos { x: cx, z: cz },
+                    state: ChunkState::Decoded,
+                    heightmaps: Vec::new(),
+                    sections: vec![Arc::new(ChunkSection {
+                        non_empty_block_count: 0,
+                        fluid_count: 0,
+                        block_states: PalettedContainerData {
+                            domain: PaletteDomain::BlockStates,
+                            bits_per_entry: 0,
+                            palette_kind: PaletteKind::SingleValue,
+                            palette_global_ids: vec![air_state_id],
+                            packed_data: Vec::new(),
+                            entry_count: 4096,
+                        },
+                        biomes: PalettedContainerData {
+                            domain: PaletteDomain::Biomes,
+                            bits_per_entry: 0,
+                            palette_kind: PaletteKind::SingleValue,
+                            palette_global_ids: vec![0],
+                            packed_data: Vec::new(),
+                            entry_count: 64,
+                        },
+                    })],
+                    block_entities: Arc::default(),
+                    light: LightData::default(),
+                });
+                for lx in 0..16 {
+                    for lz in 0..16 {
+                        assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                            pos: bbb_protocol::packets::BlockPos {
+                                x: cx * 16 + lx,
+                                y: 0,
+                                z: cz * 16 + lz,
+                            },
+                            block_state_id: stone_state_id,
+                        }));
+                    }
+                }
+            }
+        }
+
+        let pos = WorldBlockPos { x: 0, y: 1, z: 0 };
+        let mut engine = ParticleEngine::default();
+        runtime.spawn_local_interaction_particles(
+            &mut engine,
+            &world,
+            LocalInteractionParticleAction::CampfireDowse {
+                pos,
+                signal_fire: true,
+            },
+            None,
+        );
+        engine.advance(
+            1,
+            &world,
+            bbb_client_world::particles::ParticleTickContext::default(),
+        );
+        let dowse_kinds: Vec<ParticleKind> = engine.instances().map(|p| p.kind).collect();
+        assert_eq!(dowse_kinds.len(), 40);
+        assert_eq!(
+            dowse_kinds
+                .iter()
+                .filter(|&&k| k == ParticleKind::CAMPFIRE_SIGNAL_SMOKE)
+                .count(),
+            20
+        );
+        assert_eq!(
+            dowse_kinds
+                .iter()
+                .filter(|&&k| k == ParticleKind::SMOKE)
+                .count(),
+            20
+        );
+
+        let mut egg_engine = ParticleEngine::default();
+        runtime.spawn_local_interaction_particles(
+            &mut egg_engine,
+            &world,
+            LocalInteractionParticleAction::DragonEgg { pos },
+            None,
+        );
+        egg_engine.advance(
+            1,
+            &world,
+            bbb_client_world::particles::ParticleTickContext::default(),
+        );
+        let egg_kinds: Vec<ParticleKind> = egg_engine.instances().map(|p| p.kind).collect();
+        assert_eq!(egg_kinds.len(), DRAGON_EGG_PORTAL_PARTICLES);
+        assert!(egg_kinds.iter().all(|&k| k == ParticleKind::PORTAL));
+    }
 }

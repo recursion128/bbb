@@ -487,15 +487,7 @@ fn wax_and_shears_use_on_predict_client_mutations_and_inventory() {
     });
     let pos = BlockPos { x: 0, y: 0, z: 0 };
     let wax_success = LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
-        LocalInteractionSuccess {
-            sound_action: Some(LocalInteractionSoundAction::BlockPositioned {
-                pos,
-                sound_resource_id: "minecraft:item.honeycomb.wax_on",
-                volume_bits: 1.0_f32.to_bits(),
-                pitch_bits: 1.0_f32.to_bits(),
-            }),
-            ..LocalInteractionSuccess::client_item_interaction()
-        },
+        LocalInteractionSuccess::client_item_interaction(),
     ));
     assert_eq!(
         world.predict_local_block_use(
@@ -506,6 +498,15 @@ fn wax_and_shears_use_on_predict_client_mutations_and_inventory() {
             3,
         ),
         wax_success
+    );
+    assert_eq!(
+        world.take_pending_local_level_events(),
+        vec![bbb_protocol::packets::LevelEvent {
+            event_type: 3003,
+            pos,
+            data: 0,
+            global: false,
+        }]
     );
     let waxed = world.probe_block(pos).unwrap();
     assert_eq!(
@@ -821,6 +822,261 @@ fn end_crystal_and_minecart_use_on_predict_client_gates_and_shrink() {
             8,
         ),
         fail
+    );
+
+    // Creative placement restores the stack count for both EndCrystalItem and MinecartItem.
+    let creative_abilities = bbb_protocol::packets::PlayerAbilities {
+        invulnerable: true,
+        flying: false,
+        can_fly: true,
+        instabuild: true,
+        flying_speed: 0.05,
+        walking_speed: 0.1,
+    };
+    let mut creative_crystal = tool_use_world(block_state_id("minecraft:obsidian", []));
+    creative_crystal.apply_player_abilities(creative_abilities);
+    assert!(creative_crystal.apply_block_update(BlockUpdate {
+        pos: ProtocolBlockPos { x: 0, y: 1, z: 0 },
+        block_state_id: block_state_id("minecraft:cave_air", []),
+    }));
+    set_main_hand(&mut creative_crystal, VANILLA_ITEM_END_CRYSTAL_ID);
+    assert_eq!(
+        creative_crystal.predict_local_block_use(
+            pos,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            false,
+            9,
+        ),
+        client_success
+    );
+    assert_eq!(
+        creative_crystal
+            .local_item_in_hand(InteractionHand::MainHand)
+            .unwrap()
+            .count,
+        1
+    );
+
+    let mut creative_minecart = tool_use_world(ascending_rail);
+    creative_minecart.apply_player_abilities(creative_abilities);
+    creative_minecart.apply_update_tags(UpdateTags {
+        registries: vec![RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![TagNetworkPayload {
+                tag: "minecraft:rails".to_string(),
+                entries: vec![VANILLA_BLOCK_RAIL_ID],
+            }],
+        }],
+    });
+    set_main_hand(&mut creative_minecart, VANILLA_ITEM_MINECART_ID);
+    assert_eq!(
+        creative_minecart.predict_local_block_use(
+            pos,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            false,
+            10,
+        ),
+        client_success
+    );
+    assert_eq!(
+        creative_minecart
+            .local_item_in_hand(InteractionHand::MainHand)
+            .unwrap()
+            .count,
+        1
+    );
+}
+
+#[test]
+fn double_copper_chest_wax_unwax_and_scrape_update_both_halves_and_events() {
+    let left_pos = BlockPos { x: 0, y: 0, z: 0 };
+    let right_pos = BlockPos { x: 1, y: 0, z: 0 };
+    let left_chest = block_state_id(
+        "minecraft:oxidized_copper_chest",
+        [
+            ("facing", "north"),
+            ("type", "left"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let right_chest = block_state_id(
+        "minecraft:oxidized_copper_chest",
+        [
+            ("facing", "north"),
+            ("type", "right"),
+            ("waterlogged", "true"),
+        ],
+    );
+    let mut world = tool_use_world(left_chest);
+    assert!(world.apply_block_update(BlockUpdate {
+        pos: ProtocolBlockPos { x: 1, y: 0, z: 0 },
+        block_state_id: right_chest,
+    }));
+
+    world.apply_set_player_inventory(SetPlayerInventory {
+        slot: 0,
+        item: ItemStackSummary {
+            count: 2,
+            ..stack(VANILLA_ITEM_HONEYCOMB_ID)
+        },
+    });
+    assert_eq!(
+        world.predict_local_block_use(
+            left_pos,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            true,
+            20,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
+            LocalInteractionSuccess::client_item_interaction()
+        ))
+    );
+    assert_eq!(
+        world.probe_block(left_pos).unwrap().block_name.as_deref(),
+        Some("minecraft:waxed_oxidized_copper_chest")
+    );
+    let waxed_right = world.probe_block(right_pos).unwrap();
+    assert_eq!(
+        waxed_right.block_name.as_deref(),
+        Some("minecraft:waxed_oxidized_copper_chest")
+    );
+    assert_eq!(
+        waxed_right.block_properties.get("type").map(String::as_str),
+        Some("right")
+    );
+    assert_eq!(
+        waxed_right
+            .block_properties
+            .get("waterlogged")
+            .map(String::as_str),
+        Some("true")
+    );
+    let left_seq = world
+        .local_block_predictions()
+        .iter()
+        .find(|entry| entry.pos == left_pos)
+        .expect("left half prediction")
+        .sequence;
+    let right_seq = world
+        .local_block_predictions()
+        .iter()
+        .find(|entry| entry.pos == right_pos)
+        .expect("right half prediction")
+        .sequence;
+    assert_eq!(left_seq, 20);
+    assert_eq!(right_seq, 20);
+    assert_eq!(
+        world.take_pending_local_level_events(),
+        vec![
+            bbb_protocol::packets::LevelEvent {
+                event_type: 3003,
+                pos: left_pos,
+                data: 0,
+                global: false,
+            },
+            bbb_protocol::packets::LevelEvent {
+                event_type: 3003,
+                pos: right_pos,
+                data: 0,
+                global: false,
+            },
+        ]
+    );
+
+    set_main_hand(&mut world, VANILLA_ITEM_IRON_AXE_ID);
+    assert_eq!(
+        world.predict_local_block_use(
+            left_pos,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            true,
+            21,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
+            LocalInteractionSuccess {
+                sound_action: Some(LocalInteractionSoundAction::BlockPositioned {
+                    pos: left_pos,
+                    sound_resource_id: "minecraft:item.axe.wax_off",
+                    volume_bits: 1.0_f32.to_bits(),
+                    pitch_bits: 1.0_f32.to_bits(),
+                }),
+                ..LocalInteractionSuccess::client_item_interaction()
+            }
+        ))
+    );
+    assert_eq!(
+        world.probe_block(left_pos).unwrap().block_name.as_deref(),
+        Some("minecraft:oxidized_copper_chest")
+    );
+    assert_eq!(
+        world.probe_block(right_pos).unwrap().block_name.as_deref(),
+        Some("minecraft:oxidized_copper_chest")
+    );
+    assert_eq!(
+        world.take_pending_local_level_events(),
+        vec![
+            bbb_protocol::packets::LevelEvent {
+                event_type: 3004,
+                pos: left_pos,
+                data: 0,
+                global: false,
+            },
+            bbb_protocol::packets::LevelEvent {
+                event_type: 3004,
+                pos: right_pos,
+                data: 0,
+                global: false,
+            },
+        ]
+    );
+
+    assert_eq!(
+        world.predict_local_block_use(
+            left_pos,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            true,
+            22,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
+            LocalInteractionSuccess {
+                sound_action: Some(LocalInteractionSoundAction::BlockPositioned {
+                    pos: left_pos,
+                    sound_resource_id: "minecraft:item.axe.scrape",
+                    volume_bits: 1.0_f32.to_bits(),
+                    pitch_bits: 1.0_f32.to_bits(),
+                }),
+                ..LocalInteractionSuccess::client_item_interaction()
+            }
+        ))
+    );
+    assert_eq!(
+        world.probe_block(left_pos).unwrap().block_name.as_deref(),
+        Some("minecraft:weathered_copper_chest")
+    );
+    assert_eq!(
+        world.probe_block(right_pos).unwrap().block_name.as_deref(),
+        Some("minecraft:weathered_copper_chest")
+    );
+    assert_eq!(
+        world.take_pending_local_level_events(),
+        vec![
+            bbb_protocol::packets::LevelEvent {
+                event_type: 3005,
+                pos: left_pos,
+                data: 0,
+                global: false,
+            },
+            bbb_protocol::packets::LevelEvent {
+                event_type: 3005,
+                pos: right_pos,
+                data: 0,
+                global: false,
+            },
+        ]
     );
 }
 
@@ -1389,6 +1645,19 @@ fn default_mob_interaction_predicts_pass_spawn_egg_and_local_unleash() {
         LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
             LocalInteractionSuccess::client_without_item()
         ))
+    );
+
+    // When another player holds the leash, holding a lead returns PASS so mob
+    // and offhand interactions proceed instead of stopping on UnsupportedEntityInteract.
+    add_entity(&mut world, 8, VANILLA_ENTITY_TYPE_PLAYER_ID);
+    assert!(world.apply_set_entity_link(SetEntityLink {
+        source_id: 4,
+        dest_id: 8,
+    }));
+    set_main_hand(&mut world, VANILLA_ITEM_LEAD_ID);
+    assert_eq!(
+        world.predict_local_entity_interaction(4, InteractionHand::MainHand, false),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Pass)
     );
 }
 

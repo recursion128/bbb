@@ -278,9 +278,16 @@ impl WorldStore {
                 }
             }
             VanillaBlockUseWithoutItemOverride::DragonEggBlock => {
-                // The random teleport is synchronized by the resulting block
-                // updates; the client still consumes and swings immediately.
-                success(LocalInteractionSuccess::client_item_interaction())
+                // `DragonEggBlock.useWithoutItem` (`DragonEggBlock.java:39-44`,
+                // `:61-71`) calls `teleport` on both logical sides, emitting
+                // the client-side portal trail while the server sends the block
+                // updates for relocation.
+                success(LocalInteractionSuccess {
+                    particle_action: Some(LocalInteractionParticleAction::DragonEgg {
+                        pos: context.pos,
+                    }),
+                    ..LocalInteractionSuccess::client_item_interaction()
+                })
             }
             VanillaBlockUseWithoutItemOverride::DecoratedPotBlock => {
                 if self.block_entity_type_id_at(context.pos)

@@ -1691,13 +1691,51 @@ fn hoe_and_shovel_use_on_predict_source_owned_client_result_gates() {
             12,
         ),
         LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
-            LocalInteractionSuccess::client_item_interaction()
+            LocalInteractionSuccess {
+                particle_action: Some(LocalInteractionParticleAction::CampfireDowse {
+                    pos,
+                    signal_fire: false,
+                }),
+                ..LocalInteractionSuccess::client_item_interaction()
+            }
         ))
     );
     assert_eq!(
         campfire_world.probe_block(pos).unwrap().block_state_id,
         campfire
     );
+
+    let cave_air = block_state_id("minecraft:cave_air", []);
+    let void_air = block_state_id("minecraft:void_air", []);
+    for air_state in [cave_air, void_air] {
+        let mut cave_world = tool_use_world(grass);
+        assert!(cave_world.apply_block_update(BlockUpdate {
+            pos: ProtocolBlockPos { x: 0, y: 1, z: 0 },
+            block_state_id: air_state,
+        }));
+        set_main_hand(&mut cave_world, VANILLA_ITEM_IRON_HOE_ID);
+        assert_eq!(
+            cave_world.predict_local_block_use(
+                pos,
+                ProtocolDirection::Up,
+                InteractionHand::MainHand,
+                false,
+                13,
+            ),
+            hoe_success
+        );
+        set_main_hand(&mut cave_world, VANILLA_ITEM_IRON_SHOVEL_ID);
+        assert_eq!(
+            cave_world.predict_local_block_use(
+                pos,
+                ProtocolDirection::Up,
+                InteractionHand::MainHand,
+                false,
+                14,
+            ),
+            shovel_flatten_success
+        );
+    }
 }
 
 #[test]

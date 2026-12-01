@@ -450,7 +450,9 @@ impl WorldStore {
                     .any_entity_bounds_intersecting(query_min, query_max, |_| true)
                 {
                     Some(true) => Some(fail()),
-                    Some(false) if self.shrink_local_item_in_hand(hand, 1) => {
+                    // `MultiPlayerGameMode.performUseItemOn` (`MultiPlayerGameMode.java:367-370`)
+                    // restores the hand stack count for Creative players after `useOn`.
+                    Some(false) if self.consume_local_item_in_hand(hand, 1) => {
                         Some(client_success())
                     }
                     Some(false) => Some(LocalTargetUsePrediction::UnsupportedItemUseOn(owner)),
@@ -502,7 +504,7 @@ impl WorldStore {
                         }
                     }
                 }
-                Some(if self.shrink_local_item_in_hand(hand, 1) {
+                Some(if self.consume_local_item_in_hand(hand, 1) {
                     client_success()
                 } else {
                     LocalTargetUsePrediction::UnsupportedItemUseOn(owner)
@@ -512,37 +514,123 @@ impl WorldStore {
         }
     }
 
+    /// Predicts `transform` at `context.pos` and, for connected double copper
+    /// chests, mirrors `CopperChestBlock.updateShape` (`CopperChestBlock.java:109-115`)
+    /// onto the partner half under the same prediction sequence. Returns the
+    /// connected chest half's position when `oldState` is a non-single copper
+    /// chest (`HoneycombItem.java:156-160`, `AxeItem.java:122-126`).
     pub(super) fn predict_local_transformed_block_state(
         &mut self,
         context: LocalBlockUseContext,
         transform: &VanillaBlockTransform,
         source_state_id: i32,
-    ) -> bool {
-        let Some(mut predicted_block_state_id) =
-            vanilla_block_default_state_id(transform.target_block_type_id)
-        else {
-            return false;
-        };
-        for (property, value) in vanilla_block_state_properties(source_state_id) {
-            let Some(updated) =
-                vanilla_block_state_with_property(predicted_block_state_id, property, value)
-            else {
-                return false;
-            };
-            predicted_block_state_id = updated;
-        }
-        self.predict_local_player_block_state(
+    ) -> Option<Option<BlockPos>> {
+        let predicted_block_state_id =
+            apply_transformed_block_properties(transform.target_block_type_id, source_state_id)?;
+        let connected_chest = self.copper_chest_connected_half_before_transform(
             context.pos,
-            predicted_block_state_id,
-            context.sequence,
-        )
+            transform,
+            source_state_id,
+        );
+        let mut updates = Vec::with_capacity(2);
+        updates.push((context.pos, predicted_block_state_id));
+        let connected_pos = if let Some((neighbor_pos, neighbor_predicted_state_id)) =
+            connected_chest
+        {
+            if let Some(neighbor_state_id) = neighbor_predicted_state_id {
+                updates.push((neighbor_pos, neighbor_state_id));
+            }
+            Some(neighbor_pos)
+        } else {
+            None
+        };
+        if !self.predict_local_player_block_states(&updates, context.sequence) {
+            return None;
+        }
+        Some(connected_pos)
     }
 
+    fn copper_chest_connected_half_before_transform(
+        &self,
+        pos: BlockPos,
+        transform: &VanillaBlockTransform,
+        source_state_id: i32,
+    ) -> Option<(BlockPos, Option<i32>)> {
+        let source_block_type = vanilla_block_type(transform.source_block_type_id)?;
+        if source_block_type.get_state_for_placement_override
+            != Some(VanillaGetStateForPlacementOverride::CopperChestBlock)
+        {
+            return None;
+        }
+        let mut source_chest_type = None;
+        let mut source_facing = None;
+        for (property, value) in vanilla_block_state_properties(source_state_id) {
+            match property {
+                "type" => source_chest_type = Some(value),
+                "facing" => source_facing = parse_horizontal_direction(value),
+                _ => {}
+            }
+        }
+        let source_chest_type = source_chest_type.filter(|value| *value != "single")?;
+        let source_facing = source_facing?;
+        let connected_direction = chest_connected_direction(source_facing, source_chest_type)?;
+        let neighbor_pos = step_block_pos(pos, connected_direction);
+
+        let neighbor_predicted_state_id = (|| {
+            let target_block_type = vanilla_block_type(transform.target_block_type_id)?;
+            if target_block_type.get_state_for_placement_override
+                != Some(VanillaGetStateForPlacementOverride::CopperChestBlock)
+            {
+                return None;
+            }
+            let neighbor = self.block_view(neighbor_pos)?;
+            let neighbor_block_type =
+                vanilla_block_type(vanilla_block_state_block_type_id(neighbor.block_state_id)?)?;
+            if neighbor_block_type.get_state_for_placement_override
+                != Some(VanillaGetStateForPlacementOverride::CopperChestBlock)
+            {
+                return None;
+            }
+            let neighbor_type = neighbor.block_properties.get("type").map(String::as_str)?;
+            let neighbor_facing = neighbor
+                .block_properties
+                .get("facing")
+                .and_then(|value| parse_horizontal_direction(value))?;
+            let dir_to_clicked = opposite_horizontal_direction(connected_direction)?;
+            let neighbor_base_state_id = if neighbor_type == "single"
+                && neighbor_facing == source_facing
+            {
+                let opposite_type = if source_chest_type == "left" {
+                    "right"
+                } else {
+                    "left"
+                };
+                vanilla_block_state_with_property(neighbor.block_state_id, "type", opposite_type)?
+            } else if neighbor_type != "single"
+                && chest_connected_direction(neighbor_facing, neighbor_type)
+                    == Some(dir_to_clicked)
+            {
+                neighbor.block_state_id
+            } else {
+                return None;
+            };
+            apply_transformed_block_properties(
+                transform.target_block_type_id,
+                neighbor_base_state_id,
+            )
+        })();
+
+        Some((neighbor_pos, neighbor_predicted_state_id))
+    }
+
+    /// Matches `BlockStateBase.isAir` (`Blocks.java:5232-5233`, accepting `air`,
+    /// `cave_air`, and `void_air`) used by `EndCrystalItem.java:32`,
+    /// `HoeItem.java:86`, and `ShovelItem.java:48`.
     pub(super) fn local_block_is_air(&self, pos: BlockPos) -> Option<bool> {
-        Some(
-            vanilla_block_state_block_type_id(self.block_state_id_at(pos)?)?
-                == VANILLA_BLOCK_AIR_ID,
-        )
+        let state_id = self.block_state_id_at(pos)?;
+        Some(crate::block_name_is_air(
+            self.registries.block_state_name(state_id)?,
+        ))
     }
 
     pub(super) fn local_block_is_replaceable_by_different_item(
@@ -577,5 +665,84 @@ impl WorldStore {
             }
             _ => block_type.replaceable,
         })
+    }
+}
+
+fn apply_transformed_block_properties(target_block_type_id: i32, source_state_id: i32) -> Option<i32> {
+    let mut state_id = vanilla_block_default_state_id(target_block_type_id)?;
+    for (property, value) in vanilla_block_state_properties(source_state_id) {
+        state_id = vanilla_block_state_with_property(state_id, property, value)?;
+    }
+    Some(state_id)
+}
+
+fn parse_horizontal_direction(value: &str) -> Option<ProtocolDirection> {
+    match value {
+        "north" => Some(ProtocolDirection::North),
+        "south" => Some(ProtocolDirection::South),
+        "west" => Some(ProtocolDirection::West),
+        "east" => Some(ProtocolDirection::East),
+        _ => None,
+    }
+}
+
+/// `ChestBlock.getConnectedDirection` (`ChestBlock.java:199-202`).
+fn chest_connected_direction(
+    facing: ProtocolDirection,
+    chest_type: &str,
+) -> Option<ProtocolDirection> {
+    match (facing, chest_type) {
+        (ProtocolDirection::North, "left") | (ProtocolDirection::South, "right") => {
+            Some(ProtocolDirection::East)
+        }
+        (ProtocolDirection::East, "left") | (ProtocolDirection::West, "right") => {
+            Some(ProtocolDirection::South)
+        }
+        (ProtocolDirection::South, "left") | (ProtocolDirection::North, "right") => {
+            Some(ProtocolDirection::West)
+        }
+        (ProtocolDirection::West, "left") | (ProtocolDirection::East, "right") => {
+            Some(ProtocolDirection::North)
+        }
+        _ => None,
+    }
+}
+
+fn opposite_horizontal_direction(direction: ProtocolDirection) -> Option<ProtocolDirection> {
+    match direction {
+        ProtocolDirection::North => Some(ProtocolDirection::South),
+        ProtocolDirection::South => Some(ProtocolDirection::North),
+        ProtocolDirection::West => Some(ProtocolDirection::East),
+        ProtocolDirection::East => Some(ProtocolDirection::West),
+        ProtocolDirection::Down | ProtocolDirection::Up => None,
+    }
+}
+
+fn step_block_pos(pos: BlockPos, direction: ProtocolDirection) -> BlockPos {
+    match direction {
+        ProtocolDirection::Down => BlockPos {
+            y: pos.y - 1,
+            ..pos
+        },
+        ProtocolDirection::Up => BlockPos {
+            y: pos.y + 1,
+            ..pos
+        },
+        ProtocolDirection::North => BlockPos {
+            z: pos.z - 1,
+            ..pos
+        },
+        ProtocolDirection::South => BlockPos {
+            z: pos.z + 1,
+            ..pos
+        },
+        ProtocolDirection::West => BlockPos {
+            x: pos.x - 1,
+            ..pos
+        },
+        ProtocolDirection::East => BlockPos {
+            x: pos.x + 1,
+            ..pos
+        },
     }
 }

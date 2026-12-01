@@ -36,6 +36,7 @@ enum BucketEmptyOutcome {
         pos: BlockPos,
         sound_resource_id: &'static str,
         neutral_source: bool,
+        particle_action: Option<LocalInteractionParticleAction>,
     },
     Evaporated {
         pos: BlockPos,
@@ -409,6 +410,7 @@ impl WorldStore {
                 pos,
                 sound_resource_id,
                 neutral_source,
+                particle_action,
             } => bucket_success(
                 dropped,
                 LocalInteractionSoundAction::BucketEmpty {
@@ -416,7 +418,7 @@ impl WorldStore {
                     sound_resource_id,
                     neutral_source,
                 },
-                None,
+                particle_action,
             ),
             BucketEmptyOutcome::Evaporated { pos } => bucket_success(
                 dropped,
@@ -457,7 +459,7 @@ impl WorldStore {
                 }
             };
         let place_liquid = may_replace || can_place_in_container;
-        let is_air = block_type.id == VANILLA_BLOCK_AIR_ID;
+        let is_air = crate::block_name_is_air(block_name);
         if !is_air && (!place_liquid || (secondary_use_active && hit.is_some())) {
             let Some(hit) = hit else {
                 return BucketEmptyAttempt::Fail;
@@ -486,10 +488,49 @@ impl WorldStore {
         };
         let neutral_source = mob_empty_sound_resource_id.is_some();
         if fluid == VanillaBucketFluid::Water && container.is_some() {
+            // `CampfireBlock.placeLiquid` (`CampfireBlock.java:203-220`) douses
+            // and writes `waterlogged=true, lit=false` on both logical sides,
+            // unlike `SimpleWaterloggedBlock.placeLiquid` which is server-only.
+            let particle_action = if block_type.use_item_on_override
+                == Some(VanillaBlockUseItemOnOverride::CampfireBlock)
+                && block
+                    .block_properties
+                    .get("waterlogged")
+                    .map(String::as_str)
+                    == Some("false")
+            {
+                let Some(sequence) = sequence else {
+                    return BucketEmptyAttempt::Unsupported;
+                };
+                let Some(waterlogged_state_id) =
+                    vanilla_block_state_with_property(block.block_state_id, "waterlogged", "true")
+                        .and_then(|state_id| {
+                            vanilla_block_state_with_property(state_id, "lit", "false")
+                        })
+                else {
+                    return BucketEmptyAttempt::Unsupported;
+                };
+                if !self.predict_local_player_block_state(pos, waterlogged_state_id, sequence) {
+                    return BucketEmptyAttempt::Unsupported;
+                }
+                (block.block_properties.get("lit").map(String::as_str) == Some("true")).then(|| {
+                    LocalInteractionParticleAction::CampfireDowse {
+                        pos,
+                        signal_fire: block
+                            .block_properties
+                            .get("signal_fire")
+                            .map(String::as_str)
+                            == Some("true"),
+                    }
+                })
+            } else {
+                None
+            };
             return BucketEmptyAttempt::Success(BucketEmptyOutcome::Sound {
                 pos,
                 sound_resource_id,
                 neutral_source,
+                particle_action,
             });
         }
 
@@ -506,6 +547,7 @@ impl WorldStore {
             pos,
             sound_resource_id,
             neutral_source,
+            particle_action: None,
         })
     }
 

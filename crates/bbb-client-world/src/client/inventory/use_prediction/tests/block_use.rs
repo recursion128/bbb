@@ -1127,6 +1127,96 @@ fn water_bucket_evaporation_consumes_bucket_without_block_mutation() {
 }
 
 #[test]
+fn water_bucket_on_lit_campfire_predicts_waterlogging_and_dowse_particles() {
+    let pos = BlockPos { x: 0, y: 0, z: 0 };
+    let lit_campfire = block_state_id(
+        "minecraft:campfire",
+        [
+            ("facing", "north"),
+            ("lit", "true"),
+            ("signal_fire", "true"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let mut world = tool_use_world(lit_campfire);
+    set_main_hand(&mut world, VANILLA_ITEM_WATER_BUCKET_ID);
+
+    assert_eq!(
+        world.predict_local_item_use_with_pov_and_sequence(
+            InteractionHand::MainHand,
+            Some(item_use_block_hit(pos, ProtocolDirection::Up)),
+            26,
+            false,
+        ),
+        bucket_success_with(
+            LocalInteractionSoundAction::BucketEmpty {
+                pos,
+                sound_resource_id: "minecraft:item.bucket.empty",
+                neutral_source: false,
+            },
+            Some(LocalInteractionParticleAction::CampfireDowse {
+                pos,
+                signal_fire: true,
+            }),
+        )
+    );
+    let waterlogged = world.probe_block(pos).unwrap();
+    assert_eq!(
+        waterlogged.block_properties.get("waterlogged").map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        waterlogged.block_properties.get("lit").map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(
+        player_inventory_item(&world, 0).item_id,
+        Some(VANILLA_ITEM_BUCKET_ID)
+    );
+    assert!(world
+        .local_block_predictions()
+        .iter()
+        .any(|entry| entry.pos == pos && entry.sequence == 26));
+
+    let unlit_campfire = block_state_id(
+        "minecraft:campfire",
+        [
+            ("facing", "north"),
+            ("lit", "false"),
+            ("signal_fire", "false"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let mut unlit_world = tool_use_world(unlit_campfire);
+    set_main_hand(&mut unlit_world, VANILLA_ITEM_WATER_BUCKET_ID);
+    assert_eq!(
+        unlit_world.predict_local_item_use_with_pov_and_sequence(
+            InteractionHand::MainHand,
+            Some(item_use_block_hit(pos, ProtocolDirection::Up)),
+            27,
+            false,
+        ),
+        bucket_success_with(
+            LocalInteractionSoundAction::BucketEmpty {
+                pos,
+                sound_resource_id: "minecraft:item.bucket.empty",
+                neutral_source: false,
+            },
+            None,
+        )
+    );
+    assert_eq!(
+        unlit_world
+            .probe_block(pos)
+            .unwrap()
+            .block_properties
+            .get("waterlogged")
+            .map(String::as_str),
+        Some("true")
+    );
+}
+
+#[test]
 fn bucket_sound_actions_resolve_vanilla_sources_positions_and_evaporation_pitch() {
     let pos = BlockPos { x: -3, y: 70, z: 5 };
     let player_position = Vec3d {

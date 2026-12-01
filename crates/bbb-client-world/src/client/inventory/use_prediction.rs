@@ -25,9 +25,10 @@ use bbb_protocol::{
     },
     block_types::{
         vanilla_block_type, vanilla_block_type_for_resource_id, VanillaBlockUseItemOnOverride,
-        VanillaBlockUseWithoutItemOverride, VanillaCanSurviveOverride, VANILLA_BLOCK_AIR_ID,
-        VANILLA_BLOCK_BEDROCK_ID, VANILLA_BLOCK_COPPER_GOLEM_STATUE_ID,
-        VANILLA_BLOCK_END_PORTAL_FRAME_ID, VANILLA_BLOCK_LODESTONE_ID, VANILLA_BLOCK_OBSIDIAN_ID,
+        VanillaBlockUseWithoutItemOverride, VanillaCanSurviveOverride,
+        VanillaGetStateForPlacementOverride, VANILLA_BLOCK_BEDROCK_ID,
+        VANILLA_BLOCK_COPPER_GOLEM_STATUE_ID, VANILLA_BLOCK_END_PORTAL_FRAME_ID,
+        VANILLA_BLOCK_LODESTONE_ID, VANILLA_BLOCK_OBSIDIAN_ID,
     },
     builtin_enum_component_values::normalize_vanilla_dye_color_id,
     data_component_types::{
@@ -40,7 +41,8 @@ use bbb_protocol::{
     entity_types::{
         vanilla_entity_type_is_serializable, VANILLA_ENTITY_TYPE_AXOLOTL_ID,
         VANILLA_ENTITY_TYPE_MINECART_ID, VANILLA_ENTITY_TYPE_NAUTILUS_ID,
-        VANILLA_ENTITY_TYPE_WOLF_ID, VANILLA_ENTITY_TYPE_ZOMBIE_NAUTILUS_ID,
+        VANILLA_ENTITY_TYPE_PLAYER_ID, VANILLA_ENTITY_TYPE_WOLF_ID,
+        VANILLA_ENTITY_TYPE_ZOMBIE_NAUTILUS_ID,
     },
     equipment_slots::VANILLA_EQUIPMENT_SLOTS,
     item_types::{
@@ -303,6 +305,13 @@ pub enum LocalInteractionParticleAction {
     CandleExtinguish {
         pos: BlockPos,
         candles: u8,
+    },
+    CampfireDowse {
+        pos: BlockPos,
+        signal_fire: bool,
+    },
+    DragonEgg {
+        pos: BlockPos,
     },
     EquineBabyFeeding {
         position_bits: [u64; 3],
@@ -627,13 +636,13 @@ impl WorldStore {
                 } else {
                     return Some(pass());
                 };
-                if !self.predict_local_transformed_block_state(
+                let Some(connected_chest_pos) = self.predict_local_transformed_block_state(
                     context,
                     transform,
                     block.block_state_id,
-                ) {
+                ) else {
                     return Some(LocalTargetUsePrediction::UnsupportedItemUseOn(owner));
-                }
+                };
                 if let Some(event_type) = local_level_event {
                     self.push_pending_local_level_event(bbb_protocol::packets::LevelEvent {
                         event_type,
@@ -641,6 +650,14 @@ impl WorldStore {
                         data: 0,
                         global: false,
                     });
+                    if let Some(neighbor_pos) = connected_chest_pos {
+                        self.push_pending_local_level_event(bbb_protocol::packets::LevelEvent {
+                            event_type,
+                            pos: neighbor_pos,
+                            data: 0,
+                            global: false,
+                        });
+                    }
                 }
                 Some(success_with_sound(Some(
                     LocalInteractionSoundAction::BlockPositioned {
@@ -657,32 +674,41 @@ impl WorldStore {
                 else {
                     return Some(pass());
                 };
-                if !self.predict_local_transformed_block_state(
-                    context,
-                    transform,
-                    block.block_state_id,
-                ) || (!self
-                    .local_player()
-                    .abilities
-                    .is_some_and(|abilities| abilities.instabuild)
-                    && !self.shrink_local_item_in_hand(hand, 1))
+                if self
+                    .local_item_in_hand(hand)
+                    .is_none_or(|stack| stack.count < 1)
                 {
                     return Some(LocalTargetUsePrediction::UnsupportedItemUseOn(owner));
                 }
+                let Some(connected_chest_pos) = self.predict_local_transformed_block_state(
+                    context,
+                    transform,
+                    block.block_state_id,
+                ) else {
+                    return Some(LocalTargetUsePrediction::UnsupportedItemUseOn(owner));
+                };
+                if !self.consume_local_item_in_hand(hand, 1) {
+                    return Some(LocalTargetUsePrediction::UnsupportedItemUseOn(owner));
+                }
+                // `HoneycombItem.useOn` (`HoneycombItem.java:155-160`) emits
+                // level event `3003` at the waxed block (and connected chest
+                // half); `LevelEventHandler` (`LevelEventHandler.java:419-422`)
+                // plays `minecraft:item.honeycomb.wax_on` and spawns particles.
                 self.push_pending_local_level_event(bbb_protocol::packets::LevelEvent {
                     event_type: 3003,
                     pos: context.pos,
                     data: 0,
                     global: false,
                 });
-                Some(success_with_sound(Some(
-                    LocalInteractionSoundAction::BlockPositioned {
-                        pos: context.pos,
-                        sound_resource_id: "minecraft:item.honeycomb.wax_on",
-                        volume_bits: 1.0_f32.to_bits(),
-                        pitch_bits: 1.0_f32.to_bits(),
-                    },
-                )))
+                if let Some(neighbor_pos) = connected_chest_pos {
+                    self.push_pending_local_level_event(bbb_protocol::packets::LevelEvent {
+                        event_type: 3003,
+                        pos: neighbor_pos,
+                        data: 0,
+                        global: false,
+                    });
+                }
+                Some(success())
             }
             VanillaItemUseOnOverride::HoeItem => {
                 let Some(tillable) = VANILLA_HOE_TILLABLES
@@ -766,7 +792,25 @@ impl WorldStore {
                 let lit_campfire = block_type.use_item_on_override
                     == Some(VanillaBlockUseItemOnOverride::CampfireBlock)
                     && properties.get("lit").is_some_and(|value| value == "true");
-                Some(if lit_campfire { success() } else { pass() })
+                Some(if lit_campfire {
+                    // `ShovelItem.useOn` (`ShovelItem.java:51-67`) calls
+                    // `CampfireBlock.dowse` on the client while deferring
+                    // `setBlock` to the server.
+                    let signal_fire = properties
+                        .get("signal_fire")
+                        .is_some_and(|value| value == "true");
+                    LocalTargetUsePrediction::Result(LocalInteractionResult::Success(
+                        LocalInteractionSuccess {
+                            particle_action: Some(LocalInteractionParticleAction::CampfireDowse {
+                                pos: context.pos,
+                                signal_fire,
+                            }),
+                            ..LocalInteractionSuccess::client_item_interaction()
+                        },
+                    ))
+                } else {
+                    pass()
+                })
             }
             _ => None,
         }
