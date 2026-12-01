@@ -622,15 +622,15 @@ impl Renderer {
         }
     }
 
-    pub fn set_lod_terrain_mesh(
+    pub fn update_lod_terrain_chunks(
         &mut self,
-        vertices: &[crate::scene::lod_terrain::LodTerrainVertex],
-        indices: &[u32],
+        removed: &[(i32, i32)],
+        upserted: &[((i32, i32), &[crate::scene::lod_terrain::LodTerrainVertex])],
         lod_fog_end: f32,
     ) {
         self.lod_terrain
-            .upload(&self.device, &self.queue, vertices, indices);
-        let next_fog_end = if lod_fog_end.is_finite() {
+            .apply_chunk_updates(&self.device, &self.queue, removed, upserted);
+        let next_fog_end = if self.lod_terrain.has_draws() && lod_fog_end.is_finite() {
             lod_fog_end.max(0.0)
         } else {
             0.0

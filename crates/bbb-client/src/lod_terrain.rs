@@ -25,6 +25,7 @@ struct CachedLodColumn {
 #[derive(Debug, Clone)]
 struct CachedLodChunk {
     content_revision: u64,
+    mesh_revision: u64,
     cells: [Option<CachedLodColumn>; LOD_CELLS_PER_AXIS * LOD_CELLS_PER_AXIS],
     cached_seam_drop: Option<bool>,
     vertices: Vec<LodTerrainVertex>,
@@ -33,10 +34,12 @@ struct CachedLodChunk {
 impl CachedLodChunk {
     fn from_cells(
         content_revision: u64,
+        mesh_revision: u64,
         cells: [Option<CachedLodColumn>; LOD_CELLS_PER_AXIS * LOD_CELLS_PER_AXIS],
     ) -> Self {
         Self {
             content_revision,
+            mesh_revision,
             cells,
             cached_seam_drop: None,
             vertices: Vec::new(),
@@ -124,12 +127,14 @@ pub(crate) struct LodTerrainRuntime {
     last_terrain_revision: u64,
     last_membership_revision: u64,
     last_camera_chunk: Option<ChunkPos>,
+    next_mesh_revision: u64,
     chunks: bbb_client_world::FxHashMap<ChunkPos, CachedLodChunk>,
+    resident_chunks: bbb_client_world::FxHashMap<ChunkPos, (bool, u64)>,
     ring_generation: u64,
     uploaded_key: Option<(ChunkPos, u32, u32, u64)>,
     has_uploaded_mesh: bool,
-    scratch_vertices: Vec<LodTerrainVertex>,
-    scratch_indices: Vec<u32>,
+    scratch_removed: Vec<(i32, i32)>,
+    scratch_upsert_keys: Vec<ChunkPos>,
 }
 
 pub(crate) struct LodTerrainView {
@@ -155,8 +160,9 @@ impl LodTerrainRuntime {
             terrain_textures_epoch,
         } = view;
         if lod_distance_chunks == 0 || lod_distance_chunks <= render_distance_chunks {
-            if self.has_uploaded_mesh {
+            if self.has_uploaded_mesh || !self.resident_chunks.is_empty() {
                 renderer.clear_lod_terrain_mesh();
+                self.resident_chunks.clear();
                 self.has_uploaded_mesh = false;
                 self.uploaded_key = None;
             }
@@ -176,6 +182,7 @@ impl LodTerrainRuntime {
             self.last_membership_revision = 0;
             self.last_camera_chunk = None;
             self.chunks.clear();
+            self.resident_chunks.clear();
             self.ring_generation = self.ring_generation.wrapping_add(1);
             self.uploaded_key = None;
             if self.has_uploaded_mesh {
@@ -248,23 +255,30 @@ impl LodTerrainRuntime {
         }
         self.uploaded_key = Some(mesh_key);
 
-        build_lod_mesh(
+        collect_lod_delta(
             &mut self.chunks,
+            &mut self.resident_chunks,
             camera_chunk,
             render_distance_chunks,
             lod_distance_chunks,
-            &mut self.scratch_vertices,
-            &mut self.scratch_indices,
+            &mut self.scratch_removed,
+            &mut self.scratch_upsert_keys,
         );
-        if self.scratch_indices.is_empty() {
+
+        if self.resident_chunks.is_empty() {
             if self.has_uploaded_mesh {
                 renderer.clear_lod_terrain_mesh();
                 self.has_uploaded_mesh = false;
             }
         } else {
-            renderer.set_lod_terrain_mesh(
-                &self.scratch_vertices,
-                &self.scratch_indices,
+            let upserts: Vec<((i32, i32), &[LodTerrainVertex])> = self
+                .scratch_upsert_keys
+                .iter()
+                .map(|&pos| ((pos.x, pos.z), self.chunks[&pos].vertices.as_slice()))
+                .collect();
+            renderer.update_lod_terrain_chunks(
+                &self.scratch_removed,
+                &upserts,
                 (lod_distance_chunks * 16) as f32,
             );
             self.has_uploaded_mesh = true;
@@ -290,8 +304,11 @@ impl LodTerrainRuntime {
                     .get(&pos)
                     .is_none_or(|existing| existing.cells != cells);
                 if changed {
-                    self.chunks
-                        .insert(pos, CachedLodChunk::from_cells(chunk_rev, cells));
+                    self.next_mesh_revision = self.next_mesh_revision.wrapping_add(1).max(1);
+                    self.chunks.insert(
+                        pos,
+                        CachedLodChunk::from_cells(chunk_rev, self.next_mesh_revision, cells),
+                    );
                     let dist = chunk_chebyshev_distance(pos, camera_chunk);
                     if dist >= min_ring && dist <= max_ring {
                         *ring_changed = true;
@@ -393,36 +410,47 @@ fn push_quad_vertices(
     }
 }
 
-fn build_lod_mesh(
+fn collect_lod_delta(
     chunks: &mut FxHashMap<ChunkPos, CachedLodChunk>,
+    resident_chunks: &mut FxHashMap<ChunkPos, (bool, u64)>,
     camera_chunk: ChunkPos,
     render_distance_chunks: u32,
     lod_distance_chunks: u32,
-    vertices: &mut Vec<LodTerrainVertex>,
-    indices: &mut Vec<u32>,
+    removed: &mut Vec<(i32, i32)>,
+    upsert_keys: &mut Vec<ChunkPos>,
 ) {
-    vertices.clear();
-    indices.clear();
+    removed.clear();
+    upsert_keys.clear();
     let min_ring = render_distance_chunks as i32;
     let max_ring = lod_distance_chunks as i32;
+
+    resident_chunks.retain(|&pos, _| {
+        let dist = chunk_chebyshev_distance(pos, camera_chunk);
+        let keep = dist >= min_ring && dist <= max_ring && chunks.contains_key(&pos);
+        if !keep {
+            removed.push((pos.x, pos.z));
+        }
+        keep
+    });
 
     for (&chunk_pos, chunk) in chunks.iter_mut() {
         let dist = chunk_chebyshev_distance(chunk_pos, camera_chunk);
         if dist < min_ring || dist > max_ring {
             continue;
         }
-        chunk.ensure_vertices(chunk_pos, dist == min_ring);
-        if chunk.vertices.is_empty() {
+        let has_seam_drop = dist == min_ring;
+        if resident_chunks.get(&chunk_pos) == Some(&(has_seam_drop, chunk.mesh_revision)) {
             continue;
         }
-        let base = vertices.len() as u32;
-        vertices.extend_from_slice(&chunk.vertices);
-        let quad_count = (chunk.vertices.len() / 4) as u32;
-        indices.reserve((quad_count as usize) * 6);
-        for quad in 0..quad_count {
-            let v = base + quad * 4;
-            indices.extend_from_slice(&[v, v + 1, v + 2, v, v + 2, v + 3]);
+        chunk.ensure_vertices(chunk_pos, has_seam_drop);
+        if chunk.vertices.is_empty() {
+            if resident_chunks.remove(&chunk_pos).is_some() {
+                removed.push((chunk_pos.x, chunk_pos.z));
+            }
+            continue;
         }
+        resident_chunks.insert(chunk_pos, (has_seam_drop, chunk.mesh_revision));
+        upsert_keys.push(chunk_pos);
     }
 }
 
@@ -440,55 +468,82 @@ mod tests {
         };
         CachedLodChunk::from_cells(
             content_revision,
+            content_revision,
             [Some(col); LOD_CELLS_PER_AXIS * LOD_CELLS_PER_AXIS],
         )
     }
 
     #[test]
-    fn build_lod_mesh_emits_only_chunks_between_render_distance_and_lod_distance() {
+    fn collect_lod_delta_emits_only_ring_chunks_and_incremental_boundary_changes() {
         let mut chunks = FxHashMap::default();
         // Inner chunk (dist 2 < render_distance 8) must be excluded.
         chunks.insert(ChunkPos { x: 2, z: 0 }, make_chunk(1, 64));
-        // Ring chunk (dist 10 in 8..=16) must be included.
+        // Inner-edge chunk (dist 8 == min_ring at cam 0; becomes dist 7 < 8 at cam +1).
+        chunks.insert(ChunkPos { x: 8, z: 0 }, make_chunk(1, 68));
+        // Next inner-edge chunk (dist 9 at cam 0; becomes dist 8 == min_ring at cam +1, flips seam drop).
+        chunks.insert(ChunkPos { x: 9, z: 0 }, make_chunk(1, 69));
+        // Interior ring chunk (dist 10 at cam 0, dist 9 at cam +1: completely untouched!).
         chunks.insert(ChunkPos { x: 10, z: 0 }, make_chunk(1, 70));
-        // Far chunk beyond max_ring (dist 20 > 16) must be excluded.
+        // Entering outer-edge chunk (dist 17 > 16 at cam 0; becomes dist 16 at cam +1).
+        chunks.insert(ChunkPos { x: 17, z: 0 }, make_chunk(1, 75));
+        // Far chunk beyond max_ring (dist 20 > 16) must stay excluded.
         chunks.insert(ChunkPos { x: 20, z: 0 }, make_chunk(1, 80));
 
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        build_lod_mesh(
+        let mut resident = FxHashMap::default();
+        let mut removed = Vec::new();
+        let mut upserts = Vec::new();
+        collect_lod_delta(
             &mut chunks,
+            &mut resident,
             ChunkPos { x: 0, z: 0 },
             8,
             16,
-            &mut vertices,
-            &mut indices,
+            &mut removed,
+            &mut upserts,
         );
-        // One chunk * 16 cells * 5 quads/cell * 4 vertices/quad = 320 vertices, 480 indices.
-        assert_eq!(vertices.len(), 320);
-        assert_eq!(indices.len(), 480);
-        assert!(vertices
+        assert!(removed.is_empty());
+        upserts.sort_by_key(|pos| pos.x);
+        assert_eq!(
+            upserts,
+            vec![
+                ChunkPos { x: 8, z: 0 },
+                ChunkPos { x: 9, z: 0 },
+                ChunkPos { x: 10, z: 0 },
+            ]
+        );
+        let chunk_10 = &chunks[&ChunkPos { x: 10, z: 0 }];
+        // One chunk * 16 cells * 5 quads/cell * 4 vertices/quad = 320 vertices.
+        assert_eq!(chunk_10.vertices.len(), 320);
+        assert!(chunk_10
+            .vertices
             .iter()
             .all(|v| v.position[0] >= 160.0 && v.position[0] <= 176.0));
         // Verify quad vertices span the sprite UV rect for hardware mipmapping.
-        assert_eq!(vertices[0].uv, [0.25, 0.25]);
-        assert_eq!(vertices[1].uv, [0.25, 0.5]);
-        assert_eq!(vertices[2].uv, [0.5, 0.5]);
-        assert_eq!(vertices[3].uv, [0.5, 0.25]);
-        // Re-running with unchanged ring reuses cached chunk vertices without rebuilding.
-        let cached_ptr = chunks[&ChunkPos { x: 10, z: 0 }].vertices.as_ptr();
-        build_lod_mesh(
+        assert_eq!(chunk_10.vertices[0].uv, [0.25, 0.25]);
+        assert_eq!(chunk_10.vertices[1].uv, [0.25, 0.5]);
+        assert_eq!(chunk_10.vertices[2].uv, [0.5, 0.5]);
+        assert_eq!(chunk_10.vertices[3].uv, [0.5, 0.25]);
+        let cached_ptr = chunk_10.vertices.as_ptr();
+
+        // Crossing one chunk boundary to (1, 0) removes (8, 0), flips seam drop on (9, 0),
+        // adds (17, 0), and leaves interior chunk (10, 0) untouched on CPU and GPU.
+        collect_lod_delta(
             &mut chunks,
-            ChunkPos { x: 0, z: 0 },
+            &mut resident,
+            ChunkPos { x: 1, z: 0 },
             8,
             16,
-            &mut vertices,
-            &mut indices,
+            &mut removed,
+            &mut upserts,
         );
+        assert_eq!(removed, vec![(8, 0)]);
+        upserts.sort_by_key(|pos| pos.x);
         assert_eq!(
-            chunks[&ChunkPos { x: 10, z: 0 }].vertices.as_ptr(),
-            cached_ptr
+            upserts,
+            vec![ChunkPos { x: 9, z: 0 }, ChunkPos { x: 17, z: 0 }]
         );
+        assert_eq!(chunks[&ChunkPos { x: 10, z: 0 }].vertices.as_ptr(), cached_ptr);
+        assert_eq!(resident.len(), 3);
     }
 
     #[test]
