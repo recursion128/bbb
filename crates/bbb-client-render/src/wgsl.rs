@@ -53,6 +53,8 @@ macro_rules! camera_full {
     viewport_size: vec4<f32>,
     dynamic_light_params: vec4<f32>,
     dynamic_lights: array<vec4<f32>, 64>,
+    camera_world_block: vec4<i32>,
+    camera_world_fract: vec4<f32>,
 };
 "#
         )

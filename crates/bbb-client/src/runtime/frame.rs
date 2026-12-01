@@ -606,6 +606,7 @@ fn extract_world_scene(
         Some(context.renderer),
         Some(context.entity_variant_textures),
         &hud.item_registry_keys,
+        entity_render_origin,
     );
     let item_entity_billboards = item_entity_billboards_from_world(
         world,

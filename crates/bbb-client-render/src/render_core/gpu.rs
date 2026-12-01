@@ -198,9 +198,9 @@ fn sample_terrain_rgss(uv: vec2<f32>, pixel_size: vec2<f32>) -> vec4<f32> {
 fn vs_main(input: VertexIn) -> VertexOut {
     var out: VertexOut;
     let local_pos = vec3<f32>(input.pos_light.xyz) * (1.0 / 2048.0) + vec3<f32>(8.0);
-    let cam_block = vec3<i32>(floor(camera.camera_position.xyz));
-    let cam_fract = camera.camera_position.xyz - vec3<f32>(cam_block);
-    let fog_pos = vec3<f32>(input.section_origin - cam_block) - cam_fract + local_pos;
+    let fog_pos = vec3<f32>(input.section_origin - camera.camera_world_block.xyz)
+        - camera.camera_world_fract.xyz
+        + local_pos;
     out.position = camera.projection * (camera.sky_model_view * vec4<f32>(fog_pos, 1.0));
     let light_bits = u32(input.pos_light.w) & 0xffffu;
     let light = vec2<i32>(i32(light_bits & 0xffu), i32((light_bits >> 8u) & 0xffu));

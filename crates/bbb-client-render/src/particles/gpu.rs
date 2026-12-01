@@ -117,6 +117,18 @@ impl ParticleGpuInstance {
         Self::rotated(center, half_size, quad.uv, rotation, quad.color, quad.light)
     }
 
+    pub fn center(&self) -> [f32; 3] {
+        [
+            self.center_and_size[0],
+            self.center_and_size[1],
+            self.center_and_size[2],
+        ]
+    }
+
+    pub fn half_size(&self) -> f32 {
+        self.center_and_size[3]
+    }
+
     pub fn light_f32(&self) -> [f32; 2] {
         self.light.map(f16_to_f32)
     }

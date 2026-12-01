@@ -692,6 +692,8 @@ layout(std140, set = 0, binding = 0) uniform BbbCamera {
     vec4 BbbViewportSize;
     vec4 BbbDynamicLightParams;
     vec4 BbbDynamicLights[64];
+    ivec4 BbbCameraWorldBlock;
+    vec4 BbbCameraWorldFract;
 } bbbCamera;
 #ifndef ProjMat
 #define ProjMat bbbCamera.BbbViewProj

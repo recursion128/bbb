@@ -946,6 +946,7 @@ fn item_pickup_particle_item_models_emit_ordinary_stack_meshes() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(models.residency.assets.len(), 1);
     assert_eq!(models.residency.instances.len(), 3);
@@ -962,7 +963,7 @@ fn item_pickup_particle_component_rich_bake_matches_dropped_item_bake() {
     // geometry inputs (position / age / entity id / light / count / seed) the
     // pickup carried bake must be byte-identical to the dropped-item bake.
     const ENTITY_ID: i32 = 555;
-    const POSITION: [f32; 3] = [0.0, 64.0, 0.0];
+    const POSITION: [f64; 3] = [0.0, 64.0, 0.0];
     const AGE_TICKS: f32 = 9.5;
     const COUNT: i32 = 1;
 
@@ -1037,6 +1038,7 @@ fn item_pickup_particle_component_rich_bake_matches_dropped_item_bake() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(dropped.residency.assets.len(), 1);
     assert_eq!(dropped.residency.instances.len(), 1);
@@ -1070,6 +1072,7 @@ fn item_pickup_particle_component_rich_bake_matches_dropped_item_bake() {
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(plain.residency.assets.len(), 1);
     assert_ne!(pickup.residency.assets, plain.residency.assets);
@@ -1260,6 +1263,7 @@ fn component_select_prototype_and_dynamic_registry_reach_native_item_consumers()
         None,
         None,
         &crate::item_models::ItemRegistryKeySet::default(),
+        [0.0; 3],
     );
     assert_eq!(pickup.residency.assets[0].identity.model_id(), MATCH_ASSET);
 
@@ -2146,6 +2150,48 @@ fn dropped_item_models_use_interpolated_candidate_position_and_entity_age_ticks(
         (f64::from(border_center.z) - (border_pos.z - origin[2])).abs() < 1e-4,
         "border_center.z={} expected={}",
         border_center.z,
+        border_pos.z - origin[2]
+    );
+
+    let pickup_models = item_pickup_particle_item_models(
+        &world,
+        &[ItemPickupParticleRenderState {
+            source_entity_id: 812,
+            item: ParticleItemOptionState {
+                item_id,
+                count: 1,
+                component_patch_len: 0,
+            },
+            component_patch: None,
+            position: [border_pos.x, border_pos.y, border_pos.z],
+            age_ticks: border_state.age_ticks,
+            bob_offset: border_state.bob_offset,
+            light: [1.0, 1.0],
+        }],
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        None,
+        None,
+        &crate::item_models::ItemRegistryKeySet::default(),
+        origin,
+    );
+    assert_eq!(
+        pickup_models.residency.instances[0].target,
+        ItemModelDrawTarget::Particle
+    );
+    let pickup_center = pickup_models.residency.instances[0]
+        .transform
+        .transform_point3(glam::Vec3::splat(0.5));
+    assert!(
+        (f64::from(pickup_center.x) - (border_pos.x - origin[0])).abs() < 1e-4,
+        "pickup_center.x={} expected={}",
+        pickup_center.x,
+        border_pos.x - origin[0]
+    );
+    assert!(
+        (f64::from(pickup_center.z) - (border_pos.z - origin[2])).abs() < 1e-4,
+        "pickup_center.z={} expected={}",
+        pickup_center.z,
         border_pos.z - origin[2]
     );
 

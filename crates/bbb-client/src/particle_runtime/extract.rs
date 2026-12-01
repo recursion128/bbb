@@ -42,6 +42,7 @@ pub(crate) fn extract_particles_to_renderer(
         return;
     };
     let (pose, eye) = camera.expect("camera checked above");
+    let render_origin = bbb_client_render::snapped_world_render_origin(Some(eye));
     let publication = ParticleSourceKey {
         world_revision,
         terrain_sections_revision,
@@ -69,12 +70,28 @@ pub(crate) fn extract_particles_to_renderer(
         engine,
         target.sources,
         pose,
+        render_origin,
         partial_tick,
         target.light.for_revision(world_revision, light_at),
     );
-    target.frame.elder_guardians = elder_guardian_particles(engine, pose, partial_tick);
-    target.frame.experience_orbs = experience_orb_pickup_particles(engine, pose, partial_tick);
-    target.frame.projectiles = projectile_pickup_particles(engine, partial_tick);
+    let relative_pose = if render_origin == [0.0; 3] {
+        pose
+    } else {
+        CameraPose {
+            position: [
+                (eye[0] - render_origin[0]) as f32,
+                (eye[1] - render_origin[1]) as f32,
+                (eye[2] - render_origin[2]) as f32,
+            ],
+            y_rot: pose.y_rot,
+            x_rot: pose.x_rot,
+            eye_height: 0.0,
+        }
+    };
+    target.frame.elder_guardians = elder_guardian_particles(engine, relative_pose, partial_tick);
+    target.frame.experience_orbs =
+        experience_orb_pickup_particles(engine, pose, render_origin, partial_tick);
+    target.frame.projectiles = projectile_pickup_particles(engine, render_origin, partial_tick);
     target.frame.live = !engine.is_empty();
 }
 
@@ -171,6 +188,7 @@ fn particle_batches(
     engine: &ParticleEngine,
     sources: &ParticleQuadSources,
     pose: CameraPose,
+    render_origin: [f64; 3],
     partial_tick: f32,
     mut light_at: impl FnMut(usize, [f64; 3]) -> [f32; 2],
 ) {
@@ -195,6 +213,7 @@ fn particle_batches(
                     &mut batch.quads,
                     instance,
                     particle_uv_rect_for_instance(instance, uv),
+                    render_origin,
                     partial_tick,
                     light,
                 );
@@ -237,14 +256,16 @@ fn elder_guardian_particles(
 fn experience_orb_pickup_particles(
     engine: &ParticleEngine,
     pose: CameraPose,
+    render_origin: [f64; 3],
     partial_tick: f32,
 ) -> Vec<ExperienceOrbPickupParticleRenderInstance> {
     item_pickups(engine, partial_tick)
         .filter_map(|(instance, position)| {
             let pickup = instance.item_pickup.as_deref()?;
             let icon = pickup.experience_orb_icon?;
+            let relative = relative_f32_position(position, render_origin);
             Some(ExperienceOrbPickupParticleRenderInstance {
-                transform: Mat4::from_translation(Vec3::from_array(position) + Vec3::Y * 0.1)
+                transform: Mat4::from_translation(Vec3::from_array(relative) + Vec3::Y * 0.1)
                     * camera_billboard_orientation(pose)
                     * Mat4::from_scale(Vec3::splat(0.3)),
                 icon,
@@ -257,18 +278,20 @@ fn experience_orb_pickup_particles(
 
 fn projectile_pickup_particles(
     engine: &ParticleEngine,
+    render_origin: [f64; 3],
     partial_tick: f32,
 ) -> Vec<ProjectilePickupParticleRenderInstance> {
     item_pickups(engine, partial_tick)
         .filter_map(|(instance, position)| {
             let pickup = instance.item_pickup.as_deref()?;
             let kind = projectile_kind_from_world(pickup.projectile_model?);
+            let relative = relative_f32_position(position, render_origin);
             Some(ProjectilePickupParticleRenderInstance {
                 transform: projectile_pickup_particle_model_transform(
                     kind,
                     pickup.y_rot,
                     pickup.x_rot,
-                    position,
+                    relative,
                 ),
                 kind,
                 light: pickup.light,
@@ -280,14 +303,22 @@ fn projectile_pickup_particles(
 fn item_pickups(
     engine: &ParticleEngine,
     partial_tick: f32,
-) -> impl Iterator<Item = (&ParticleInstance, [f32; 3])> {
+) -> impl Iterator<Item = (&ParticleInstance, [f64; 3])> {
     engine
         .instances_in_group(ParticleRenderGroup::ItemPickup)
         .filter(|instance| instance.delay_ticks == 0)
         .filter_map(move |instance| {
             let position = instance.item_pickup_position(partial_tick)?;
-            Some((instance, position.map(|value| value as f32)))
+            Some((instance, position))
         })
+}
+
+fn relative_f32_position(world_pos: [f64; 3], render_origin: [f64; 3]) -> [f32; 3] {
+    [
+        (world_pos[0] - render_origin[0]) as f32,
+        (world_pos[1] - render_origin[1]) as f32,
+        (world_pos[2] - render_origin[2]) as f32,
+    ]
 }
 
 /// Terrain and item particles render translucent when their sprite has
@@ -339,14 +370,17 @@ fn append_particle_quads(
     quads: &mut ParticleQuadBuffer,
     instance: &ParticleInstance,
     uv: ParticleUvRect,
+    render_origin: [f64; 3],
     partial_tick: f32,
     light: [f32; 2],
 ) {
-    let center = Vec3::from_array(
-        instance
-            .render_position(partial_tick)
-            .map(|value| value as f32),
-    );
+    // Vanilla `SingleQuadParticle.extractRotatedQuad` (`SingleQuadParticle.java:64-67`):
+    // subtract the camera-relative render origin in `f64` before narrowing to `f32`
+    // so small billboard corners do not collapse near the world border.
+    let center = Vec3::from_array(relative_f32_position(
+        instance.render_position(partial_tick),
+        render_origin,
+    ));
     let half_size = instance.quad_size(partial_tick);
     let tint = instance.render_color(partial_tick);
     let uv = [uv.min[0], uv.min[1], uv.max[0], uv.max[1]];
@@ -531,6 +565,7 @@ mod tests {
                 &engine,
                 &sources,
                 camera,
+                [0.0; 3],
                 partial_tick,
                 samples.for_revision(revision, |pos| {
                     reads.push(pos[0]);
@@ -628,6 +663,7 @@ mod tests {
             &engine,
             &sources,
             camera,
+            [0.0; 3],
             0.5,
             samples.for_revision(1, |pos| {
                 sampled_positions.push(pos[2]);
@@ -706,6 +742,166 @@ mod tests {
         assert_eq!(
             total_sources, 1,
             "custom mod particle must extract a visible quad via NativeParticleRuntime"
+        );
+    }
+
+    #[test]
+    fn world_border_particles_and_pickups_rebase_in_f64_without_collapsing() {
+        use bbb_client_world::{
+            particles::ParticleParams, EntityVec3, TakeItemEntityPickupParticleState, TerrainLight,
+        };
+
+        let Some(mut renderer) = Renderer::new_offscreen(64, 64) else {
+            return;
+        };
+        let sprite = ParticleSpriteUv {
+            uv: ParticleUvRect {
+                min: [0.0; 2],
+                max: [1.0; 2],
+            },
+            has_translucent: false,
+        };
+        renderer
+            .upload_particle_atlas(1, 1, &[255; 4], vec![sprite])
+            .unwrap();
+
+        let eye = [29_999_990.35, 64.25, -29_999_990.75];
+        let origin = bbb_client_render::snapped_world_render_origin(Some(eye));
+        assert_ne!(origin, [0.0; 3]);
+        let particle_pos = [eye[0], eye[1], eye[2] + 2.0];
+        let pickup_target = [eye[0] + 0.35, eye[1] + 0.15, eye[2] + 1.85];
+
+        let mut engine = ParticleEngine::default();
+        engine.set_sprites(ParticleSpriteTable::new(
+            |_| vec![0].into_boxed_slice(),
+            [None; 3],
+        ));
+        engine.spawn(
+            ParticleSpawn::new(ParticleKind::DUST, particle_pos, [0.0; 3]).with_params(
+                ParticleParams::Dust {
+                    color: [1.0, 0.0, 0.0, 1.0],
+                    scale: 0.02,
+                },
+            ),
+        );
+        let item_vec = EntityVec3 {
+            x: particle_pos[0],
+            y: particle_pos[1],
+            z: particle_pos[2],
+        };
+        let target_vec = EntityVec3 {
+            x: pickup_target[0],
+            y: pickup_target[1],
+            z: pickup_target[2],
+        };
+        engine.spawn_item_pickup(&TakeItemEntityPickupParticleState {
+            item_entity_id: 11,
+            item_entity_type_id: 0,
+            item_position: item_vec,
+            item_delta_movement: EntityVec3::default(),
+            item_y_rot: 0.0,
+            item_x_rot: 0.0,
+            item_age_ticks: 0.0,
+            item_bob_offset: 0.0,
+            item_light: TerrainLight { block: 15, sky: 15 },
+            target_entity_id: 99,
+            target_position: target_vec,
+            target_eye_height: 0.0,
+            item_stack: None,
+            experience_orb_icon: Some(3),
+            projectile_model: None,
+        });
+        engine.spawn_item_pickup(&TakeItemEntityPickupParticleState {
+            item_entity_id: 12,
+            item_entity_type_id: 0,
+            item_position: item_vec,
+            item_delta_movement: EntityVec3::default(),
+            item_y_rot: 0.0,
+            item_x_rot: 0.0,
+            item_age_ticks: 0.0,
+            item_bob_offset: 0.0,
+            item_light: TerrainLight { block: 15, sky: 15 },
+            target_entity_id: 99,
+            target_position: target_vec,
+            target_eye_height: 0.0,
+            item_stack: None,
+            experience_orb_icon: None,
+            projectile_model: Some(TakeItemEntityPickupProjectileModel::Arrow { tipped: false }),
+        });
+        engine.advance(1, &bbb_client_world::WorldStore::new(), Default::default());
+
+        let pose = CameraPose {
+            position: eye.map(|v| v as f32),
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        };
+        extract_particles_to_renderer(
+            &mut renderer,
+            &engine,
+            None,
+            1,
+            0,
+            0.5,
+            Some((pose, eye)),
+            70.0,
+            2048.0,
+            |_, _| false,
+            |_| [1.0; 2],
+        );
+
+        let quad = renderer
+            .particle_frame()
+            .quads
+            .opaque
+            .quads
+            .first()
+            .expect("tiny dust particle extracted near world border");
+        let center = quad.center();
+        let half_size = quad.half_size();
+        assert!(half_size > 0.0 && half_size < 0.01, "half_size={half_size}");
+        assert!(
+            (f64::from(center[0]) - (particle_pos[0] - origin[0])).abs() < 0.05,
+            "center.x={} expected near {}",
+            center[0],
+            particle_pos[0] - origin[0]
+        );
+        assert!(
+            (center[0] + half_size) - (center[0] - half_size) > half_size,
+            "billboard width must not collapse in f32 near world border: center={} half_size={}",
+            center[0],
+            half_size
+        );
+
+        let orb = renderer
+            .particle_frame()
+            .experience_orbs
+            .first()
+            .expect("experience orb pickup extracted");
+        let orb_pos = orb.transform.col(3);
+        let pickup_expected = engine
+            .instances_in_group(ParticleRenderGroup::ItemPickup)
+            .next()
+            .and_then(|instance| instance.item_pickup_position(0.5))
+            .expect("pickup position");
+        assert!(
+            (f64::from(orb_pos.x) - (pickup_expected[0] - origin[0])).abs() < 1e-4,
+            "orb x={} expected={}",
+            orb_pos.x,
+            pickup_expected[0] - origin[0]
+        );
+
+        let arrow = renderer
+            .particle_frame()
+            .projectiles
+            .first()
+            .expect("arrow pickup extracted");
+        let arrow_pos = arrow.transform.col(3);
+        assert!(
+            (f64::from(arrow_pos.x) - (pickup_expected[0] - origin[0])).abs() < 1e-4,
+            "arrow x={} expected={}",
+            arrow_pos.x,
+            pickup_expected[0] - origin[0]
         );
     }
 }

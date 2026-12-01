@@ -1100,12 +1100,12 @@ impl Renderer {
                 .particle_atlas
                 .as_ref()
                 .map(|atlas| &atlas.bind_group),
-            ParticleTextureAtlasKind::Terrain => Some(&self.pack.terrain_bind_group),
+            ParticleTextureAtlasKind::Terrain => Some(&self.pack.terrain_world_relative_bind_group),
             ParticleTextureAtlasKind::Items => self
                 .pack
                 .item_entity_atlas
                 .as_ref()
-                .map(|atlas| &atlas.bind_group),
+                .map(|atlas| &atlas.world_relative_bind_group),
         }
     }
 }

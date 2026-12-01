@@ -53,7 +53,7 @@ pub struct ItemPickupParticleRenderState {
     pub item: ParticleItemOptionState,
     /// Component patch of the picked-up stack; `None` for default patches.
     pub component_patch: Option<std::sync::Arc<bbb_protocol::packets::DataComponentPatchSummary>>,
-    pub position: [f32; 3],
+    pub position: [f64; 3],
     pub age_ticks: f32,
     pub bob_offset: f32,
     pub light: [f32; 2],

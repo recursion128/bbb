@@ -469,7 +469,9 @@ pub(crate) fn ominous_item_spawner_models(
 
 /// Bakes the item-stack render states carried by vanilla `ItemPickupParticleGroup`. The
 /// particle runtime owns the target interpolation; this reuses the dropped-item cluster bake at
-/// the extracted particle position.
+/// the extracted particle position, rebasing against `render_origin` in `f64` for
+/// `ItemModelDrawTarget::Particle` (`SingleQuadParticle.java:64`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn item_pickup_particle_item_models(
     world: &WorldStore,
     states: &[ItemPickupParticleRenderState],
@@ -478,6 +480,7 @@ pub(crate) fn item_pickup_particle_item_models(
     renderer: Option<&bbb_client_render::Renderer>,
     variant_textures: Option<&NativeEntityVariantTextureRuntime>,
     registry_keys: &ItemRegistryKeySet,
+    render_origin: [f64; 3],
 ) -> DroppedItemModels {
     let mut models = DroppedItemModels::empty();
     let Some(item_runtime) = item_runtime else {
@@ -493,6 +496,11 @@ pub(crate) fn item_pickup_particle_item_models(
         if state.item.item_id < 0 || state.item.count <= 0 {
             continue;
         }
+        let position = [
+            (state.position[0] - render_origin[0]) as f32,
+            (state.position[1] - render_origin[1]) as f32,
+            (state.position[2] - render_origin[2]) as f32,
+        ];
         let component_patch = state
             .component_patch
             .as_deref()
@@ -511,7 +519,7 @@ pub(crate) fn item_pickup_particle_item_models(
             ItemModelDrawTarget::Particle,
             |min_y| {
                 base_transform(
-                    state.position,
+                    position,
                     state.age_ticks,
                     state.bob_offset,
                     -min_y + 1.0 / 16.0,

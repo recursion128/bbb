@@ -636,7 +636,7 @@ impl Renderer {
         ) {
             pass.set_pipeline(&self.pipelines.entity_model_translucent_cull);
             stats.pipeline_switches += 1;
-            pass.set_bind_group(0, &atlas.bind_group, &[]);
+            pass.set_bind_group(0, &atlas.world_relative_bind_group, &[]);
             pass.set_bind_group(1, &self.lightmap.sample_bind_group, &[]);
             pass.set_vertex_buffer(
                 0,
@@ -666,7 +666,7 @@ impl Renderer {
         ) {
             pass.set_pipeline(&self.pipelines.entity_model_translucent_cull);
             stats.pipeline_switches += 1;
-            pass.set_bind_group(0, &atlas.bind_group, &[]);
+            pass.set_bind_group(0, &atlas.world_relative_bind_group, &[]);
             pass.set_bind_group(1, &self.lightmap.sample_bind_group, &[]);
             pass.set_vertex_buffer(
                 0,
@@ -691,7 +691,7 @@ impl Renderer {
         ) {
             pass.set_pipeline(&self.pipelines.entity_model_translucent);
             stats.pipeline_switches += 1;
-            pass.set_bind_group(0, &atlas.bind_group, &[]);
+            pass.set_bind_group(0, &atlas.world_relative_bind_group, &[]);
             pass.set_bind_group(1, &self.lightmap.sample_bind_group, &[]);
             pass.set_vertex_buffer(
                 0,

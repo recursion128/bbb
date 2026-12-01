@@ -543,6 +543,12 @@ pub struct CameraUniform {
     /// Packed dynamic point lights: 2 `vec4<f32>` per light (`[rel_x, rel_y, rel_z, inv_radius]`,
     /// `[r * intensity, g * intensity, b * intensity, 0.0]`).
     dynamic_lights: [[f32; 4]; 64],
+    /// Integer block coordinates of the exact `f64` camera eye (`floor(eye)`), paired with
+    /// `camera_world_fract` so packed terrain computes depth against the same precise eye as
+    /// `world_relative` entities and particles near the ±30M world border.
+    camera_world_block: [i32; 4],
+    /// Sub-block fractional offset of the exact `f64` camera eye (`eye - floor(eye)`).
+    camera_world_fract: [f32; 4],
 }
 
 impl CameraUniform {
@@ -677,6 +683,7 @@ impl CameraUniform {
             camera_position: vec3_to_vec4(eye),
             ..Self::identity()
         }
+        .with_camera_world_position([f64::from(eye.x), f64::from(eye.y), f64::from(eye.z)])
     }
 
     pub fn from_pose(pose: CameraPose, aspect: f32) -> Self {
@@ -798,6 +805,25 @@ impl CameraUniform {
             camera_position: vec3_to_vec4(eye),
             ..Self::identity()
         }
+        .with_camera_world_position([f64::from(eye.x), f64::from(eye.y), f64::from(eye.z)])
+    }
+
+    pub fn with_camera_world_position(mut self, eye: [f64; 3]) -> Self {
+        let mut block = [0i32; 4];
+        let mut fract = [0.0f32; 4];
+        for axis in 0..3 {
+            let coord = if eye[axis].is_finite() {
+                eye[axis]
+            } else {
+                0.0
+            };
+            let floored = coord.floor().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            block[axis] = floored;
+            fract[axis] = (coord - f64::from(floored)) as f32;
+        }
+        self.camera_world_block = block;
+        self.camera_world_fract = fract;
+        self
     }
 
     pub fn with_lightmap_brightness_factor(mut self, factor: f32) -> Self {
@@ -1072,6 +1098,8 @@ impl CameraUniform {
             viewport_size: [1.0, 1.0, 0.0, 0.0],
             dynamic_light_params: [0.0; 4],
             dynamic_lights: [[0.0; 4]; 64],
+            camera_world_block: [0; 4],
+            camera_world_fract: [0.0; 4],
         }
     }
 }

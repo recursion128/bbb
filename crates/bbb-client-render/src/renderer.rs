@@ -1412,15 +1412,16 @@ impl Renderer {
                 )
             };
             [
-                world,
+                world.with_camera_world_position(camera_world_pos),
                 CameraUniform::from_hud_pose_with_view_bob(
                     pose,
                     aspect,
                     self.camera_hud_fov_degrees,
                     self.camera_hurt_effect,
                     self.camera_view_bob_effect,
-                ),
-                world_relative,
+                )
+                .with_camera_world_position(camera_world_pos),
+                world_relative.with_camera_world_position(camera_world_pos),
             ]
         } else {
             let camera = self

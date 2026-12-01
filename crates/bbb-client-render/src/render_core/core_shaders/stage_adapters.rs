@@ -646,7 +646,7 @@ pub fn apply_selected_terrain_dynamic_lights(
     const PROJECTION_END: &str = "#define FogCloudsEnd bbbCamera.BbbFogVisibilityEnds.y";
     const VS_VERTEX_COLOR: &str = "layout(location = 2) out vec4 vertexColor;";
     const FS_VERTEX_COLOR: &str = "layout(location = 2) in vec4 vertexColor;";
-    const REL_POS_EXPR: &str = "vec3(BbbSectionOrigin - ivec3(floor(bbbCamera.BbbCameraPosition.xyz))) - fract(bbbCamera.BbbCameraPosition.xyz) + vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0)";
+    const REL_POS_EXPR: &str = "vec3(BbbSectionOrigin - bbbCamera.BbbCameraWorldBlock.xyz) - bbbCamera.BbbCameraWorldFract.xyz + vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0)";
 
     if !mode.is_enabled() {
         return (shaders.vertex.clone(), shaders.fragment.clone());
@@ -786,6 +786,36 @@ fn forward_terrain_section_visibility(source: &str) -> Result<String> {
 fn adapt_packed_terrain_vertex_inputs(source: &str) -> Result<String> {
     let source = replace_required(
         source,
+        "#define ProjMat bbbCamera.BbbViewProj",
+        "#define ProjMat bbbCamera.BbbProjection",
+        "selected terrain projection matrix",
+    )?;
+    let source = replace_required(
+        &source,
+        "#define ModelViewMat mat4(1.0)",
+        "#define ModelViewMat bbbCamera.BbbSkyModelView",
+        "selected terrain rotation model-view matrix",
+    )?;
+    let source = replace_required(
+        &source,
+        "#define CameraBlockPos ivec3(0)",
+        "#define CameraBlockPos bbbCamera.BbbCameraWorldBlock.xyz",
+        "selected terrain split camera block origin",
+    )?;
+    let source = replace_required(
+        &source,
+        "#define CameraOffset vec3(0.0)",
+        "#define CameraOffset (-bbbCamera.BbbCameraWorldFract.xyz)",
+        "selected terrain split camera fractional offset",
+    )?;
+    let source = replace_required(
+        &source,
+        "#define ChunkPosition ivec3(0)",
+        "#define ChunkPosition BbbSectionOrigin",
+        "selected terrain section origin",
+    )?;
+    let source = replace_required(
+        &source,
         "layout(location = 0) in vec3 Position;",
         "layout(location = 0) in ivec4 BbbPosLight;",
         "selected terrain packed position/light input",
@@ -805,7 +835,7 @@ fn adapt_packed_terrain_vertex_inputs(source: &str) -> Result<String> {
     let source = replace_required(
         &source,
         "    BbbChunkVisibility = BbbChunkVisibilityIn;",
-        "    BbbChunkVisibility = BbbChunkVisibilityIn;\n    vec3 Position = vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0) + vec3(BbbSectionOrigin);\n    vec3 bbbCameraRelPos = vec3(BbbSectionOrigin - ivec3(floor(bbbCamera.BbbCameraPosition.xyz))) - fract(bbbCamera.BbbCameraPosition.xyz) + vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0);\n    vec2 UV0 = vec2(BbbUv0) * (1.0 / 32768.0);\n    ivec2 UV2 = ivec2(int(uint(BbbPosLight.w) & 255u), int((uint(BbbPosLight.w) >> 8u) & 255u));",
+        "    BbbChunkVisibility = BbbChunkVisibilityIn;\n    vec3 Position = vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0);\n    vec3 bbbCameraRelPos = vec3(BbbSectionOrigin - bbbCamera.BbbCameraWorldBlock.xyz) - bbbCamera.BbbCameraWorldFract.xyz + vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0);\n    vec2 UV0 = vec2(BbbUv0) * (1.0 / 32768.0);\n    ivec2 UV2 = ivec2(int(uint(BbbPosLight.w) & 255u), int((uint(BbbPosLight.w) >> 8u) & 255u));",
         "selected terrain packed vertex unpack",
     )?;
     let source = source
@@ -817,7 +847,7 @@ fn adapt_packed_terrain_vertex_inputs(source: &str) -> Result<String> {
             "fog_cylindrical_distance(pos)",
             "fog_cylindrical_distance(bbbCameraRelPos)",
         );
-    Ok(adapt_world_space_fog_distances(&source))
+    Ok(source)
 }
 
 fn adapt_entity_stage(source: &str, vertex_stage: bool) -> Result<String> {

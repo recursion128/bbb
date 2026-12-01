@@ -986,8 +986,13 @@ void main() {
 "#;
     let packed_terrain = adapt_terrain_stage(terrain_vertex, true, false, Some(4)).unwrap();
     assert!(
-        packed_terrain.contains("BbbSectionOrigin - ivec3(floor(bbbCamera.BbbCameraPosition.xyz))")
+        packed_terrain.contains("BbbSectionOrigin - bbbCamera.BbbCameraWorldBlock.xyz")
     );
+    assert!(packed_terrain.contains("#define ProjMat bbbCamera.BbbProjection"));
+    assert!(packed_terrain.contains("#define ModelViewMat bbbCamera.BbbSkyModelView"));
+    assert!(packed_terrain.contains("#define ChunkPosition BbbSectionOrigin"));
+    assert!(packed_terrain.contains("#define CameraBlockPos bbbCamera.BbbCameraWorldBlock.xyz"));
+    assert!(packed_terrain.contains("#define CameraOffset (-bbbCamera.BbbCameraWorldFract.xyz)"));
     assert!(packed_terrain.contains("fog_spherical_distance(bbbCameraRelPos)"));
     assert!(packed_terrain.contains("fog_cylindrical_distance(bbbCameraRelPos)"));
 

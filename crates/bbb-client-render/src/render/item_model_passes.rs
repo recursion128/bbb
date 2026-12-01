@@ -319,8 +319,11 @@ impl Renderer {
                 }
                 None => full_scissor,
             };
-            let is_world_relative =
-                target == crate::item_models::ItemModelDrawTarget::WorldRelative;
+            let is_world_relative = matches!(
+                target,
+                crate::item_models::ItemModelDrawTarget::WorldRelative
+                    | crate::item_models::ItemModelDrawTarget::Particle
+            );
             let (group0, needs_group1) = if matches!(
                 draw.phase,
                 crate::item_models::ItemModelDrawPhase::Glint
