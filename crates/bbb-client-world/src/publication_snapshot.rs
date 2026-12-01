@@ -22,6 +22,10 @@ impl<T> PublicationShared<T> {
         Arc::clone(&self.0)
     }
 
+    pub(crate) fn is_unique(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
     #[cfg(test)]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -1014,5 +1018,82 @@ mod tests {
         assert!(json["block_entities"].is_array());
         let round_trip: ChunkColumn = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(round_trip).unwrap(), json);
+    }
+
+    #[test]
+    fn publication_snapshot_shares_untouched_chunk_and_entity_pages_and_indexes() {
+        let mut world = WorldStore::with_dimension(WorldDimension {
+            min_y: 0,
+            height: 16,
+        });
+        let empty_section = || {
+            Arc::new(ChunkSection {
+                non_empty_block_count: 0,
+                fluid_count: 0,
+                block_states: single_value_palette(PaletteDomain::BlockStates, 4_096),
+                biomes: single_value_palette(PaletteDomain::Biomes, 64),
+            })
+        };
+        for x in 0..130 {
+            world.insert_decoded_chunk(ChunkColumn {
+                pos: ChunkPos { x, z: 0 },
+                state: ChunkState::Decoded,
+                heightmaps: Vec::new(),
+                sections: vec![empty_section()],
+                block_entities: Arc::new(Vec::new()),
+                light: LightData::default(),
+            });
+        }
+        for id in 1..=130 {
+            add_test_entity(&mut world, id);
+        }
+
+        let snap_a = world.publication_snapshot();
+
+        // Moving 1 entity in page 0 shares ChunkMap completely, shares both entity maps,
+        // and copies only entity page 0 while sharing entity pages 1..=2.
+        assert!(world.apply_entity_move(EntityMove {
+            id: 1,
+            has_position: true,
+            delta_x: 4_096,
+            delta_y: 0,
+            delta_z: 0,
+            y_rot: None,
+            x_rot: None,
+            on_ground: true,
+        }));
+        let snap_b = world.publication_snapshot();
+        assert!(snap_a.chunks.pages_ptr_eq(&snap_b.chunks));
+        assert!(snap_a.chunks.index_ptr_eq(&snap_b.chunks));
+        assert!(snap_a.entities.slot_by_id_ptr_eq(&snap_b.entities));
+        assert!(snap_a.entities.protocol_id_by_uuid_ptr_eq(&snap_b.entities));
+        assert!(!snap_a.entities.slot_page_ptr_eq(&snap_b.entities, 0));
+        assert!(snap_a.entities.slot_page_ptr_eq(&snap_b.entities, 1));
+        assert!(snap_a.entities.slot_page_ptr_eq(&snap_b.entities, 2));
+        assert_eq!(snap_b.entity_publication_snapshot_observation().rebuilt_entities, 64);
+
+        // Editing 1 block in chunk 0 (page 0) shares EntityStore completely, shares ChunkMap index,
+        // and copies only chunk page 0 while sharing chunk pages 1..=2.
+        assert!(world.apply_block_update(BlockUpdate {
+            pos: ProtocolBlockPos { x: 0, y: 0, z: 0 },
+            block_state_id: 1,
+        }));
+        let snap_c = world.publication_snapshot();
+        assert!(snap_b.entities.slot_pages_ptr_eq(&snap_c.entities));
+        assert!(snap_b.entities.slot_by_id_ptr_eq(&snap_c.entities));
+        assert!(snap_b.entities.protocol_id_by_uuid_ptr_eq(&snap_c.entities));
+        assert_eq!(snap_c.entity_publication_snapshot_observation().rebuilt_entities, 0);
+        assert!(snap_b.chunks.index_ptr_eq(&snap_c.chunks));
+        assert!(!snap_b.chunks.page_ptr_eq(&snap_c.chunks, 0));
+        assert!(snap_b.chunks.page_ptr_eq(&snap_c.chunks, 1));
+        assert!(snap_b.chunks.page_ptr_eq(&snap_c.chunks, 2));
+        assert_eq!(
+            snap_b.block_state_id_at(crate::BlockPos { x: 0, y: 0, z: 0 }),
+            Some(0)
+        );
+        assert_eq!(
+            snap_c.block_state_id_at(crate::BlockPos { x: 0, y: 0, z: 0 }),
+            Some(1)
+        );
     }
 }

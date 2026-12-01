@@ -1,7 +1,7 @@
 //! Loaded chunk columns in arrival order with an O(1) position index and
 //! lazily derived per-chunk block-entity lookups.
 
-use std::ops::{Deref, DerefMut};
+use std::ops::{Index, IndexMut};
 use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
@@ -11,19 +11,29 @@ use crate::{
     BlockEntityRecord, BlockPos, ChunkColumn, ChunkPos, LightData, PaletteKind, PublicationShared,
 };
 
+// One bit per arrival-order column; a mutable column invalidates only its page.
+const FAMILY_GROUP_SIZE: usize = u64::BITS as usize;
+
+#[derive(Debug, Clone, Default)]
+struct ChunkPage {
+    columns: Vec<PublicationShared<ChunkColumn>>,
+    /// Parallel to `columns`; reset by mutable column access and recomputed on read.
+    derived: Vec<ChunkDerived>,
+    family_group: OnceLock<FamilyGroup>,
+    record_group: OnceLock<RecordGroup>,
+}
+
 /// Iteration keeps arrival order: block-entity, translucent and debug
-/// consumers walk the slice and their output order must not depend on hashing.
+/// consumers walk the pages in order so output order never depends on hashing.
+/// Pages and the position index are `PublicationShared` so immutable control
+/// publications share unchanged pages and maps in O(1) without linear copies.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChunkMap {
-    columns: Vec<PublicationShared<ChunkColumn>>,
-    index: FxHashMap<ChunkPos, usize>,
+    pages: PublicationShared<Vec<PublicationShared<ChunkPage>>>,
+    index: PublicationShared<FxHashMap<ChunkPos, usize>>,
+    len: usize,
     membership_revision: u64,
-    /// Parallel to `columns`; reset by every mutable column access and
-    /// recomputed on the next read.
-    derived: Vec<ChunkDerived>,
-    family_groups: Vec<OnceLock<FamilyGroup>>,
     resident_families: OnceLock<u32>,
-    record_groups: Vec<OnceLock<RecordGroup>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -45,9 +55,6 @@ impl RecordGroup {
         Self { by_type }
     }
 }
-
-// One bit per arrival-order column; a mutable column invalidates only its group.
-const FAMILY_GROUP_SIZE: usize = u64::BITS as usize;
 
 #[derive(Debug, Clone, Default)]
 struct FamilyGroup {
@@ -96,6 +103,47 @@ struct FamilyBlock {
 }
 
 impl ChunkMap {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &PublicationShared<ChunkColumn>> {
+        self.pages.iter().flat_map(|page| page.columns.iter())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut PublicationShared<ChunkColumn>> {
+        self.resident_families.take();
+        self.pages.iter_mut().flat_map(|page| {
+            page.family_group.take();
+            page.record_group.take();
+            page.derived.fill(ChunkDerived::default());
+            page.columns.iter_mut()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pages_ptr_eq(&self, other: &Self) -> bool {
+        self.pages.ptr_eq(&other.pages)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_ptr_eq(&self, other: &Self, page_index: usize) -> bool {
+        self.pages
+            .get(page_index)
+            .zip(other.pages.get(page_index))
+            .is_some_and(|(a, b)| a.ptr_eq(b))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn index_ptr_eq(&self, other: &Self) -> bool {
+        self.index.ptr_eq(&other.index)
+    }
+
     pub(crate) fn membership_revision(&self) -> u64 {
         self.membership_revision
     }
@@ -106,16 +154,18 @@ impl ChunkMap {
 
     pub(crate) fn shared_column(&self, pos: ChunkPos) -> Option<&PublicationShared<ChunkColumn>> {
         let index = *self.index.get(&pos)?;
-        Some(&self.columns[index])
+        Some(&self.pages[index / FAMILY_GROUP_SIZE].columns[index % FAMILY_GROUP_SIZE])
     }
 
     pub(crate) fn get_mut(&mut self, pos: ChunkPos) -> Option<&mut ChunkColumn> {
         let index = *self.index.get(&pos)?;
-        self.derived[index] = ChunkDerived::default();
-        self.family_groups[index / FAMILY_GROUP_SIZE].take();
+        let page = &mut self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        page.derived[offset] = ChunkDerived::default();
+        page.family_group.take();
+        page.record_group.take();
         self.resident_families.take();
-        self.record_groups[index / FAMILY_GROUP_SIZE].take();
-        Some(&mut self.columns[index])
+        Some(&mut page.columns[offset])
     }
 
     /// Mutable access for block-state updates that do not directly mutate
@@ -126,13 +176,15 @@ impl ChunkMap {
         pos: ChunkPos,
     ) -> Option<&mut ChunkColumn> {
         let index = *self.index.get(&pos)?;
-        let derived = &mut self.derived[index];
+        let page = &mut self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        let derived = &mut page.derived[offset];
         derived.families.take();
         derived.family_blocks.take();
         derived.non_empty_sections.take();
-        self.family_groups[index / FAMILY_GROUP_SIZE].take();
+        page.family_group.take();
         self.resident_families.take();
-        Some(&mut self.columns[index])
+        Some(&mut page.columns[offset])
     }
 
     /// Replaces a single block-entity record in place without wiping derived
@@ -146,7 +198,9 @@ impl ChunkMap {
         let Some(&index) = self.index.get(&pos) else {
             return false;
         };
-        let column = &mut self.columns[index];
+        let page = &mut self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        let column = &mut page.columns[offset];
         let Some(existing) = column.block_entities.get(record_index) else {
             return false;
         };
@@ -154,10 +208,10 @@ impl ChunkMap {
         let same_type = existing.type_id == record.type_id;
         Arc::make_mut(&mut column.block_entities)[record_index] = record;
         if !same_key {
-            self.derived[index].block_entities.take();
+            page.derived[offset].block_entities.take();
         }
         if !same_type {
-            self.record_groups[index / FAMILY_GROUP_SIZE].take();
+            page.record_group.take();
         }
         true
     }
@@ -171,20 +225,22 @@ impl ChunkMap {
         let Some(&index) = self.index.get(&pos.chunk()) else {
             return false;
         };
-        let column = &mut self.columns[index];
+        let page: &mut ChunkPage = &mut self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        let column = &mut page.columns[offset];
         let entities = Arc::make_mut(&mut column.block_entities);
         if record_index >= entities.len() {
             return false;
         }
         let removed = entities.swap_remove(record_index);
-        if let Some(map_arc) = self.derived[index].block_entities.get_mut() {
+        if let Some(map_arc) = page.derived[offset].block_entities.get_mut() {
             let map = Arc::make_mut(map_arc);
             map.remove(&record_key(&removed));
             if let Some(moved) = entities.get(record_index) {
                 map.insert(record_key(moved), record_index as u32);
             }
         }
-        self.record_groups[index / FAMILY_GROUP_SIZE].take();
+        page.record_group.take();
         true
     }
 
@@ -203,26 +259,33 @@ impl ChunkMap {
         let Some(&index) = self.index.get(&chunk_pos) else {
             return;
         };
-        if expected_type_id.is_none() && self.columns[index].block_entities.is_empty() {
+        let page_index = index / FAMILY_GROUP_SIZE;
+        let offset = index % FAMILY_GROUP_SIZE;
+        if expected_type_id.is_none()
+            && self.pages[page_index].columns[offset]
+                .block_entities
+                .is_empty()
+        {
             return;
         }
         let local_x = pos.x.rem_euclid(16) as u8;
         let local_z = pos.z.rem_euclid(16) as u8;
         let key = block_entity_key(local_x, y, local_z);
         let mut existing_index = self.block_entity_index(pos);
+        let page: &mut ChunkPage = &mut self.pages[page_index];
         if remove_existing || expected_type_id.is_none() {
             if let Some(record_index) = existing_index {
-                let entities = Arc::make_mut(&mut self.columns[index].block_entities);
+                let entities = Arc::make_mut(&mut page.columns[offset].block_entities);
                 if record_index < entities.len() {
                     let removed = entities.swap_remove(record_index);
-                    if let Some(map_arc) = self.derived[index].block_entities.get_mut() {
+                    if let Some(map_arc) = page.derived[offset].block_entities.get_mut() {
                         let map = Arc::make_mut(map_arc);
                         map.remove(&record_key(&removed));
                         if let Some(moved) = entities.get(record_index) {
                             map.insert(record_key(moved), record_index as u32);
                         }
                     }
-                    self.record_groups[index / FAMILY_GROUP_SIZE].take();
+                    page.record_group.take();
                 }
                 existing_index = None;
             }
@@ -231,13 +294,13 @@ impl ChunkMap {
             return;
         };
         if let Some(record_index) = existing_index {
-            if self.columns[index].block_entities[record_index].type_id != expected_type_id {
-                Arc::make_mut(&mut self.columns[index].block_entities)[record_index] =
+            if page.columns[offset].block_entities[record_index].type_id != expected_type_id {
+                Arc::make_mut(&mut page.columns[offset].block_entities)[record_index] =
                     BlockEntityRecord::empty(local_x, y, local_z, expected_type_id);
-                self.record_groups[index / FAMILY_GROUP_SIZE].take();
+                page.record_group.take();
             }
         } else {
-            let entities = Arc::make_mut(&mut self.columns[index].block_entities);
+            let entities = Arc::make_mut(&mut page.columns[offset].block_entities);
             let new_index = entities.len();
             entities.push(BlockEntityRecord::empty(
                 local_x,
@@ -245,68 +308,77 @@ impl ChunkMap {
                 local_z,
                 expected_type_id,
             ));
-            if let Some(map_arc) = self.derived[index].block_entities.get_mut() {
+            if let Some(map_arc) = page.derived[offset].block_entities.get_mut() {
                 Arc::make_mut(map_arc).insert(key, new_index as u32);
             }
-            self.record_groups[index / FAMILY_GROUP_SIZE].take();
+            page.record_group.take();
         }
     }
 
     pub(crate) fn light_mut(&mut self, pos: ChunkPos) -> Option<&mut LightData> {
         let index = *self.index.get(&pos)?;
-        Some(&mut self.columns[index].light)
+        Some(&mut self.pages[index / FAMILY_GROUP_SIZE].columns[index % FAMILY_GROUP_SIZE].light)
     }
 
     /// Replaces a resident column in place or appends a new one.
     pub(crate) fn push(&mut self, column: PublicationShared<ChunkColumn>) {
         let previous = self.index.get(&column.pos).copied();
-        let index = previous.unwrap_or(self.columns.len());
-        if index == self.family_groups.len() * FAMILY_GROUP_SIZE {
-            self.family_groups.push(OnceLock::new());
-            self.record_groups.push(OnceLock::new());
+        let index = previous.unwrap_or(self.len);
+        let page_index = index / FAMILY_GROUP_SIZE;
+        let offset = index % FAMILY_GROUP_SIZE;
+        if page_index == self.pages.len() {
+            self.pages.push(PublicationShared::from(ChunkPage::default()));
         }
-        if self.record_groups[index / FAMILY_GROUP_SIZE]
-            .get()
-            .is_some()
-        {
+        let page = &mut self.pages[page_index];
+        if page.record_group.get().is_some() {
             // The group index stores record slots. Positions and payloads come from the live column.
-            let old = previous.map_or(&[][..], |i| self.columns[i].block_entities.as_slice());
+            let old = previous.map_or(&[][..], |_| page.columns[offset].block_entities.as_slice());
             if !old
                 .iter()
                 .map(|r| r.type_id)
                 .eq(column.block_entities.iter().map(|r| r.type_id))
             {
-                self.record_groups[index / FAMILY_GROUP_SIZE].take();
+                page.record_group.take();
             }
         }
         let mut derived = ChunkDerived::default();
-        if let Some(group) = self.family_groups[index / FAMILY_GROUP_SIZE].get_mut() {
-            let old = previous.map_or(0, |i| {
-                *self.derived[i]
+        let mut clear_resident_families = false;
+        if page.family_group.get().is_some() {
+            let old = previous.map_or(0, |_| {
+                *page.derived[offset]
                     .families
-                    .get_or_init(|| column_families(&self.columns[i]))
+                    .get_or_init(|| column_families(&page.columns[offset]))
             });
             let new = column_families(&column);
+            let group = page
+                .family_group
+                .get_mut()
+                .expect("family group initialized");
             let old_mask = group.mask;
-            group.set_column(index % FAMILY_GROUP_SIZE, old, new);
+            group.set_column(offset, old, new);
             if old_mask != group.mask {
-                self.resident_families.take();
+                clear_resident_families = true;
             }
             derived.families = OnceLock::from(new);
         } else {
-            self.resident_families.take();
+            clear_resident_families = true;
         }
         match previous {
-            Some(index) => {
-                self.columns[index] = column;
-                self.derived[index] = derived;
+            Some(_) => {
+                page.columns[offset] = column;
+                page.derived[offset] = derived;
             }
             None => {
+                let pos = column.pos;
+                page.columns.push(column);
+                page.derived.push(derived);
+                self.len += 1;
                 self.membership_revision += 1;
-                self.index.insert(column.pos, index);
-                self.columns.push(column);
-                self.derived.push(derived);
+                self.index.insert(pos, index);
             }
+        }
+        if clear_resident_families {
+            self.resident_families.take();
         }
     }
 
@@ -315,51 +387,84 @@ impl ChunkMap {
             return false;
         };
         self.membership_revision += 1;
-        let last_index = self.columns.len() - 1;
-        self.columns.swap_remove(index);
-        self.derived.swap_remove(index);
-        if index < self.columns.len() {
-            let moved_pos = self.columns[index].pos;
+        let last_index = self.len - 1;
+        let last_page_index = last_index / FAMILY_GROUP_SIZE;
+        let (last_col, last_derived) = {
+            let last_page = &mut self.pages[last_page_index];
+            let col = last_page.columns.pop().expect("non-empty last page");
+            let derived = last_page.derived.pop().expect("parallel derived entry");
+            last_page.family_group.take();
+            last_page.record_group.take();
+            (col, derived)
+        };
+        if self.pages[last_page_index].columns.is_empty() {
+            self.pages.pop();
+        }
+        if index < last_index {
+            let moved_pos = last_col.pos;
+            let page = &mut self.pages[index / FAMILY_GROUP_SIZE];
+            let offset = index % FAMILY_GROUP_SIZE;
+            page.columns[offset] = last_col;
+            page.derived[offset] = last_derived;
+            page.family_group.take();
+            page.record_group.take();
             self.index.insert(moved_pos, index);
         }
-        self.family_groups[index / FAMILY_GROUP_SIZE].take();
-        self.record_groups[index / FAMILY_GROUP_SIZE].take();
-        let last_group = last_index / FAMILY_GROUP_SIZE;
-        if last_group < self.family_groups.len() {
-            self.family_groups[last_group].take();
-            self.record_groups[last_group].take();
-        }
-        let group_count = self.columns.len().div_ceil(FAMILY_GROUP_SIZE);
-        self.family_groups.truncate(group_count);
-        self.record_groups.truncate(group_count);
+        self.len -= 1;
         self.resident_families.take();
         true
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&PublicationShared<ChunkColumn>) -> bool) {
-        let kept: Vec<bool> = self.columns.iter().map(&mut keep).collect();
+        let kept: Vec<bool> = self.iter().map(&mut keep).collect();
         let Some(first_removed) = kept.iter().position(|kept| !kept) else {
             return;
         };
-        let mut flags = kept.iter();
-        self.columns.retain(|_| *flags.next().unwrap_or(&true));
-        let mut flags = kept.iter();
-        self.derived.retain(|_| *flags.next().unwrap_or(&true));
-        self.reindex_groups_from(first_removed);
+        let keep_pages = first_removed / FAMILY_GROUP_SIZE;
+        let mut survivors = Vec::new();
+        for (page_index, page) in self.pages.iter().enumerate().skip(keep_pages) {
+            let base = page_index * FAMILY_GROUP_SIZE;
+            for (offset, (column, derived)) in
+                page.columns.iter().zip(&page.derived).enumerate()
+            {
+                if kept[base + offset] {
+                    survivors.push((column.clone(), derived.clone()));
+                }
+            }
+        }
+        self.pages.truncate(keep_pages);
+        let mut remaining = survivors.into_iter();
+        loop {
+            let mut columns = Vec::new();
+            let mut derived = Vec::new();
+            for (col, der) in remaining.by_ref().take(FAMILY_GROUP_SIZE) {
+                columns.push(col);
+                derived.push(der);
+            }
+            if columns.is_empty() {
+                break;
+            }
+            self.pages.push(PublicationShared::from(ChunkPage {
+                columns,
+                derived,
+                family_group: OnceLock::new(),
+                record_group: OnceLock::new(),
+            }));
+        }
+        self.len = self.pages.iter().map(|page| page.columns.len()).sum();
+        self.resident_families.take();
         self.membership_revision += 1;
         self.reindex();
     }
 
     pub(crate) fn clear(&mut self) {
-        if !self.columns.is_empty() {
+        if self.len > 0 {
             self.membership_revision += 1;
         }
-        self.family_groups.clear();
-        self.record_groups.clear();
         self.resident_families.take();
-        self.columns.clear();
+        self.pages.clear();
         self.index.clear();
-        self.derived.clear();
+        self.len = 0;
     }
 
     /// Resident columns that may hold a block of `family`, in arrival order.
@@ -378,9 +483,11 @@ impl ChunkMap {
         min_section_y: i32,
     ) -> impl Iterator<Item = (BlockPos, i32)> + '_ {
         let index = self.index[&pos];
-        self.derived[index]
+        let page = &self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        page.derived[offset]
             .family_blocks
-            .get_or_init(|| column_family_blocks(&self.columns[index]))
+            .get_or_init(|| column_family_blocks(&page.columns[offset]))
             .iter()
             .filter(move |block| block.families & family.bit() != 0)
             .map(move |block| {
@@ -423,8 +530,10 @@ impl ChunkMap {
         for z in min.z..=max.z {
             for x in min.x..=max.x {
                 if let Some(&i) = self.index.get(&ChunkPos { x, z }) {
-                    let column = &self.columns[i];
-                    let mask = *self.derived[i]
+                    let page = &self.pages[i / FAMILY_GROUP_SIZE];
+                    let offset = i % FAMILY_GROUP_SIZE;
+                    let column = &page.columns[offset];
+                    let mask = *page.derived[offset]
                         .families
                         .get_or_init(|| column_families(column));
                     visit(column.pos, mask);
@@ -439,74 +548,63 @@ impl ChunkMap {
     fn indexed_family_groups(
         &self,
     ) -> impl Iterator<Item = (&[PublicationShared<ChunkColumn>], &FamilyGroup)> {
-        self.columns
-            .chunks(FAMILY_GROUP_SIZE)
-            .zip(self.derived.chunks(FAMILY_GROUP_SIZE))
-            .zip(&self.family_groups)
-            .map(|((columns, derived), cached)| {
-                let group = cached.get_or_init(|| {
-                    let mut group = FamilyGroup::default();
-                    for (offset, (column, derived)) in columns.iter().zip(derived).enumerate() {
-                        let families = *derived.families.get_or_init(|| column_families(column));
-                        group.set_column(offset, 0, families);
-                    }
-                    group
-                });
-                (columns, group)
-            })
-    }
-
-    fn reindex_groups_from(&mut self, index: usize) {
-        let keep_groups = index / FAMILY_GROUP_SIZE;
-        let total_groups = self.columns.len().div_ceil(FAMILY_GROUP_SIZE);
-        self.family_groups.truncate(keep_groups);
-        self.family_groups.resize_with(total_groups, OnceLock::new);
-        self.record_groups.truncate(keep_groups);
-        self.record_groups.resize_with(total_groups, OnceLock::new);
-        self.resident_families.take();
+        self.pages.iter().map(|page| {
+            let group = page.family_group.get_or_init(|| {
+                let mut group = FamilyGroup::default();
+                for (offset, (column, derived)) in
+                    page.columns.iter().zip(&page.derived).enumerate()
+                {
+                    let families = *derived.families.get_or_init(|| column_families(column));
+                    group.set_column(offset, 0, families);
+                }
+                group
+            });
+            (page.columns.as_slice(), group)
+        })
     }
 
     pub(crate) fn block_entities_of_type(
         &self,
         type_id: i32,
     ) -> impl Iterator<Item = (BlockPos, &BlockEntityRecord)> {
-        self.columns
-            .chunks(FAMILY_GROUP_SIZE)
-            .zip(&self.record_groups)
-            .flat_map(move |(columns, cached)| {
-                let group = cached.get_or_init(|| RecordGroup::from_columns(columns));
-                group.by_type.get(&type_id).into_iter().flatten().map(
-                    move |&(offset, record_index)| {
-                        let column = &columns[offset];
-                        let record = &column.block_entities[record_index];
-                        let pos = BlockPos {
-                            x: column
-                                .pos
-                                .x
-                                .saturating_mul(16)
-                                .saturating_add(i32::from(record.local_x)),
-                            y: i32::from(record.y),
-                            z: column
-                                .pos
-                                .z
-                                .saturating_mul(16)
-                                .saturating_add(i32::from(record.local_z)),
-                        };
-                        (pos, record)
-                    },
-                )
-            })
+        self.pages.iter().flat_map(move |page| {
+            let group = page
+                .record_group
+                .get_or_init(|| RecordGroup::from_columns(&page.columns));
+            group.by_type.get(&type_id).into_iter().flatten().map(
+                move |&(offset, record_index)| {
+                    let column = &page.columns[offset];
+                    let record = &column.block_entities[record_index];
+                    let pos = BlockPos {
+                        x: column
+                            .pos
+                            .x
+                            .saturating_mul(16)
+                            .saturating_add(i32::from(record.local_x)),
+                        y: i32::from(record.y),
+                        z: column
+                            .pos
+                            .z
+                            .saturating_mul(16)
+                            .saturating_add(i32::from(record.local_z)),
+                    };
+                    (pos, record)
+                },
+            )
+        })
     }
 
     pub(crate) fn block_entity_index(&self, pos: BlockPos) -> Option<usize> {
         let index = *self.index.get(&pos.chunk())?;
-        let column = &self.columns[index];
+        let page = &self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        let column = &page.columns[offset];
         let key = block_entity_key(
             pos.x.rem_euclid(16) as u8,
             i16::try_from(pos.y).ok()?,
             pos.z.rem_euclid(16) as u8,
         );
-        let map = self.derived[index].block_entities.get_or_init(|| {
+        let map = page.derived[offset].block_entities.get_or_init(|| {
             let mut map = FxHashMap::with_capacity_and_hasher(
                 column.block_entities.len(),
                 Default::default(),
@@ -526,9 +624,11 @@ impl ChunkMap {
 
     pub(crate) fn non_empty_section_span(&self, pos: ChunkPos) -> Option<Option<(usize, usize)>> {
         let index = *self.index.get(&pos)?;
-        Some(*self.derived[index].non_empty_sections.get_or_init(|| {
+        let page = &self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        Some(*page.derived[offset].non_empty_sections.get_or_init(|| {
             let mut span = None::<(usize, usize)>;
-            for (section_index, section) in self.columns[index].sections.iter().enumerate() {
+            for (section_index, section) in page.columns[offset].sections.iter().enumerate() {
                 if section.non_empty_block_count == 0 && section.fluid_count == 0 {
                     continue;
                 }
@@ -543,10 +643,11 @@ impl ChunkMap {
     }
 
     fn reindex(&mut self) {
-        self.index.clear();
-        for (index, column) in self.columns.iter().enumerate() {
-            self.index.insert(column.pos, index);
+        let mut index = FxHashMap::with_capacity_and_hasher(self.len, Default::default());
+        for (i, column) in self.iter().enumerate() {
+            index.insert(column.pos, i);
         }
+        self.index = PublicationShared::from(index);
     }
 }
 
@@ -558,59 +659,58 @@ fn record_key(record: &BlockEntityRecord) -> u32 {
     block_entity_key(record.local_x, record.y, record.local_z)
 }
 
-impl Deref for ChunkMap {
-    type Target = [PublicationShared<ChunkColumn>];
+impl Index<usize> for ChunkMap {
+    type Output = PublicationShared<ChunkColumn>;
 
-    fn deref(&self) -> &Self::Target {
-        &self.columns
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.pages[index / FAMILY_GROUP_SIZE].columns[index % FAMILY_GROUP_SIZE]
     }
 }
 
-/// Slice mutation must not change a column's `pos`.
-impl DerefMut for ChunkMap {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.reindex_groups_from(0);
-        self.derived.fill(ChunkDerived::default());
-        &mut self.columns
-    }
-}
-
-impl<'a> IntoIterator for &'a ChunkMap {
-    type Item = &'a PublicationShared<ChunkColumn>;
-    type IntoIter = std::slice::Iter<'a, PublicationShared<ChunkColumn>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.columns.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut ChunkMap {
-    type Item = &'a mut PublicationShared<ChunkColumn>;
-    type IntoIter = std::slice::IterMut<'a, PublicationShared<ChunkColumn>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
+/// Indexed mutation must not change a column's `pos`.
+impl IndexMut<usize> for ChunkMap {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        self.resident_families.take();
+        let page = &mut self.pages[index / FAMILY_GROUP_SIZE];
+        let offset = index % FAMILY_GROUP_SIZE;
+        page.family_group.take();
+        page.record_group.take();
+        page.derived[offset] = ChunkDerived::default();
+        &mut page.columns[offset]
     }
 }
 
 impl Serialize for ChunkMap {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.columns.serialize(serializer)
+        serializer.collect_seq(self.iter())
     }
 }
 
 impl<'de> Deserialize<'de> for ChunkMap {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let columns: Vec<PublicationShared<ChunkColumn>> = Vec::deserialize(deserializer)?;
-        let group_count = columns.len().div_ceil(FAMILY_GROUP_SIZE);
+        let len = columns.len();
+        let mut pages = Vec::with_capacity(len.div_ceil(FAMILY_GROUP_SIZE));
+        let mut iter = columns.into_iter();
+        loop {
+            let chunk: Vec<_> = iter.by_ref().take(FAMILY_GROUP_SIZE).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let derived = vec![ChunkDerived::default(); chunk.len()];
+            pages.push(PublicationShared::from(ChunkPage {
+                columns: chunk,
+                derived,
+                family_group: OnceLock::new(),
+                record_group: OnceLock::new(),
+            }));
+        }
         let mut map = Self {
-            derived: vec![ChunkDerived::default(); columns.len()],
-            family_groups: vec![OnceLock::new(); group_count],
-            resident_families: OnceLock::new(),
-            record_groups: vec![OnceLock::new(); group_count],
-            columns,
-            index: FxHashMap::default(),
+            pages: PublicationShared::from(pages),
+            index: PublicationShared::default(),
+            len,
             membership_revision: 0,
+            resident_families: OnceLock::new(),
         };
         map.reindex();
         Ok(map)
@@ -813,15 +913,15 @@ mod tests {
             .map(|(pos, _)| pos.x)
             .collect();
         assert_eq!(initial, vec![16 + 1, 65 * 16 + (65 & 15)]);
-        assert!(map.record_groups[0].get().is_some());
-        assert!(map.record_groups[1].get().is_some());
+        assert!(map.pages[0].record_group.get().is_some());
+        assert!(map.pages[1].record_group.get().is_some());
 
         let column = map.get_mut(ChunkPos { x: 2, z: 0 }).unwrap();
         Arc::make_mut(&mut column.block_entities).push(BlockEntityRecord::empty(3, 70, 0, 7));
 
-        assert!(map.record_groups[0].get().is_none());
+        assert!(map.pages[0].record_group.get().is_none());
         assert!(
-            map.record_groups[1].get().is_some(),
+            map.pages[1].record_group.get().is_some(),
             "unrelated chunk group must stay cached"
         );
 

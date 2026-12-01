@@ -2,6 +2,7 @@ use bbb_client_clock::Instant;
 use bbb_protocol::content_registry::ContentRegistry;
 use std::{
     fmt,
+    ops::{Index, IndexMut},
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -275,13 +276,109 @@ pub(super) struct EntityChunkSpatialIndex {
     pub(super) oversized_slots: Vec<usize>,
 }
 
+const ENTITY_SLOT_PAGE_SIZE: usize = 64;
+
+/// Paged entity slot storage backed by `PublicationShared` pages so immutable
+/// `WorldStore` publication clones share untouched pages in O(1) and mutations
+/// copy-on-write only the touched 64-slot page.
+#[derive(Clone, Default)]
+pub(super) struct EntitySlotTable {
+    pages: crate::PublicationShared<Vec<crate::PublicationShared<Vec<Option<EntityRecord>>>>>,
+    len: usize,
+}
+
+impl EntitySlotTable {
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn push(&mut self, value: Option<EntityRecord>) {
+        let page_index = self.len / ENTITY_SLOT_PAGE_SIZE;
+        if page_index == self.pages.len() {
+            self.pages
+                .push(crate::PublicationShared::from(Vec::with_capacity(
+                    ENTITY_SLOT_PAGE_SIZE,
+                )));
+        }
+        self.pages[page_index].push(value);
+        self.len += 1;
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Option<EntityRecord>> {
+        self.pages.iter().flat_map(|page| page.iter())
+    }
+
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Option<EntityRecord>> {
+        self.pages.iter_mut().flat_map(|page| page.iter_mut())
+    }
+
+    pub(super) fn compact_some(&mut self) {
+        let mut live = Vec::with_capacity(self.len);
+        for page in self.pages.iter() {
+            for record in page.iter().flatten() {
+                live.push(Some(record.clone()));
+            }
+        }
+        let new_len = live.len();
+        let mut new_pages = Vec::with_capacity(new_len.div_ceil(ENTITY_SLOT_PAGE_SIZE));
+        let mut iter = live.into_iter();
+        loop {
+            let chunk: Vec<_> = iter.by_ref().take(ENTITY_SLOT_PAGE_SIZE).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            new_pages.push(crate::PublicationShared::from(chunk));
+        }
+        self.pages = crate::PublicationShared::from(new_pages);
+        self.len = new_len;
+    }
+
+    fn unshared_live_entity_count(&self) -> usize {
+        if !self.pages.is_unique() {
+            return 0;
+        }
+        self.pages
+            .iter()
+            .filter(|page| page.is_unique())
+            .map(|page| page.iter().flatten().count())
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pages_ptr_eq(&self, other: &Self) -> bool {
+        self.pages.ptr_eq(&other.pages)
+    }
+
+    #[cfg(test)]
+    pub(super) fn page_ptr_eq(&self, other: &Self, page_index: usize) -> bool {
+        self.pages
+            .get(page_index)
+            .zip(other.pages.get(page_index))
+            .is_some_and(|(a, b)| a.ptr_eq(b))
+    }
+}
+
+impl Index<usize> for EntitySlotTable {
+    type Output = Option<EntityRecord>;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.pages[index / ENTITY_SLOT_PAGE_SIZE][index % ENTITY_SLOT_PAGE_SIZE]
+    }
+}
+
+impl IndexMut<usize> for EntitySlotTable {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.pages[index / ENTITY_SLOT_PAGE_SIZE][index % ENTITY_SLOT_PAGE_SIZE]
+    }
+}
+
 /// Tracked client entities in Vanilla `ClientLevel` insertion order
 /// (`entitiesById` + `EntityTickList`): a re-add of a live id keeps its slot,
 /// removal leaves a hole that compaction closes without reordering survivors.
 pub(crate) struct EntityStore {
-    slots: Vec<Option<EntityRecord>>,
-    slot_by_id: FxHashMap<i32, usize>,
-    pub(super) protocol_id_by_uuid: FxHashMap<Uuid, i32>,
+    slots: EntitySlotTable,
+    slot_by_id: crate::PublicationShared<FxHashMap<i32, usize>>,
+    pub(super) protocol_id_by_uuid: crate::PublicationShared<FxHashMap<Uuid, i32>>,
     pub(super) collidable_entity_count: usize,
     pub(super) pushable_entity_count: usize,
     next_incarnation: u64,
@@ -620,6 +717,27 @@ impl EntityStore {
             .checked_add(1)
             .expect("entity incarnation space exhausted");
         incarnation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_pages_ptr_eq(&self, other: &Self) -> bool {
+        self.slots.pages_ptr_eq(&other.slots)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_page_ptr_eq(&self, other: &Self, page_index: usize) -> bool {
+        self.slots.page_ptr_eq(&other.slots, page_index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_by_id_ptr_eq(&self, other: &Self) -> bool {
+        self.slot_by_id.ptr_eq(&other.slot_by_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn protocol_id_by_uuid_ptr_eq(&self, other: &Self) -> bool {
+        self.protocol_id_by_uuid
+            .ptr_eq(&other.protocol_id_by_uuid)
     }
 
     #[cfg(test)]
@@ -1400,12 +1518,15 @@ impl EntityStore {
         // Compacting once holes outnumber live records keeps removal amortised
         // O(1) without reordering the survivors.
         if self.slots.len() > 2 * self.slot_by_id.len() + 16 {
-            self.slots.retain(Option::is_some);
+            self.slots.compact_some();
+            let mut rebuilt =
+                FxHashMap::with_capacity_and_hasher(self.slots.len(), Default::default());
             for (slot, record) in self.slots.iter().enumerate() {
                 if let Some(record) = record {
-                    self.slot_by_id.insert(record.identity.id, slot);
+                    rebuilt.insert(record.identity.id, slot);
                 }
             }
+            self.slot_by_id = crate::PublicationShared::from(rebuilt);
         }
         Some(record)
     }
@@ -1480,9 +1601,9 @@ impl EntityStore {
 impl Default for EntityStore {
     fn default() -> Self {
         Self {
-            slots: Vec::new(),
-            slot_by_id: FxHashMap::default(),
-            protocol_id_by_uuid: FxHashMap::default(),
+            slots: EntitySlotTable::default(),
+            slot_by_id: crate::PublicationShared::default(),
+            protocol_id_by_uuid: crate::PublicationShared::default(),
             collidable_entity_count: 0,
             pushable_entity_count: 0,
             next_incarnation: 1,
@@ -1503,8 +1624,8 @@ impl Default for EntityStore {
 impl Clone for EntityStore {
     fn clone(&self) -> Self {
         let snapshot_started_at = Instant::now();
+        let rebuilt_entities = self.slots.unshared_live_entity_count();
         let slots = self.slots.clone();
-        let rebuilt_entities = self.slot_by_id.len();
         Self {
             slots,
             slot_by_id: self.slot_by_id.clone(),
