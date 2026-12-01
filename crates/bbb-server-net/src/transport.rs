@@ -7,7 +7,10 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{session::OutboundPacket, Result};
+use crate::{
+    session::{OutboundPacket, OutboundPacketPayload},
+    Result,
+};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIAL_READ_BUFFER_CAPACITY: usize = 8 * 1024;
@@ -65,12 +68,35 @@ impl RawTransport {
 
     pub(crate) async fn send(&mut self, packet: OutboundPacket) -> Result<()> {
         self.flush_writes().await?;
-        let frame = self.encoder.encode(
-            packet.packet_id,
-            &packet.payload,
-            self.compression_threshold,
-        )?;
-        Self::write_frame(&mut self.stream, frame).await?;
+        match packet.payload {
+            OutboundPacketPayload::Raw { packet_id, payload } => {
+                let frame =
+                    self.encoder
+                        .encode(packet_id, &payload, self.compression_threshold)?;
+                Self::write_frame(&mut self.stream, frame).await?;
+            }
+            OutboundPacketPayload::PreFramed(prepared) => {
+                if self.compression_threshold == prepared.compression_threshold {
+                    Self::write_frame(&mut self.stream, &prepared.framed).await?;
+                } else {
+                    let mut buffer = BytesMut::from(prepared.framed.as_ref());
+                    let mut decoder = PacketDecoder::default();
+                    let packet_id = decoder
+                        .try_read(&mut buffer, prepared.compression_threshold)?
+                        .ok_or_else(|| {
+                            bbb_protocol::codec::ProtocolError::InvalidData(
+                                "prepared packet did not contain a complete wire frame".to_string(),
+                            )
+                        })?;
+                    let frame = self.encoder.encode(
+                        packet_id,
+                        decoder.payload(),
+                        self.compression_threshold,
+                    )?;
+                    Self::write_frame(&mut self.stream, frame).await?;
+                }
+            }
+        }
         if let Some(threshold) = packet.compression_after {
             self.compression_threshold = Some(threshold);
         }

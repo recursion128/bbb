@@ -273,16 +273,12 @@ impl ServerWorld {
             PlayServerbound::Pong { .. } => None,
             PlayServerbound::ResourcePack { action, .. } => {
                 use bbb_protocol::resource_pack_response_actions::ResourcePackResponseAction;
+                // `ServerCommonPacketListenerImpl.handleResourcePackResponse`
+                // (`ServerCommonPacketListenerImpl.java:105-111`): only
+                // `DECLINED` disconnects when the server pack is required.
                 (self.cold.config.resource_pack_required
-                    && matches!(
-                        action,
-                        ResourcePackResponseAction::Declined
-                            | ResourcePackResponseAction::FailedDownload
-                            | ResourcePackResponseAction::InvalidUrl
-                            | ResourcePackResponseAction::FailedReload
-                            | ResourcePackResponseAction::Discarded
-                    ))
-                .then_some(WorldCloseReason::RequiredResourcePackDeclined)
+                    && action == ResourcePackResponseAction::Declined)
+                    .then_some(WorldCloseReason::RequiredResourcePackDeclined)
             }
             PlayServerbound::SetCarriedItem { slot } => {
                 if let Ok(slot) = u8::try_from(slot) {

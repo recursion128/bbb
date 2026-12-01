@@ -9,6 +9,7 @@ use bbb_protocol::{
     codec::{offline_player_uuid, ProtocolError},
     component::{component_translatable_nbt, ComponentStyle},
     content_registry::{ContentRegistry, BBB_CONTENT_REGISTRY_CHANNEL},
+    frame::PacketEncoder,
     nbt_summary_to_json_value, normalize_resource_location,
     packets::{
         decode_client_intention, decode_configuration_serverbound, decode_login_serverbound,
@@ -36,7 +37,17 @@ use uuid::Uuid;
 
 use crate::{driver::ConnectionEvent, mailbox::MailboxLimits, Result, ServerNetError};
 
-type CachedPacket = (i32, Bytes);
+#[derive(Debug, Clone)]
+pub(crate) struct PreFramedPacket {
+    pub framed: Bytes,
+    pub compression_threshold: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+enum CachedFrame {
+    Ready(PreFramedPacket),
+    Error(String),
+}
 
 const MAX_SHARED_REGISTRY_CACHE_ENTRIES: usize = 4;
 
@@ -126,6 +137,7 @@ const BUILTIN_BIOME_IDS_26_1: &[&str] = &[
 ];
 
 static SHARED_REGISTRY_CACHE: Mutex<Vec<SharedRegistryCacheEntry>> = Mutex::new(Vec::new());
+static SHARED_TAGS_CACHE: Mutex<Vec<SharedTagsCacheEntry>> = Mutex::new(Vec::new());
 
 /// `KnownPack.vanilla("core")` (`KnownPack.java:14-18`) for Minecraft Java 26.1.
 pub fn vanilla_core_known_pack() -> KnownPack {
@@ -140,8 +152,27 @@ fn is_vanilla_core_known_pack(pack: &KnownPack) -> bool {
     pack.namespace == "minecraft" && pack.id == "core" && pack.version == MC_VERSION
 }
 
-fn cached_packet((packet_id, payload): (i32, Vec<u8>)) -> CachedPacket {
-    (packet_id, Bytes::from(payload))
+fn preframe_packet(
+    encoder: &mut PacketEncoder,
+    (packet_id, payload): (i32, Vec<u8>),
+    compression_threshold: Option<i32>,
+) -> Result<PreFramedPacket> {
+    let framed = encoder.encode(packet_id, &payload, compression_threshold)?;
+    Ok(PreFramedPacket {
+        framed: Bytes::copy_from_slice(framed),
+        compression_threshold,
+    })
+}
+
+fn cache_framed_packet(
+    encoder: &mut PacketEncoder,
+    packet: (i32, Vec<u8>),
+    compression_threshold: Option<i32>,
+) -> CachedFrame {
+    match preframe_packet(encoder, packet, compression_threshold) {
+        Ok(framed) => CachedFrame::Ready(framed),
+        Err(error) => CachedFrame::Error(error.to_string()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,33 +358,32 @@ impl std::fmt::Debug for LoginAdmission {
     }
 }
 
-struct PreparedRegistrySync {
-    full_frames: Box<[CachedPacket]>,
-    core_dedup_frames: Box<[CachedPacket]>,
-    update_tags: CachedPacket,
+struct PreparedRegistries {
+    full_frames: Box<[CachedFrame]>,
+    core_dedup_frames: Box<[CachedFrame]>,
 }
 
 struct SharedRegistryCacheEntry {
     registries: Weak<[PublishedRegistry]>,
-    tags: Weak<UpdateTags>,
     core_registries: Option<Weak<[PublishedRegistry]>>,
-    sync: Arc<PreparedRegistrySync>,
+    compression_threshold: Option<i32>,
+    prepared: Arc<PreparedRegistries>,
 }
 
 impl SharedRegistryCacheEntry {
     fn matches(
         &self,
         registries: &Arc<[PublishedRegistry]>,
-        tags: &Arc<UpdateTags>,
         core_registries: Option<&Arc<[PublishedRegistry]>>,
+        compression_threshold: Option<i32>,
     ) -> bool {
+        if self.compression_threshold != compression_threshold {
+            return false;
+        }
         let Some(cached_registries) = self.registries.upgrade() else {
             return false;
         };
-        let Some(cached_tags) = self.tags.upgrade() else {
-            return false;
-        };
-        if !Arc::ptr_eq(&cached_registries, registries) || !Arc::ptr_eq(&cached_tags, tags) {
+        if !Arc::ptr_eq(&cached_registries, registries) {
             return false;
         }
         match (&self.core_registries, core_registries) {
@@ -367,7 +397,6 @@ impl SharedRegistryCacheEntry {
 
     fn is_alive(&self) -> bool {
         self.registries.strong_count() > 0
-            && self.tags.strong_count() > 0
             && self
                 .core_registries
                 .as_ref()
@@ -375,19 +404,40 @@ impl SharedRegistryCacheEntry {
     }
 }
 
+struct SharedTagsCacheEntry {
+    tags: Weak<UpdateTags>,
+    compression_threshold: Option<i32>,
+    packet: Arc<CachedFrame>,
+}
+
+impl SharedTagsCacheEntry {
+    fn matches(&self, tags: &Arc<UpdateTags>, compression_threshold: Option<i32>) -> bool {
+        self.compression_threshold == compression_threshold
+            && self
+                .tags
+                .upgrade()
+                .is_some_and(|cached_tags| Arc::ptr_eq(&cached_tags, tags))
+    }
+
+    fn is_alive(&self) -> bool {
+        self.tags.strong_count() > 0
+    }
+}
+
 struct PreparedConnectionConfig {
-    status_response: CachedPacket,
-    login_compression: Option<(CachedPacket, i32)>,
-    brand: CachedPacket,
-    server_links: Option<CachedPacket>,
-    enabled_features: CachedPacket,
-    select_known_packs: CachedPacket,
+    status_response: PreFramedPacket,
+    login_compression: Option<(PreFramedPacket, i32)>,
+    brand: PreFramedPacket,
+    server_links: Option<PreFramedPacket>,
+    enabled_features: PreFramedPacket,
+    select_known_packs: PreFramedPacket,
     offers_vanilla_core: bool,
-    registry_sync: Arc<PreparedRegistrySync>,
-    code_of_conduct: BTreeMap<String, CachedPacket>,
-    resource_pack_push: Option<CachedPacket>,
-    content_registry_packet: Option<CachedPacket>,
-    configuration_finish: CachedPacket,
+    registries: Arc<PreparedRegistries>,
+    update_tags: Arc<CachedFrame>,
+    code_of_conduct: BTreeMap<String, PreFramedPacket>,
+    resource_pack_push: Option<PreFramedPacket>,
+    content_registry_packet: Option<PreFramedPacket>,
+    configuration_finish: PreFramedPacket,
 }
 
 impl ServerConnectionConfig {
@@ -454,31 +504,7 @@ impl ServerConnectionConfig {
     }
 
     fn build_prepared(&self) -> Result<PreparedConnectionConfig> {
-        let status_response = cached_packet(encode_status_response_json(&self.status)?);
-        let brand = cached_packet(encode_configuration_brand(&self.brand)?);
-        let enabled_features = cached_packet(encode_configuration_enabled_features(
-            &self.enabled_features,
-        )?);
-        let select_known_packs =
-            cached_packet(encode_configuration_select_known_packs(&self.known_packs)?);
-        let registry_sync =
-            prepare_registry_sync(&self.registries, &self.tags, self.core_registries.as_ref())?;
-        let server_links = self
-            .server_links()
-            .map(|links| encode_configuration_server_links(&links).map(cached_packet))
-            .transpose()?;
-        let mut code_of_conduct = BTreeMap::new();
-        for (language, text) in self.code_of_conduct.iter() {
-            code_of_conduct.insert(
-                language.clone(),
-                cached_packet(encode_configuration_code_of_conduct(text)?),
-            );
-        }
-        let resource_pack_push = self
-            .resource_pack
-            .as_ref()
-            .map(|pack| self.resource_pack_push(pack).map(cached_packet))
-            .transpose()?;
+        let mut encoder = PacketEncoder::new();
         let login_compression = match self.compression_threshold {
             Some(threshold) if threshold < 0 => {
                 return Err(ServerNetError::InvalidConfiguration(
@@ -486,21 +512,78 @@ impl ServerConnectionConfig {
                 ));
             }
             Some(threshold) => Some((
-                cached_packet(encode_login_compression(threshold)?),
+                preframe_packet(&mut encoder, encode_login_compression(threshold)?, None)?,
                 threshold,
             )),
             None => None,
         };
+        let threshold = self.compression_threshold;
+        let status_response =
+            preframe_packet(&mut encoder, encode_status_response_json(&self.status)?, None)?;
+        let brand = preframe_packet(
+            &mut encoder,
+            encode_configuration_brand(&self.brand)?,
+            threshold,
+        )?;
+        let enabled_features = preframe_packet(
+            &mut encoder,
+            encode_configuration_enabled_features(&self.enabled_features)?,
+            threshold,
+        )?;
+        let select_known_packs = preframe_packet(
+            &mut encoder,
+            encode_configuration_select_known_packs(&self.known_packs)?,
+            threshold,
+        )?;
+        let registries = prepare_registries(
+            &self.registries,
+            self.core_registries.as_ref(),
+            threshold,
+        )?;
+        let update_tags = prepare_tags(&self.tags, threshold)?;
+        let server_links = self
+            .server_links()
+            .map(|links| {
+                encode_configuration_server_links(&links)
+                    .map_err(ServerNetError::from)
+                    .and_then(|packet| preframe_packet(&mut encoder, packet, threshold))
+            })
+            .transpose()?;
+        let mut code_of_conduct = BTreeMap::new();
+        for (language, text) in self.code_of_conduct.iter() {
+            code_of_conduct.insert(
+                language.clone(),
+                preframe_packet(
+                    &mut encoder,
+                    encode_configuration_code_of_conduct(text)?,
+                    threshold,
+                )?,
+            );
+        }
+        let resource_pack_push = self
+            .resource_pack
+            .as_ref()
+            .map(|pack| {
+                self.resource_pack_push(pack)
+                    .and_then(|packet| preframe_packet(&mut encoder, packet, threshold))
+            })
+            .transpose()?;
         let offers_vanilla_core = self.known_packs.iter().any(is_vanilla_core_known_pack);
         let content_registry_packet = if self.content_registry.is_vanilla_only() {
             None
         } else {
             let wire = self.content_registry.encode_wire();
-            Some(cached_packet(encode_configuration_custom_payload(
-                BBB_CONTENT_REGISTRY_CHANNEL,
-                &wire,
-            )?))
+            Some(preframe_packet(
+                &mut encoder,
+                encode_configuration_custom_payload(BBB_CONTENT_REGISTRY_CHANNEL, &wire)?,
+                threshold,
+            )?)
         };
+        let configuration_finish = preframe_packet(
+            &mut encoder,
+            encode_configuration_finish_clientbound(),
+            threshold,
+        )?;
         Ok(PreparedConnectionConfig {
             status_response,
             login_compression,
@@ -509,20 +592,21 @@ impl ServerConnectionConfig {
             enabled_features,
             select_known_packs,
             offers_vanilla_core,
-            registry_sync,
+            registries,
+            update_tags,
             code_of_conduct,
             resource_pack_push,
             content_registry_packet,
-            configuration_finish: cached_packet(encode_configuration_finish_clientbound()),
+            configuration_finish,
         })
     }
 }
 
-fn prepare_registry_sync(
+fn prepare_registries(
     registries: &Arc<[PublishedRegistry]>,
-    tags: &Arc<UpdateTags>,
     core_registries: Option<&Arc<[PublishedRegistry]>>,
-) -> Result<Arc<PreparedRegistrySync>> {
+    compression_threshold: Option<i32>,
+) -> Result<Arc<PreparedRegistries>> {
     {
         let mut guard = SHARED_REGISTRY_CACHE
             .lock()
@@ -530,35 +614,37 @@ fn prepare_registry_sync(
         guard.retain(SharedRegistryCacheEntry::is_alive);
         if let Some(index) = guard
             .iter()
-            .position(|entry| entry.matches(registries, tags, core_registries))
+            .position(|entry| entry.matches(registries, core_registries, compression_threshold))
         {
             let hit = guard.remove(index);
-            let sync = Arc::clone(&hit.sync);
+            let prepared = Arc::clone(&hit.prepared);
             guard.push(hit);
-            return Ok(sync);
+            return Ok(prepared);
         }
     }
 
     let core_lookup = core_registries
         .map(|core| build_core_registry_lookup(core))
         .transpose()?;
+    let mut encoder = PacketEncoder::new();
     let mut full_frames = Vec::with_capacity(registries.len());
     let mut core_dedup_frames = Vec::with_capacity(registries.len());
     for registry in registries.iter() {
-        let full_frame = cached_packet(encode_configuration_registry_data(
-            &registry.registry,
-            &registry.entries,
-        )?);
-        let dedup_frame = encode_core_dedup_registry_frame(registry, core_lookup.as_ref())?
-            .unwrap_or_else(|| (full_frame.0, full_frame.1.clone()));
+        let full_raw = encode_configuration_registry_data(&registry.registry, &registry.entries)?;
+        let full_frame = cache_framed_packet(&mut encoder, full_raw, compression_threshold);
+        let dedup_frame = encode_core_dedup_registry_frame(
+            &mut encoder,
+            registry,
+            core_lookup.as_ref(),
+            compression_threshold,
+        )?
+        .unwrap_or_else(|| full_frame.clone());
         full_frames.push(full_frame);
         core_dedup_frames.push(dedup_frame);
     }
-    let update_tags = cached_packet(encode_configuration_update_tags(tags.as_ref())?);
-    let sync = Arc::new(PreparedRegistrySync {
+    let prepared = Arc::new(PreparedRegistries {
         full_frames: full_frames.into_boxed_slice(),
         core_dedup_frames: core_dedup_frames.into_boxed_slice(),
-        update_tags,
     });
 
     {
@@ -568,21 +654,72 @@ fn prepare_registry_sync(
         guard.retain(SharedRegistryCacheEntry::is_alive);
         if !guard
             .iter()
-            .any(|entry| entry.matches(registries, tags, core_registries))
+            .any(|entry| entry.matches(registries, core_registries, compression_threshold))
         {
             if guard.len() >= MAX_SHARED_REGISTRY_CACHE_ENTRIES {
                 guard.remove(0);
             }
             guard.push(SharedRegistryCacheEntry {
                 registries: Arc::downgrade(registries),
-                tags: Arc::downgrade(tags),
                 core_registries: core_registries.map(Arc::downgrade),
-                sync: Arc::clone(&sync),
+                compression_threshold,
+                prepared: Arc::clone(&prepared),
             });
         }
     }
 
-    Ok(sync)
+    Ok(prepared)
+}
+
+fn prepare_tags(
+    tags: &Arc<UpdateTags>,
+    compression_threshold: Option<i32>,
+) -> Result<Arc<CachedFrame>> {
+    {
+        let mut guard = SHARED_TAGS_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.retain(SharedTagsCacheEntry::is_alive);
+        if let Some(index) = guard
+            .iter()
+            .position(|entry| entry.matches(tags, compression_threshold))
+        {
+            let hit = guard.remove(index);
+            let packet = Arc::clone(&hit.packet);
+            guard.push(hit);
+            return Ok(packet);
+        }
+    }
+
+    let mut encoder = PacketEncoder::new();
+    let encoded_tags = encode_configuration_update_tags(tags.as_ref())?;
+    let packet = Arc::new(cache_framed_packet(
+        &mut encoder,
+        encoded_tags,
+        compression_threshold,
+    ));
+
+    {
+        let mut guard = SHARED_TAGS_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.retain(SharedTagsCacheEntry::is_alive);
+        if !guard
+            .iter()
+            .any(|entry| entry.matches(tags, compression_threshold))
+        {
+            if guard.len() >= MAX_SHARED_REGISTRY_CACHE_ENTRIES {
+                guard.remove(0);
+            }
+            guard.push(SharedTagsCacheEntry {
+                tags: Arc::downgrade(tags),
+                compression_threshold,
+                packet: Arc::clone(&packet),
+            });
+        }
+    }
+
+    Ok(packet)
 }
 
 type CoreRegistryLookup<'a> = HashMap<String, HashMap<String, &'a [u8]>>;
@@ -618,9 +755,11 @@ fn build_core_registry_lookup(
 /// from the built-in pack keep their arrival slot (`PackedRegistryEntry.id`)
 /// while omitting their network NBT payload (`Optional.empty()`).
 fn encode_core_dedup_registry_frame(
+    encoder: &mut PacketEncoder,
     registry: &PublishedRegistry,
     core_lookup: Option<&CoreRegistryLookup<'_>>,
-) -> Result<Option<CachedPacket>> {
+    compression_threshold: Option<i32>,
+) -> Result<Option<CachedFrame>> {
     let normalized_registry = normalize_resource_location(registry.registry.clone())?;
     if synchronized_registry_data_type(&normalized_registry).is_none() {
         return Ok(None);
@@ -657,10 +796,12 @@ fn encode_core_dedup_registry_frame(
     if !any_omitted {
         return Ok(None);
     }
-    Ok(Some(cached_packet(encode_configuration_registry_data(
-        &normalized_registry,
-        &dedup_entries,
-    )?)))
+    let raw = encode_configuration_registry_data(&normalized_registry, &dedup_entries)?;
+    Ok(Some(cache_framed_packet(
+        encoder,
+        raw,
+        compression_threshold,
+    )))
 }
 
 fn is_builtin_vanilla_26_1_registry_member(registry_id: &str, entry_id: &str) -> bool {
@@ -686,9 +827,14 @@ fn is_builtin_vanilla_26_1_registry_member(registry_id: &str, entry_id: &str) ->
 }
 
 #[derive(Debug)]
+pub(crate) enum OutboundPacketPayload {
+    Raw { packet_id: i32, payload: Bytes },
+    PreFramed(PreFramedPacket),
+}
+
+#[derive(Debug)]
 pub(crate) struct OutboundPacket {
-    pub packet_id: i32,
-    pub payload: Bytes,
+    pub payload: OutboundPacketPayload,
     pub compression_after: Option<i32>,
 }
 
@@ -702,18 +848,29 @@ pub(crate) struct SessionStep {
 impl SessionStep {
     fn packet(&mut self, packet: (i32, Vec<u8>)) {
         self.outbound.push(OutboundPacket {
-            packet_id: packet.0,
-            payload: Bytes::from(packet.1),
+            payload: OutboundPacketPayload::Raw {
+                packet_id: packet.0,
+                payload: Bytes::from(packet.1),
+            },
             compression_after: None,
         });
     }
 
-    fn cached_packet(&mut self, packet: &CachedPacket) {
+    fn cached_packet(&mut self, packet: &PreFramedPacket) {
         self.outbound.push(OutboundPacket {
-            packet_id: packet.0,
-            payload: packet.1.clone(),
+            payload: OutboundPacketPayload::PreFramed(packet.clone()),
             compression_after: None,
         });
+    }
+
+    fn cached_frame(&mut self, frame: &CachedFrame) -> Result<()> {
+        match frame {
+            CachedFrame::Ready(packet) => {
+                self.cached_packet(packet);
+                Ok(())
+            }
+            CachedFrame::Error(message) => Err(protocol_violation(message.clone())),
+        }
     }
 
     fn transition(&mut self, phase: ConnectionPhase) {
@@ -739,6 +896,7 @@ struct ConfigurationState {
     task: ConfigurationTask,
     pending_keep_alive: Option<i64>,
     reconfiguring: bool,
+    content_registry_acked: bool,
 }
 
 struct PlayState {
@@ -845,8 +1003,9 @@ impl ServerSession {
                             &self.prepared.login_compression
                         {
                             step.outbound.push(OutboundPacket {
-                                packet_id: compression_packet.0,
-                                payload: compression_packet.1.clone(),
+                                payload: OutboundPacketPayload::PreFramed(
+                                    compression_packet.clone(),
+                                ),
                                 compression_after: Some(*threshold),
                             });
                         }
@@ -863,6 +1022,7 @@ impl ServerSession {
                             task: ConfigurationTask::SynchronizeRegistries,
                             pending_keep_alive: None,
                             reconfiguring: false,
+                            content_registry_acked: false,
                         });
                         let mut step = self.start_configuration();
                         step.transition(ConnectionPhase::Configuration);
@@ -902,14 +1062,31 @@ impl ServerSession {
                     ConfigurationServerbound::CustomPayload(payload) => {
                         if let CustomPayloadBody::Brand { brand } = payload.payload {
                             configuration.client_brand = Some(brand);
+                        } else if self.prepared.content_registry_packet.is_some()
+                            && payload.id == BBB_CONTENT_REGISTRY_CHANNEL
+                        {
+                            configuration.content_registry_acked = true;
                         }
                     }
                     ConfigurationServerbound::SelectKnownPacks { known_packs }
                         if configuration.task == ConfigurationTask::SynchronizeRegistries =>
                     {
+                        if self.prepared.content_registry_packet.is_some()
+                            && !configuration.content_registry_acked
+                        {
+                            step.packet(encode_configuration_disconnect(
+                                &RichTextComponent::plain(
+                                    "This server requires a BBB client with bbb:content_registry support",
+                                ),
+                            )?);
+                            step.close = Some(ConnectionCloseReason::ProtocolViolation(
+                                "client did not acknowledge bbb:content_registry".to_string(),
+                            ));
+                            return Ok(step);
+                        }
                         let use_vanilla_core = self.prepared.offers_vanilla_core
                             && known_packs.iter().any(is_vanilla_core_known_pack);
-                        self.publish_synchronized_registries(use_vanilla_core, &mut step);
+                        self.publish_synchronized_registries(use_vanilla_core, &mut step)?;
                         self.start_next_task(ConfigurationTask::SynchronizeRegistries, &mut step);
                     }
                     ConfigurationServerbound::AcceptCodeOfConduct
@@ -918,24 +1095,16 @@ impl ServerSession {
                         self.start_next_task(ConfigurationTask::CodeOfConduct, &mut step);
                     }
                     // `ServerCommonPacketListenerImpl.handleResourcePackResponse`
-                    // (`:105-111`), then the task finishes on a terminal action
+                    // (`ServerCommonPacketListenerImpl.java:105-111`), then the
+                    // task finishes on a terminal action
                     // (`ServerConfigurationPacketListenerImpl.java:136-141`).
-                    // Enforce `require-resource-pack` on all terminal failure
-                    // or discard statuses so clients cannot bypass a required
-                    // pack via download/reload errors.
                     ConfigurationServerbound::ResourcePack { action, .. } => {
-                        if matches!(
-                            action,
-                            ResourcePackResponseAction::Declined
-                                | ResourcePackResponseAction::FailedDownload
-                                | ResourcePackResponseAction::InvalidUrl
-                                | ResourcePackResponseAction::FailedReload
-                                | ResourcePackResponseAction::Discarded
-                        ) && self
-                            .config
-                            .resource_pack
-                            .as_ref()
-                            .is_some_and(|pack| pack.required)
+                        if action == ResourcePackResponseAction::Declined
+                            && self
+                                .config
+                                .resource_pack
+                                .as_ref()
+                                .is_some_and(|pack| pack.required)
                         {
                             step.packet(encode_configuration_disconnect(&translatable(
                                 "multiplayer.requiredTexturePrompt.disconnect",
@@ -1017,6 +1186,7 @@ impl ServerSession {
                             task: ConfigurationTask::SynchronizeRegistries,
                             pending_keep_alive: None,
                             reconfiguring: true,
+                            content_registry_acked: false,
                         });
                         let mut step = self.start_configuration();
                         step.transition(ConnectionPhase::Configuration);
@@ -1138,25 +1308,29 @@ impl ServerSession {
             step.cached_packet(links);
         }
         step.cached_packet(&self.prepared.enabled_features);
+        if let Some(content_registry) = &self.prepared.content_registry_packet {
+            step.cached_packet(content_registry);
+        }
         step.cached_packet(&self.prepared.select_known_packs);
         step
     }
 
     /// Pack every synchronized registry, then tags, then FinishConfiguration
     /// (`SynchronizeRegistriesTask.java:35-44`).
-    fn publish_synchronized_registries(&self, use_vanilla_core: bool, step: &mut SessionStep) {
-        if let Some(content_registry) = &self.prepared.content_registry_packet {
-            step.cached_packet(content_registry);
-        }
+    fn publish_synchronized_registries(
+        &self,
+        use_vanilla_core: bool,
+        step: &mut SessionStep,
+    ) -> Result<()> {
         let frames = if use_vanilla_core {
-            &self.prepared.registry_sync.core_dedup_frames
+            &self.prepared.registries.core_dedup_frames
         } else {
-            &self.prepared.registry_sync.full_frames
+            &self.prepared.registries.full_frames
         };
         for frame in frames.iter() {
-            step.cached_packet(frame);
+            step.cached_frame(frame)?;
         }
-        step.cached_packet(&self.prepared.registry_sync.update_tags);
+        step.cached_frame(&self.prepared.update_tags)
     }
 
     /// `finishCurrentTask` then `startNextTask`, skipping the optional tasks
@@ -1203,5 +1377,10 @@ fn protocol_violation(message: impl Into<String>) -> ServerNetError {
 
 #[cfg(test)]
 pub(crate) fn shared_registry_sync_ptr(config: &ServerConnectionConfig) -> Result<usize> {
-    Ok(Arc::as_ptr(&config.prepared()?.registry_sync) as usize)
+    Ok(Arc::as_ptr(&config.prepared()?.registries) as usize)
+}
+
+#[cfg(test)]
+pub(crate) fn shared_tags_sync_ptr(config: &ServerConnectionConfig) -> Result<usize> {
+    Ok(Arc::as_ptr(&config.prepared()?.update_tags) as usize)
 }

@@ -1007,18 +1007,56 @@ fn rebuilt_connection_configs_share_preencoded_registry_sync_frames() {
     let tags = Arc::new(bbb_protocol::packets::UpdateTags {
         registries: Vec::new(),
     });
+    let reloaded_tags = Arc::new(bbb_protocol::packets::UpdateTags {
+        registries: Vec::new(),
+    });
 
     let mut first = ServerConnectionConfig::new(json!({"players": {"online": 0}}));
     first.registries = Arc::clone(&registries);
     first.tags = Arc::clone(&tags);
+    first.compression_threshold = Some(256);
 
     let mut second = ServerConnectionConfig::new(json!({"players": {"online": 1}}));
     second.registries = Arc::clone(&registries);
     second.tags = Arc::clone(&tags);
+    second.compression_threshold = Some(256);
 
-    let first_ptr = crate::session::shared_registry_sync_ptr(&first).unwrap();
-    let second_ptr = crate::session::shared_registry_sync_ptr(&second).unwrap();
-    assert_eq!(first_ptr, second_ptr);
+    assert_eq!(
+        crate::session::shared_registry_sync_ptr(&first).unwrap(),
+        crate::session::shared_registry_sync_ptr(&second).unwrap()
+    );
+    assert_eq!(
+        crate::session::shared_tags_sync_ptr(&first).unwrap(),
+        crate::session::shared_tags_sync_ptr(&second).unwrap()
+    );
+
+    // Tag-only reload reuses cached registry frames and only rebuilds tags.
+    let mut tag_reloaded = ServerConnectionConfig::new(json!({"players": {"online": 1}}));
+    tag_reloaded.registries = Arc::clone(&registries);
+    tag_reloaded.tags = Arc::clone(&reloaded_tags);
+    tag_reloaded.compression_threshold = Some(256);
+    assert_eq!(
+        crate::session::shared_registry_sync_ptr(&first).unwrap(),
+        crate::session::shared_registry_sync_ptr(&tag_reloaded).unwrap()
+    );
+    assert_ne!(
+        crate::session::shared_tags_sync_ptr(&first).unwrap(),
+        crate::session::shared_tags_sync_ptr(&tag_reloaded).unwrap()
+    );
+
+    // Different compression threshold keys a distinct pre-framed entry.
+    let mut uncompressed = ServerConnectionConfig::new(json!({"players": {"online": 1}}));
+    uncompressed.registries = Arc::clone(&registries);
+    uncompressed.tags = Arc::clone(&tags);
+    uncompressed.compression_threshold = None;
+    assert_ne!(
+        crate::session::shared_registry_sync_ptr(&first).unwrap(),
+        crate::session::shared_registry_sync_ptr(&uncompressed).unwrap()
+    );
+    assert_ne!(
+        crate::session::shared_tags_sync_ptr(&first).unwrap(),
+        crate::session::shared_tags_sync_ptr(&uncompressed).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1248,14 +1286,10 @@ async fn serverbound_sub_threshold_compressed_frame_is_rejected() {
 }
 
 #[tokio::test]
-async fn required_resource_pack_disconnects_on_all_terminal_failure_and_discard_statuses() {
-    for action in [
-        ResourcePackResponseAction::Declined,
-        ResourcePackResponseAction::FailedDownload,
-        ResourcePackResponseAction::InvalidUrl,
-        ResourcePackResponseAction::FailedReload,
-        ResourcePackResponseAction::Discarded,
-    ] {
+async fn required_resource_pack_disconnects_only_on_decline_and_finishes_on_other_terminal_statuses()
+{
+    // Declined disconnects with the required-pack rejection message.
+    {
         let mut configured = (*config()).clone();
         let pack = Uuid::from_u128(6);
         configured.resource_pack = Some(crate::ServerResourcePack {
@@ -1277,21 +1311,234 @@ async fn required_resource_pack_disconnects_on_all_terminal_failure_and_discard_
             }
         }
         client
-            .send(bbb_protocol::packets::encode_configuration_resource_pack_response(pack, action))
+            .send(
+                bbb_protocol::packets::encode_configuration_resource_pack_response(
+                    pack,
+                    ResourcePackResponseAction::Declined,
+                ),
+            )
             .await;
         let (id, payload) = client.read().await;
         let packet = decode_configuration_clientbound(id, &payload).unwrap();
         assert!(
             matches!(&packet, ConfigurationClientbound::Disconnect { reason, .. }
                 if reason.contains("multiplayer.requiredTexturePrompt.disconnect")),
-            "{action:?} -> {packet:?}"
+            "Declined -> {packet:?}"
         );
         let outcome = driver.await.unwrap().unwrap();
-        assert_eq!(
-            outcome.reason,
-            ConnectionCloseReason::ResourcePackDeclined,
-            "expected disconnect for {action:?}"
+        assert_eq!(outcome.reason, ConnectionCloseReason::ResourcePackDeclined);
+    }
+
+    // Other terminal actions finish the configuration task like Vanilla
+    // (`ServerCommonPacketListenerImpl.java:105-111`,
+    // `ServerConfigurationPacketListenerImpl.java:136-141`).
+    for action in [
+        ResourcePackResponseAction::FailedDownload,
+        ResourcePackResponseAction::InvalidUrl,
+        ResourcePackResponseAction::FailedReload,
+        ResourcePackResponseAction::Discarded,
+    ] {
+        let mut configured = (*config()).clone();
+        let pack = Uuid::from_u128(6);
+        configured.resource_pack = Some(crate::ServerResourcePack {
+            id: pack,
+            url: "https://example.invalid/pack.zip".to_string(),
+            hash: String::new(),
+            required: true,
+            prompt: None,
+        });
+        let (mut client, handle, driver, _) = enter_configuration(configured, "en_us").await;
+        client.send(encode_select_known_packs(&[]).unwrap()).await;
+        loop {
+            let (id, payload) = client.read().await;
+            if matches!(
+                decode_configuration_clientbound(id, &payload).unwrap(),
+                ConfigurationClientbound::ResourcePackPush(_)
+            ) {
+                break;
+            }
+        }
+        client
+            .send(bbb_protocol::packets::encode_configuration_resource_pack_response(pack, action))
+            .await;
+        let (id, payload) = client.read().await;
+        let packet = decode_configuration_clientbound(id, &payload).unwrap();
+        assert!(
+            matches!(packet, ConfigurationClientbound::Finish),
+            "{action:?} should finish resource pack task, got {packet:?}"
         );
+        handle.send(ConnectionCommand::Close).await.unwrap();
+        let outcome = driver.await.unwrap().unwrap();
+        assert_eq!(outcome.reason, ConnectionCloseReason::ServerCommand);
+    }
+}
+
+#[tokio::test]
+async fn modded_session_requires_content_registry_ack_before_entering_play() {
+    use bbb_protocol::content_registry::{
+        ContentRegistryBuilder, ModEntityRegistration, BBB_CONTENT_REGISTRY_CHANNEL,
+    };
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_entity(ModEntityRegistration {
+        resource_id: "bbb_demo:inferno_warden".to_string(),
+        ..Default::default()
+    });
+    let modded_registry = Arc::new(builder.freeze().unwrap());
+
+    // Client that ignores `bbb:content_registry` (like Vanilla) is disconnected
+    // before `FinishConfiguration`, while still in Configuration phase.
+    {
+        let mut configured = (*config()).clone();
+        configured.content_registry = Arc::clone(&modded_registry);
+        let (mut client, handle, driver, opening) = enter_configuration(configured, "en_us").await;
+        assert!(opening.iter().any(|packet| matches!(
+            packet,
+            ConfigurationClientbound::CustomPayload(p) if p.id == BBB_CONTENT_REGISTRY_CHANNEL
+        )));
+        client.send(encode_select_known_packs(&[]).unwrap()).await;
+        let (id, payload) = client.read().await;
+        assert!(matches!(
+            decode_configuration_clientbound(id, &payload).unwrap(),
+            ConfigurationClientbound::Disconnect { .. }
+        ));
+        let outcome = driver.await.unwrap().unwrap();
+        assert_eq!(outcome.final_phase, ConnectionPhase::Configuration);
+        assert!(matches!(
+            outcome.reason,
+            ConnectionCloseReason::ProtocolViolation(_)
+        ));
+        while let Some(event) = handle.next_event().await {
+            assert!(
+                !matches!(event, ConnectionEvent::PlayReady { .. }),
+                "unacked modded client must not reach PlayReady"
+            );
+        }
+    }
+
+    // Client that acknowledges `bbb:content_registry` before `SelectKnownPacks`
+    // receives registries and enters Play normally.
+    {
+        let mut configured = (*config()).clone();
+        configured.content_registry = Arc::clone(&modded_registry);
+        let (mut client, handle, driver, opening) = enter_configuration(configured, "en_us").await;
+        assert!(opening.iter().any(|packet| matches!(
+            packet,
+            ConfigurationClientbound::CustomPayload(p) if p.id == BBB_CONTENT_REGISTRY_CHANNEL
+        )));
+        client
+            .send(
+                bbb_protocol::packets::encode_client_configuration_custom_payload(
+                    BBB_CONTENT_REGISTRY_CHANNEL,
+                    &[],
+                )
+                .unwrap(),
+            )
+            .await;
+        client.send(encode_select_known_packs(&[]).unwrap()).await;
+        loop {
+            let (id, payload) = client.read().await;
+            if matches!(
+                decode_configuration_clientbound(id, &payload).unwrap(),
+                ConfigurationClientbound::Finish
+            ) {
+                break;
+            }
+        }
+        client.send(encode_configuration_finish()).await;
+        let mut saw_play_ready = false;
+        while let Some(event) = handle.next_event().await {
+            if matches!(event, ConnectionEvent::PlayReady { .. }) {
+                saw_play_ready = true;
+                break;
+            }
+        }
+        assert!(saw_play_ready);
+        handle.send(ConnectionCommand::Close).await.unwrap();
+        let outcome = driver.await.unwrap().unwrap();
+        assert_eq!(outcome.final_phase, ConnectionPhase::Play);
+    }
+}
+
+#[tokio::test]
+async fn oversized_uncompressed_full_registry_still_allows_status_and_core_dedup_join() {
+    let huge_nbt = vec![0x0A; 2_200_000];
+    let registries: Arc<[bbb_protocol::packets::PublishedRegistry]> =
+        Arc::from(vec![bbb_protocol::packets::PublishedRegistry {
+            registry: "minecraft:dimension_type".to_string(),
+            entries: vec![bbb_protocol::packets::RegistryDataEntry {
+                id: "minecraft:overworld".to_string(),
+                raw_data: Some(huge_nbt),
+            }],
+        }]);
+    let mut configured = (*config()).clone();
+    configured.compression_threshold = None;
+    configured.known_packs = vec![crate::vanilla_core_known_pack()];
+    configured.registries = Arc::clone(&registries);
+    configured.core_registries = Some(Arc::clone(&registries));
+
+    // Status works even though the unused full registry exceeds the 2 MiB frame cap.
+    {
+        let listener = ServerListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TestClient::connect(address).await;
+        let (_remote, _handle, driver) = listener
+            .accept(Arc::new(configured.clone()), ConnectionLimits::default())
+            .await
+            .unwrap();
+        let driver = tokio::spawn(driver.run());
+        client
+            .send(encode_handshake("localhost", address.port(), ClientIntent::Status).unwrap())
+            .await;
+        client.send(encode_status_request()).await;
+        let (id, payload) = client.read().await;
+        assert_eq!(id, bbb_protocol::ids::status::CLIENTBOUND_STATUS_RESPONSE);
+        assert!(decode_status_response(&payload).is_ok());
+        client.send(encode_ping_request(7)).await;
+        let _ = client.read().await;
+        let outcome = driver.await.unwrap().unwrap();
+        assert_eq!(outcome.reason, ConnectionCloseReason::StatusHandled);
+    }
+
+    // Negotiating `minecraft:core` selects the small deduplicated frame and succeeds.
+    {
+        let (mut client, handle, driver, _) = enter_configuration(configured.clone(), "en_us").await;
+        client
+            .send(encode_select_known_packs(&[crate::vanilla_core_known_pack()]).unwrap())
+            .await;
+        loop {
+            let (id, payload) = client.read().await;
+            if matches!(
+                decode_configuration_clientbound(id, &payload).unwrap(),
+                ConfigurationClientbound::Finish
+            ) {
+                break;
+            }
+        }
+        client.send(encode_configuration_finish()).await;
+        let mut saw_play_ready = false;
+        while let Some(event) = handle.next_event().await {
+            if matches!(event, ConnectionEvent::PlayReady { .. }) {
+                saw_play_ready = true;
+                break;
+            }
+        }
+        assert!(saw_play_ready);
+        handle.send(ConnectionCommand::Close).await.unwrap();
+        let outcome = driver.await.unwrap().unwrap();
+        assert_eq!(outcome.final_phase, ConnectionPhase::Play);
+    }
+
+    // Declining `minecraft:core` hits the oversized full frame during Configuration only.
+    {
+        let (mut client, _handle, driver, _) = enter_configuration(configured, "en_us").await;
+        client.send(encode_select_known_packs(&[]).unwrap()).await;
+        let outcome = driver.await.unwrap().unwrap();
+        assert_eq!(outcome.final_phase, ConnectionPhase::Configuration);
+        assert!(matches!(
+            outcome.reason,
+            ConnectionCloseReason::ProtocolViolation(_)
+        ));
     }
 }
 

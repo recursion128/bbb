@@ -358,6 +358,11 @@ impl ClientProtocolSession {
                             .context("decode bbb:content_registry configuration payload")?;
                         let registry = Arc::new(decoded);
                         self.content_registry = Arc::clone(&registry);
+                        let (id, payload) = packets::encode_client_configuration_custom_payload(
+                            BBB_CONTENT_REGISTRY_CHANNEL,
+                            &[],
+                        )?;
+                        self.conn.send_packet(id, &payload).await?;
                         return Ok(ConfigurationPacketStep::ContentRegistry {
                             payload: update,
                             registry,

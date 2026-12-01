@@ -1749,18 +1749,16 @@ fn declining_a_required_pack_in_play_disconnects() {
             ResourcePackResponseAction::Accepted,
             ResourcePackResponseAction::Downloaded,
             ResourcePackResponseAction::SuccessfullyLoaded,
+            ResourcePackResponseAction::FailedDownload,
+            ResourcePackResponseAction::InvalidUrl,
+            ResourcePackResponseAction::FailedReload,
+            ResourcePackResponseAction::Discarded,
         ] {
             let tick = play(&sender, &receiver, &mut world, 1, response(ok_action));
             assert!(closes(&tick).is_empty(), "{ok_action:?} closed play");
         }
     }
-    for fail_action in [
-        ResourcePackResponseAction::Declined,
-        ResourcePackResponseAction::FailedDownload,
-        ResourcePackResponseAction::InvalidUrl,
-        ResourcePackResponseAction::FailedReload,
-        ResourcePackResponseAction::Discarded,
-    ] {
+    {
         let (sender, receiver) = mailbox();
         let mut world = ServerWorld::new(ServerWorldConfig {
             resource_pack_required: true,
@@ -1768,11 +1766,17 @@ fn declining_a_required_pack_in_play_disconnects() {
         })
         .unwrap();
         join_loaded(&sender, &receiver, &mut world, 1, "alice", 1);
-        let tick = play(&sender, &receiver, &mut world, 1, response(fail_action));
+        let tick = play(
+            &sender,
+            &receiver,
+            &mut world,
+            1,
+            response(ResourcePackResponseAction::Declined),
+        );
         assert_eq!(
             closes(&tick),
             [WorldCloseReason::RequiredResourcePackDeclined],
-            "expected disconnect for {fail_action:?}"
+            "expected disconnect for Declined"
         );
     }
 }

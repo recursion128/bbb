@@ -2550,6 +2550,16 @@ async fn outbound_creative_slot_and_container_click_use_session_content_registry
         .send(NetCommand::FinishConfiguration)
         .await
         .unwrap();
+    let (ack_id, ack_payload) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack_id, ids::configuration::SERVERBOUND_CUSTOM_PAYLOAD);
+    assert!(matches!(
+        packets::decode_configuration_serverbound(ack_id, &ack_payload).unwrap(),
+        packets::ConfigurationServerbound::CustomPayload(payload)
+            if payload.id == BBB_CONTENT_REGISTRY_CHANNEL
+    ));
     let (finish_id, _) = timeout(Duration::from_secs(1), server.read_packet())
         .await
         .unwrap()
