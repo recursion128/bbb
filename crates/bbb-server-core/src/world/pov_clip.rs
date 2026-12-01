@@ -157,25 +157,23 @@ fn clip_in_context(
     })?;
     if let Some(result) = hit.as_mut() {
         let state = stored_block_state(chunks, result.pos);
-        if bbb_protocol::block_state_types::vanilla_block_state_block_type_id(state)
-            == Some(bbb_protocol::block_types::VANILLA_BLOCK_SCAFFOLDING_ID)
-        {
+        let interaction = bbb_facts::collision::vanilla_block_state_interaction_boxes(state);
+        if !interaction.is_empty() {
             let boxes = block_shape(chunks, state, result.pos, shape, player, held_item)?;
             let block = bbb_server_types::geometry::clip::shape_clip(&boxes, from, to, result.pos);
-            // BlockGetter.java:82-93; ScaffoldingBlock.java:67-69: only block-hit direction changes.
+            // BlockGetter.java:82-94: interaction shape only overrides a winning block hit's face.
             if block.is_some_and(|block| block.location == result.location) {
-                if let Some(interaction) = bbb_server_types::geometry::clip::shape_clip(
-                    &full_block(),
-                    from,
-                    to,
-                    result.pos,
-                ) {
-                    if from.distance_to_sqr(interaction.location)
-                        < from.distance_to_sqr(result.location)
-                    {
-                        result.direction = interaction.direction;
-                    }
-                }
+                let overridden = bbb_facts::collision::apply_interaction_face_override(
+                    bbb_facts::collision::RayClipHit {
+                        pos: [result.pos.x, result.pos.y, result.pos.z],
+                        face: direction_to_block_face(result.direction),
+                        location: [result.location.x, result.location.y, result.location.z],
+                    },
+                    interaction,
+                    [from.x, from.y, from.z],
+                    [to.x, to.y, to.z],
+                );
+                result.direction = block_face_to_direction(overridden.face);
             }
         }
     }
@@ -297,6 +295,36 @@ pub(in crate::world) fn view_vector(x_rot: f32, y_rot: f32) -> Vec3d {
         x: f64::from(y_sin * x_cos),
         y: f64::from(-x_sin),
         z: f64::from(y_cos * x_cos),
+    }
+}
+
+fn direction_to_block_face(
+    direction: bbb_protocol::packets::Direction,
+) -> bbb_facts::collision::BlockFace {
+    use bbb_facts::collision::BlockFace;
+    use bbb_protocol::packets::Direction;
+    match direction {
+        Direction::Down => BlockFace::Down,
+        Direction::Up => BlockFace::Up,
+        Direction::North => BlockFace::North,
+        Direction::South => BlockFace::South,
+        Direction::West => BlockFace::West,
+        Direction::East => BlockFace::East,
+    }
+}
+
+fn block_face_to_direction(
+    face: bbb_facts::collision::BlockFace,
+) -> bbb_protocol::packets::Direction {
+    use bbb_facts::collision::BlockFace;
+    use bbb_protocol::packets::Direction;
+    match face {
+        BlockFace::Down => Direction::Down,
+        BlockFace::Up => Direction::Up,
+        BlockFace::North => Direction::North,
+        BlockFace::South => Direction::South,
+        BlockFace::West => Direction::West,
+        BlockFace::East => Direction::East,
     }
 }
 

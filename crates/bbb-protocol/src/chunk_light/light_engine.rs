@@ -441,6 +441,7 @@ where
         Ok(())
     }
 
+    /// `BlockLightEngine.propagateIncrease` and `SkyLightEngine.propagateIncrease` (`SkyLightEngine.java:139-175`).
     fn propagate_increase(&mut self, from: Pos, entry: Entry, from_level: u8) -> LightResult<()> {
         let empty_below = if self.sky {
             self.count_empty_sections_below(from)
@@ -453,9 +454,6 @@ where
                 continue;
             }
             let to = offset(from, direction)?;
-            if self.sky && empty_below > 0 && crossed_section_edge(direction, to.0, to.2) {
-                self.propagate_from_empty_sections(to, direction, from_level, true, empty_below)?;
-            }
             let Some(to_level) = self.stored(to) else {
                 continue;
             };
@@ -489,11 +487,14 @@ where
                     Entry::skip(new_level, to_facts.empty_shape, direction.opposite()),
                 ));
             }
+            if self.sky {
+                self.propagate_from_empty_sections(to, direction, new_level, true, empty_below);
+            }
         }
         Ok(())
     }
 
-    /// `BlockLightEngine.propagateDecrease` and `SkyLightEngine.propagateDecrease`.
+    /// `BlockLightEngine.propagateDecrease` and `SkyLightEngine.propagateDecrease` (`SkyLightEngine.java:178-199`).
     fn propagate_decrease(&mut self, from: Pos, entry: Entry) -> LightResult<()> {
         let empty_below = if self.sky {
             self.count_empty_sections_below(from)
@@ -505,9 +506,6 @@ where
                 continue;
             }
             let to = offset(from, direction)?;
-            if self.sky && empty_below > 0 && crossed_section_edge(direction, to.0, to.2) {
-                self.propagate_from_empty_sections(to, direction, entry.level, false, empty_below)?;
-            }
             let Some(to_level) = self.stored(to) else {
                 continue;
             };
@@ -525,6 +523,7 @@ where
                 self.queues
                     .decrease
                     .push_back((to, Entry::skip(to_level, false, direction.opposite())));
+                self.propagate_from_empty_sections(to, direction, to_level, false, empty_below);
                 continue;
             }
             let to_facts = self.facts_at(to)?;
@@ -572,67 +571,45 @@ where
         count
     }
 
-    /// `SkyLightEngine.propagateFromEmptySections` (`SkyLightEngine.java:221-265`).
+    /// `SkyLightEngine.propagateFromEmptySections` (`SkyLightEngine.java:231-268`).
     fn propagate_from_empty_sections(
         &mut self,
         to: Pos,
         direction: Direction,
-        from_level: u8,
+        to_level: u8,
         increase: bool,
         empty_below: i32,
-    ) -> LightResult<()> {
+    ) {
         if empty_below == 0 || !crossed_section_edge(direction, to.0, to.2) {
-            return Ok(());
+            return;
         }
         let chunk = (to.0 >> 4, to.2 >> 4);
         let mut section_y = (to.1 >> 4) - 1;
         let bottom = section_y - empty_below + 1;
         while section_y >= bottom {
             if self.section_storing(chunk, section_y) {
+                let section_min_y = section_y * 16;
                 for local_y in (0..16).rev() {
-                    let pos = (to.0, section_y * 16 + local_y, to.2);
-                    let Some(existing) = self.stored(pos) else {
-                        continue;
-                    };
+                    let pos = (to.0, section_min_y + local_y, to.2);
                     if increase {
-                        if from_level.saturating_sub(1) <= existing {
-                            continue;
-                        }
-                        let to_facts = self.facts_at(pos)?;
-                        let new_level = from_level.saturating_sub(to_facts.dampening.max(1));
-                        if new_level <= existing {
-                            continue;
-                        }
-                        if shape_occludes(self.air, to_facts, direction)? {
-                            continue;
-                        }
-                        self.set(pos, new_level);
-                        if new_level > 1 {
+                        self.set(pos, to_level);
+                        if to_level > 1 {
                             self.queues.increase.push_back((
                                 pos,
-                                Entry::skip(new_level, to_facts.empty_shape, direction.opposite()),
+                                Entry::skip(to_level, true, direction.opposite()),
                             ));
                         }
                     } else {
-                        if existing == 0 {
-                            continue;
-                        }
-                        if existing >= from_level {
-                            self.queues
-                                .increase
-                                .push_back((pos, Entry::only(existing, direction.opposite())));
-                            continue;
-                        }
                         self.set(pos, 0);
-                        self.queues
-                            .decrease
-                            .push_back((pos, Entry::skip(existing, false, direction.opposite())));
+                        self.queues.decrease.push_back((
+                            pos,
+                            Entry::skip(to_level, false, direction.opposite()),
+                        ));
                     }
                 }
             }
             section_y -= 1;
         }
-        Ok(())
     }
 
     pub fn queue_block_source(&mut self, pos: Pos, facts: LightFacts) {
@@ -1187,5 +1164,113 @@ mod tests {
             })
             .unwrap();
         assert_eq!(lowest_panel, i32::MIN);
+    }
+
+    #[test]
+    fn sky_empty_section_gap_waits_for_border_update_and_carries_target_level() {
+        use bbb_facts::block_types::VANILLA_BLOCK_STONE_ID;
+
+        let air = vanilla_block_default_state_id(VANILLA_BLOCK_AIR_ID).unwrap();
+        let stone = vanilla_block_default_state_id(VANILLA_BLOCK_STONE_ID).unwrap();
+        let make_storage = || {
+            let mut storage = ChunkLightStorage::default();
+            // Section (0, 1, 0) and (1, 1, 0) store light, (0, 0, 0) does not,
+            // and (1, 0, 0) stores light via its neighbor (2, 0, 0).
+            storage.register_non_empty_section((0, 2, 0));
+            storage.register_non_empty_section((2, 0, 0));
+            storage.enable_column((0, 0));
+            storage.enable_column((1, 0));
+            storage.enable_column((2, 0));
+            storage
+        };
+
+        // 1. Blocked border face at (16, 16, 8) must not brighten empty-gap cells below it.
+        let mut storage = make_storage();
+        {
+            let mut engine = LightEngine::new(
+                &mut storage,
+                |pos| Some(if pos == (16, 16, 8) { stone } else { air }),
+                |c| matches!(c, (0, 0) | (1, 0) | (2, 0)),
+                air,
+            )
+            .unwrap();
+            engine.set_sky(true);
+            engine.set((15, 16, 8), 15);
+            engine
+                .queues
+                .increase
+                .push_back(((15, 16, 8), Entry::only(15, Direction::East)));
+            engine.run().unwrap();
+        }
+        assert_eq!(storage.sky_level((16, 16, 8)), 0);
+        assert_eq!(storage.sky_level((16, 15, 8)), 0);
+        assert_eq!(storage.sky_level((16, 0, 8)), 0);
+
+        // 2. Accepted border increase transfers `new_level` (14) down into the storing lower section.
+        let mut storage = make_storage();
+        {
+            let mut engine = LightEngine::new(
+                &mut storage,
+                |_| Some(air),
+                |c| matches!(c, (0, 0) | (1, 0) | (2, 0)),
+                air,
+            )
+            .unwrap();
+            engine.set_sky(true);
+            engine.set((15, 16, 8), 15);
+            engine
+                .queues
+                .increase
+                .push_back(((15, 16, 8), Entry::only(15, Direction::East)));
+            engine.run().unwrap();
+        }
+        assert_eq!(storage.sky_level((16, 16, 8)), 14);
+        assert_eq!(storage.sky_level((16, 15, 8)), 14);
+        assert_eq!(storage.sky_level((16, 0, 8)), 14);
+
+        // 3. Decrease checks border target first: if border target is >= old_from_level,
+        // lower gap cells remain intact; if border target is cleared (to_level = 10 < 15),
+        // decrease carries `to_level` (10) so a level-10 neighbor at (17, 15, 8) survives and relights.
+        let mut storage = make_storage();
+        {
+            let mut engine = LightEngine::new(
+                &mut storage,
+                |_| Some(air),
+                |c| matches!(c, (0, 0) | (1, 0) | (2, 0)),
+                air,
+            )
+            .unwrap();
+            engine.set_sky(true);
+            engine.set((16, 16, 8), 15);
+            engine.set((16, 15, 8), 12);
+            engine
+                .queues
+                .decrease
+                .push_back(((15, 16, 8), Entry::only(15, Direction::East)));
+            engine.run().unwrap();
+        }
+        assert_eq!(storage.sky_level((16, 15, 8)), 12);
+
+        let mut storage = make_storage();
+        {
+            let mut engine = LightEngine::new(
+                &mut storage,
+                |_| Some(air),
+                |c| matches!(c, (0, 0) | (1, 0) | (2, 0)),
+                air,
+            )
+            .unwrap();
+            engine.set_sky(true);
+            engine.set((16, 16, 8), 10);
+            engine.set((16, 15, 8), 10);
+            engine.set((17, 15, 8), 10);
+            engine
+                .queues
+                .decrease
+                .push_back(((15, 16, 8), Entry::only(15, Direction::East)));
+            engine.run().unwrap();
+        }
+        assert_eq!(storage.sky_level((17, 15, 8)), 10);
+        assert_eq!(storage.sky_level((16, 15, 8)), 9);
     }
 }

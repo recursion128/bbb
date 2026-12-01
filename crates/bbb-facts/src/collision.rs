@@ -868,6 +868,174 @@ pub fn segment_box_entry_scale<B: CollisionBounds>(
     segment_box_entry(bounds, from, to).map(|(scale, _)| scale)
 }
 
+const FULL_BLOCK_INTERACTION_BOXES: [CollisionBox; 1] = [CollisionBox::UNIT_CUBE];
+// `AbstractCauldronBlock.SHAPE_INSIDE`: `Block.column(12.0, 4.0, 16.0)`.
+const CAULDRON_INTERACTION_BOXES: [CollisionBox; 1] = [CollisionBox::from_arrays(
+    [2.0 / 16.0, 4.0 / 16.0, 2.0 / 16.0],
+    [14.0 / 16.0, 1.0, 14.0 / 16.0],
+)];
+// `HopperBlock.java:55-60`: `inside = Block.column(12.0, 11.0, 16.0)` plus horizontal spout.
+const HOPPER_INSIDE_BOX: CollisionBox = CollisionBox::from_arrays(
+    [2.0 / 16.0, 11.0 / 16.0, 2.0 / 16.0],
+    [14.0 / 16.0, 1.0, 14.0 / 16.0],
+);
+const HOPPER_DOWN_INTERACTION_BOXES: [CollisionBox; 1] = [HOPPER_INSIDE_BOX];
+const HOPPER_NORTH_INTERACTION_BOXES: [CollisionBox; 2] = [
+    HOPPER_INSIDE_BOX,
+    CollisionBox::from_arrays(
+        [6.0 / 16.0, 8.0 / 16.0, 0.0],
+        [10.0 / 16.0, 10.0 / 16.0, 4.0 / 16.0],
+    ),
+];
+const HOPPER_SOUTH_INTERACTION_BOXES: [CollisionBox; 2] = [
+    HOPPER_INSIDE_BOX,
+    CollisionBox::from_arrays(
+        [6.0 / 16.0, 8.0 / 16.0, 12.0 / 16.0],
+        [10.0 / 16.0, 10.0 / 16.0, 1.0],
+    ),
+];
+const HOPPER_WEST_INTERACTION_BOXES: [CollisionBox; 2] = [
+    HOPPER_INSIDE_BOX,
+    CollisionBox::from_arrays(
+        [0.0, 8.0 / 16.0, 6.0 / 16.0],
+        [4.0 / 16.0, 10.0 / 16.0, 10.0 / 16.0],
+    ),
+];
+const HOPPER_EAST_INTERACTION_BOXES: [CollisionBox; 2] = [
+    HOPPER_INSIDE_BOX,
+    CollisionBox::from_arrays(
+        [12.0 / 16.0, 8.0 / 16.0, 6.0 / 16.0],
+        [1.0, 10.0 / 16.0, 10.0 / 16.0],
+    ),
+];
+
+/// Vanilla `BlockBehaviour.getInteractionShape` (`BlockBehaviour.java:301-303`,
+/// `AbstractCauldronBlock.java:28, 75-77`, `ComposterBlock.java:231-233`,
+/// `HopperBlock.java:55-60, 78-80`, `ScaffoldingBlock.java:67-69`).
+pub fn vanilla_block_state_interaction_boxes(state_id: i32) -> &'static [CollisionBox] {
+    match crate::block_state_types::vanilla_block_state_block_type_id(state_id) {
+        Some(
+            crate::block_types::VANILLA_BLOCK_CAULDRON_ID
+            | crate::block_types::VANILLA_BLOCK_WATER_CAULDRON_ID
+            | crate::block_types::VANILLA_BLOCK_LAVA_CAULDRON_ID
+            | crate::block_types::VANILLA_BLOCK_POWDER_SNOW_CAULDRON_ID,
+        ) => &CAULDRON_INTERACTION_BOXES,
+        Some(
+            crate::block_types::VANILLA_BLOCK_COMPOSTER_ID
+            | crate::block_types::VANILLA_BLOCK_SCAFFOLDING_ID,
+        ) => &FULL_BLOCK_INTERACTION_BOXES,
+        Some(crate::block_types::VANILLA_BLOCK_HOPPER_ID) => {
+            match crate::block_state_types::vanilla_block_state_property(state_id, "facing") {
+                Some("north") => &HOPPER_NORTH_INTERACTION_BOXES,
+                Some("south") => &HOPPER_SOUTH_INTERACTION_BOXES,
+                Some("west") => &HOPPER_WEST_INTERACTION_BOXES,
+                Some("east") => &HOPPER_EAST_INTERACTION_BOXES,
+                _ => &HOPPER_DOWN_INTERACTION_BOXES,
+            }
+        }
+        _ => &[],
+    }
+}
+
+/// `BlockGetter.clipWithInteractionOverride` (`BlockGetter.java:82-94`):
+/// replaces only the hit face when `interaction_boxes` is struck closer to `from`.
+pub fn apply_interaction_face_override<B: CollisionBounds>(
+    mut hit: RayClipHit,
+    interaction_boxes: &[B],
+    from: [f64; 3],
+    to: [f64; 3],
+) -> RayClipHit {
+    if !interaction_boxes.is_empty() {
+        if let Some(override_hit) = shape_clip(interaction_boxes, from, to, hit.pos) {
+            if vec3_distance_sqr(from, override_hit.location)
+                < vec3_distance_sqr(from, hit.location)
+            {
+                hit.face = override_hit.face;
+            }
+        }
+    }
+    hit
+}
+
+#[derive(Clone, Copy)]
+struct RayClipSegment {
+    from: [f64; 3],
+    diff: [f64; 3],
+    test_point: [f64; 3],
+}
+
+impl RayClipSegment {
+    #[inline]
+    fn new(from: [f64; 3], to: [f64; 3]) -> Option<Self> {
+        let diff = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        if from.iter().chain(to.iter()).any(|value| !value.is_finite())
+            || !vec3_length_sqr(diff).is_finite()
+            || vec3_length_sqr(diff) < COLLISION_EPSILON
+        {
+            return None;
+        }
+        let test_point = [
+            from[0] + diff[0] * 0.001,
+            from[1] + diff[1] * 0.001,
+            from[2] + diff[2] * 0.001,
+        ];
+        Some(Self {
+            from,
+            diff,
+            test_point,
+        })
+    }
+}
+
+#[inline]
+fn shape_clip_validated<B: CollisionBounds>(
+    boxes: &[B],
+    segment: &RayClipSegment,
+    pos: [i32; 3],
+) -> Option<RayClipHit> {
+    if boxes.is_empty() {
+        return None;
+    }
+    let local = [
+        segment.test_point[0] - f64::from(pos[0]),
+        segment.test_point[1] - f64::from(pos[1]),
+        segment.test_point[2] - f64::from(pos[2]),
+    ];
+    // `DiscreteVoxelShape.java:66-72`: coordinate cell is half-open on its upper faces.
+    if boxes
+        .iter()
+        .any(|shape| shape.to_collision_box().contains_half_open(local))
+    {
+        return Some(RayClipHit {
+            pos,
+            face: approximate_nearest_face(segment.diff).opposite(),
+            location: segment.test_point,
+        });
+    }
+    let mut scale = 1.0;
+    let mut face = None;
+    let offset = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
+    for shape in boxes {
+        clip_box_faces(
+            shape.to_collision_box().moved(offset),
+            segment.from,
+            &mut scale,
+            &mut face,
+            segment.diff,
+        );
+    }
+    let hit_face = face?;
+    Some(RayClipHit {
+        pos,
+        face: hit_face,
+        location: [
+            segment.from[0] + segment.diff[0] * scale,
+            segment.from[1] + segment.diff[1] * scale,
+            segment.from[2] + segment.diff[2] * scale,
+        ],
+    })
+}
+
 /// `VoxelShape.clip` (`VoxelShape.java:158-177`; `AABB.java:310-327`) for block-local boxes.
 pub fn shape_clip<B: CollisionBounds>(
     boxes: &[B],
@@ -882,56 +1050,8 @@ pub fn shape_clip<B: CollisionBounds>(
     {
         return None;
     }
-    let diff = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-    if from.iter().chain(to.iter()).any(|value| !value.is_finite())
-        || !vec3_length_sqr(diff).is_finite()
-        || vec3_length_sqr(diff) < COLLISION_EPSILON
-    {
-        return None;
-    }
-    let test_point = [
-        from[0] + diff[0] * 0.001,
-        from[1] + diff[1] * 0.001,
-        from[2] + diff[2] * 0.001,
-    ];
-    let local = [
-        test_point[0] - f64::from(pos[0]),
-        test_point[1] - f64::from(pos[1]),
-        test_point[2] - f64::from(pos[2]),
-    ];
-    // `DiscreteVoxelShape.java:66-72`: coordinate cell is half-open on its upper faces.
-    if boxes
-        .iter()
-        .any(|shape| shape.to_collision_box().contains_half_open(local))
-    {
-        return Some(RayClipHit {
-            pos,
-            face: approximate_nearest_face(diff).opposite(),
-            location: test_point,
-        });
-    }
-    let mut scale = 1.0;
-    let mut face = None;
-    let offset = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
-    for shape in boxes {
-        clip_box_faces(
-            shape.to_collision_box().moved(offset),
-            from,
-            &mut scale,
-            &mut face,
-            diff,
-        );
-    }
-    let hit_face = face?;
-    Some(RayClipHit {
-        pos,
-        face: hit_face,
-        location: [
-            from[0] + diff[0] * scale,
-            from[1] + diff[1] * scale,
-            from[2] + diff[2] * scale,
-        ],
-    })
+    let segment = RayClipSegment::new(from, to)?;
+    shape_clip_validated(boxes, &segment, pos)
 }
 
 /// `BlockGetter.clip` / `traverseBlocks` (`BlockGetter.java:63-80, 103-171`).
@@ -950,6 +1070,7 @@ where
     if from == to {
         return Some(None);
     }
+    let segment = RayClipSegment::new(from, to);
     let nudged_from: [f64; 3] =
         std::array::from_fn(|axis| ray_lerp(-COLLISION_EPSILON, from[axis], to[axis]));
     let nudged_to: [f64; 3] =
@@ -1003,8 +1124,13 @@ where
         {
             return None;
         }
-        let block_hit = shape_clip(block_boxes, from, to, current);
-        let fluid_hit = fluid.and_then(|shape| shape_clip(&[shape], from, to, current));
+        let block_hit = segment
+            .as_ref()
+            .and_then(|seg| shape_clip_validated(block_boxes, seg, current));
+        let fluid_hit = match (segment.as_ref(), fluid) {
+            (Some(seg), Some(shape)) => shape_clip_validated(&[shape], seg, current),
+            _ => None,
+        };
         let block_distance =
             block_hit.map_or(f64::MAX, |hit| vec3_distance_sqr(from, hit.location));
         let fluid_distance =
@@ -1081,5 +1207,64 @@ mod tests {
         let scale =
             segment_box_entry_scale(CollisionBox::UNIT_CUBE, [-1.0, 0.5, 0.5], [1.0, 0.5, 0.5]);
         assert_eq!(scale, Some(0.5));
+    }
+
+    #[test]
+    fn interaction_shape_override_replaces_face_for_hopper_cavity_and_preserves_location() {
+        use crate::block_state_types::{
+            vanilla_block_default_state_id, vanilla_block_state_static_outline_shape,
+            vanilla_block_state_with_property,
+        };
+        use crate::block_types::{
+            VANILLA_BLOCK_CAULDRON_ID, VANILLA_BLOCK_COMPOSTER_ID, VANILLA_BLOCK_HOPPER_ID,
+            VANILLA_BLOCK_SCAFFOLDING_ID, VANILLA_BLOCK_STONE_ID,
+        };
+
+        let hopper_down = vanilla_block_default_state_id(VANILLA_BLOCK_HOPPER_ID).unwrap();
+        let outline: Vec<_> = vanilla_block_state_static_outline_shape(hopper_down)
+            .unwrap()
+            .boxes()
+            .collect();
+        let interaction = vanilla_block_state_interaction_boxes(hopper_down);
+        assert_eq!(interaction.len(), 1);
+
+        // Ray passes through top opening at (0.8, 1.0, 0.5) and hits inner east wall at (0.875, 0.8125, 0.5).
+        let from = [0.76, 1.1, 0.5];
+        let to = [0.95, 0.625, 0.5];
+        let raw_hit = shape_clip(&outline, from, to, [0, 0, 0]).unwrap();
+        assert_eq!(raw_hit.face, BlockFace::West);
+        assert!((raw_hit.location[0] - 0.875).abs() < 1e-12);
+        assert!((raw_hit.location[1] - 0.8125).abs() < 1e-12);
+
+        let overridden = apply_interaction_face_override(raw_hit, interaction, from, to);
+        assert_eq!(overridden.face, BlockFace::Up);
+        assert_eq!(overridden.location, raw_hit.location);
+        assert_eq!(overridden.pos, raw_hit.pos);
+
+        let hopper_east =
+            vanilla_block_state_with_property(hopper_down, "facing", "east").unwrap();
+        assert_eq!(vanilla_block_state_interaction_boxes(hopper_east).len(), 2);
+        assert_eq!(
+            vanilla_block_state_interaction_boxes(
+                vanilla_block_default_state_id(VANILLA_BLOCK_CAULDRON_ID).unwrap()
+            ),
+            &CAULDRON_INTERACTION_BOXES
+        );
+        assert_eq!(
+            vanilla_block_state_interaction_boxes(
+                vanilla_block_default_state_id(VANILLA_BLOCK_COMPOSTER_ID).unwrap()
+            ),
+            &FULL_BLOCK_INTERACTION_BOXES
+        );
+        assert_eq!(
+            vanilla_block_state_interaction_boxes(
+                vanilla_block_default_state_id(VANILLA_BLOCK_SCAFFOLDING_ID).unwrap()
+            ),
+            &FULL_BLOCK_INTERACTION_BOXES
+        );
+        assert!(vanilla_block_state_interaction_boxes(
+            vanilla_block_default_state_id(VANILLA_BLOCK_STONE_ID).unwrap()
+        )
+        .is_empty());
     }
 }
