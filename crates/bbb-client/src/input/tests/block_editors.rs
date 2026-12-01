@@ -1812,6 +1812,64 @@ fn structure_block_and_test_instance_actions_work_with_keyboard_only() {
             .include_entities,
         before_structure_entities
     );
+
+    // Load mode with 90° selected: clicking 0° keeps focus on the now-inactive
+    // 0° button instead of moving onto 90°, so Space is a no-op and Enter
+    // confirms UpdateData with 0° selected (`AbstractButton.java:61-71`).
+    assert!(open_block_editor(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        pos
+    ));
+    assert_eq!(
+        input.structure_block_editor_hud_state().unwrap().mode,
+        StructureBlockMode::Load
+    );
+    assert_eq!(
+        input.structure_block_editor_hud_state().unwrap().rotation,
+        StructureBlockRotation::Clockwise90
+    );
+    assert!(click_structure_block_editor(
+        &mut input,
+        &mut counters,
+        &commands,
+        structure_layout.rotations[0],
+    ));
+    assert_eq!(
+        input.structure_block_editor_hud_state().unwrap().rotation,
+        StructureBlockRotation::None
+    );
+    assert_eq!(
+        input.screen.structure_block().unwrap().focus,
+        StructureFocus::Rotation0
+    );
+    input.handle_structure_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Space,
+        true,
+        &mut None,
+    );
+    assert!(input.structure_block_editor_is_active());
+    assert_eq!(
+        input.structure_block_editor_hud_state().unwrap().rotation,
+        StructureBlockRotation::None
+    );
+    input.handle_structure_block_editor_key(
+        &mut counters,
+        &commands,
+        KeyCode::Enter,
+        true,
+        &mut None,
+    );
+    assert!(!input.structure_block_editor_is_active());
+    let NetCommand::SetStructureBlock(packet) = rx.try_recv().unwrap() else {
+        panic!("expected SetStructureBlock");
+    };
+    assert_eq!(packet.update, StructureBlockUpdateKind::UpdateData);
+    assert_eq!(packet.rotation, StructureBlockRotation::None);
 }
 
 #[test]

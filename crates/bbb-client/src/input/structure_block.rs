@@ -167,6 +167,75 @@ impl StructureBlockEditorInputState {
         }
     }
 
+    fn control_is_active(&self, focus: StructureBlockEditorFocus) -> bool {
+        self.visible_focuses().contains(&focus)
+    }
+
+    fn all_mode_focuses(&self) -> &'static [StructureBlockEditorFocus] {
+        use StructureBlockEditorFocus as Focus;
+        match self.mode {
+            StructureBlockMode::Save => &[
+                Focus::Name,
+                Focus::OffsetX,
+                Focus::OffsetY,
+                Focus::OffsetZ,
+                Focus::SizeX,
+                Focus::SizeY,
+                Focus::SizeZ,
+                Focus::ShowAir,
+                Focus::DetectSize,
+                Focus::IncludeEntities,
+                Focus::Mode,
+                Focus::Save,
+                Focus::Done,
+                Focus::Cancel,
+            ],
+            StructureBlockMode::Load => &[
+                Focus::Name,
+                Focus::OffsetX,
+                Focus::OffsetY,
+                Focus::OffsetZ,
+                Focus::Integrity,
+                Focus::Seed,
+                Focus::ShowBoundingBox,
+                Focus::Strict,
+                Focus::IncludeEntities,
+                Focus::Mode,
+                Focus::Rotation0,
+                Focus::Rotation90,
+                Focus::Rotation180,
+                Focus::Rotation270,
+                Focus::Mirror,
+                Focus::Load,
+                Focus::Done,
+                Focus::Cancel,
+            ],
+            StructureBlockMode::Corner => &[Focus::Name, Focus::Mode, Focus::Done, Focus::Cancel],
+            StructureBlockMode::Data => &[Focus::Data, Focus::Mode, Focus::Done, Focus::Cancel],
+        }
+    }
+
+    fn cycle_focus(&mut self, reverse: bool) {
+        let all = self.all_mode_focuses();
+        let active = self.visible_focuses();
+        let len = all.len();
+        let start = all
+            .iter()
+            .position(|focus| *focus == self.focus)
+            .unwrap_or(0);
+        for step in 1..=len {
+            let candidate = all[if reverse {
+                (start + len - step) % len
+            } else {
+                (start + step) % len
+            }];
+            if active.contains(&candidate) {
+                self.focus = candidate;
+                return;
+            }
+        }
+    }
+
     fn ensure_visible_focus(&mut self) {
         let focuses = self.visible_focuses();
         if !focuses.contains(&self.focus) {
@@ -330,15 +399,17 @@ impl ClientInputState {
         }
         let alt_down = self.alt_down();
         let modifiers = self.text_field_modifiers();
-        let focused = self
-            .screen
-            .structure_block()
-            .expect("checked editor")
-            .focus;
-        // Vanilla `StructureBlockEditScreen.keyPressed` (`StructureBlockEditScreen.java:404-413`):
-        // focused buttons consume Enter/Space via `super.keyPressed`; text fields
-        // leave Enter to fall through to `onDone()`.
+        let (focused, focused_active) = {
+            let editor = self.screen.structure_block().expect("checked editor");
+            (editor.focus, editor.control_is_active(editor.focus))
+        };
+        // Vanilla `AbstractButton.keyPressed` (`AbstractButton.java:61-71`) +
+        // `StructureBlockEditScreen.keyPressed` (`StructureBlockEditScreen.java:404-413`):
+        // active focused buttons consume Enter/Space; inactive buttons (such as a
+        // newly selected rotation button) and text fields return false so Enter
+        // falls through to `onDone()`.
         if focused.field_index().is_none()
+            && focused_active
             && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
         {
             self.activate_structure_block_control(counters, net_commands, focused, alt_down);
@@ -354,16 +425,7 @@ impl ClientInputState {
         }
         let editor = self.screen.structure_block_mut().expect("checked editor");
         if code == KeyCode::Tab {
-            let focuses = editor.visible_focuses();
-            let index = focuses
-                .iter()
-                .position(|focus| *focus == editor.focus)
-                .unwrap_or(0);
-            editor.focus = focuses[if modifiers.shift {
-                index.checked_sub(1).unwrap_or(focuses.len() - 1)
-            } else {
-                (index + 1) % focuses.len()
-            }];
+            editor.cycle_focus(modifiers.shift);
             if let Some(field) = editor.field_mut() {
                 field.focus();
             }
@@ -515,26 +577,16 @@ impl ClientInputState {
             Focus::Rotation0 | Focus::Rotation90 | Focus::Rotation180 | Focus::Rotation270
                 if editor.mode == StructureBlockMode::Load =>
             {
-                let next_rotation = match control {
+                // Keep focus on the clicked/activated rotation button once it
+                // becomes inactive (`AbstractButton.java:61-63`), matching
+                // `StructureBlockEditScreen` + `ContainerEventHandler.mouseClicked`.
+                editor.rotation = match control {
                     Focus::Rotation0 => StructureBlockRotation::None,
                     Focus::Rotation90 => StructureBlockRotation::Clockwise90,
                     Focus::Rotation180 => StructureBlockRotation::Clockwise180,
                     Focus::Rotation270 => StructureBlockRotation::Counterclockwise90,
                     _ => unreachable!(),
                 };
-                if editor.rotation != next_rotation {
-                    let was_focused = editor.focus == control;
-                    let old_focuses = editor.visible_focuses();
-                    let old_index = old_focuses
-                        .iter()
-                        .position(|item| *item == control)
-                        .unwrap_or(0);
-                    editor.rotation = next_rotation;
-                    if was_focused {
-                        let new_focuses = editor.visible_focuses();
-                        editor.focus = new_focuses[old_index.min(new_focuses.len() - 1)];
-                    }
-                }
             }
             Focus::IncludeEntities
                 if matches!(
