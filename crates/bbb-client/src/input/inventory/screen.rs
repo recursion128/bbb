@@ -56,7 +56,15 @@ pub(crate) struct ContainerInputState {
     pub(in crate::input) recipe_book_search_suppress_open_key_commit: bool,
     pub(in crate::input) recipe_book_presentation: super::RecipeBookPresentationState,
     pub(in crate::input) recipe_book_overlay: Option<RecipeBookOverlayHudState>,
+    /// Ordered concrete recipe IDs snapshotted when the variant chooser opened
+    /// (`OverlayRecipeComponent.java:88-101`).
+    pub(in crate::input) recipe_book_overlay_recipe_ids: Vec<i32>,
     pub(in crate::input) recipe_book_last_placed_recipe: Option<(i32, i32)>,
+    /// Last recipe selected in the recipe book (`RecipeBookComponent.lastRecipe`),
+    /// retained across crafting-slot edits so Space/Enter can repeat it
+    /// (`RecipeBookComponent.java:443-445`).
+    pub(in crate::input) recipe_book_last_selected_recipe: Option<(i32, i32)>,
+    pub(in crate::input) last_surface_size: Option<winit::dpi::PhysicalSize<u32>>,
     pub(in crate::input) merchant_trade_scrolling: bool,
     pub(in crate::input) merchant_focused_trade_row: Option<i32>,
 }
@@ -210,6 +218,7 @@ impl ContainerInputState {
         self.recipe_book_search_focused = false;
         self.recipe_book_search_suppress_open_key_commit = false;
         self.recipe_book_overlay = None;
+        self.recipe_book_overlay_recipe_ids.clear();
         self.recipe_book_last_placed_recipe = None;
     }
 }
@@ -402,6 +411,12 @@ impl ClientInputState {
         self.screen
             .container()
             .and_then(|state| state.recipe_book_overlay)
+    }
+
+    pub(crate) fn recipe_book_overlay_recipe_ids(&self) -> &[i32] {
+        self.screen
+            .container()
+            .map_or(&[], |state| state.recipe_book_overlay_recipe_ids.as_slice())
     }
 }
 

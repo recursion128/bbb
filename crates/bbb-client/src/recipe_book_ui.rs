@@ -82,7 +82,9 @@ impl RecipeBookCacheKind {
     fn available_items_fingerprint(self, world: &WorldStore) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for slot in &world.inventory().player_slots {
-            if (PLAYER_INVENTORY_SLOT_START..PLAYER_INVENTORY_SLOT_END).contains(&slot.slot) {
+            if (PLAYER_INVENTORY_SLOT_START..PLAYER_INVENTORY_SLOT_END).contains(&slot.slot)
+                && item_stack_is_usable_for_crafting(world, &slot.item)
+            {
                 if let (Some(item_id), count) = (slot.item.item_id, slot.item.count) {
                     if count > 0 {
                         slot.slot.hash(&mut hasher);
@@ -682,7 +684,6 @@ fn cached_recipe_book_collections<'a>(
                     world,
                     book_kind,
                     category_id,
-                    only_craftable,
                     &available_items,
                     item_tag_entries,
                     &mut collections,
@@ -719,6 +720,30 @@ fn cached_recipe_book_collections<'a>(
                         #[cfg(test)]
                         search_entry_builds,
                     )
+                });
+            }
+            // Vanilla `RecipeBookComponent.updateCollections` (`RecipeBookComponent.java:232-249`):
+            // search runs over full collections before filtering to craftable groups/entries.
+            if only_craftable {
+                collections.retain_mut(|collection| {
+                    if !collection.has_craftable {
+                        return false;
+                    }
+                    let mut filtered_ids = Vec::with_capacity(collection.entry_ids.len());
+                    let mut filtered_craftable = Vec::with_capacity(collection.entry_ids.len());
+                    for (&entry_id, &craftable) in collection
+                        .entry_ids
+                        .iter()
+                        .zip(&collection.craftable_entries)
+                    {
+                        if craftable {
+                            filtered_ids.push(entry_id);
+                            filtered_craftable.push(true);
+                        }
+                    }
+                    collection.entry_ids = filtered_ids;
+                    collection.craftable_entries = filtered_craftable;
+                    !collection.entry_ids.is_empty()
                 });
             }
             cache.collections = collections;
@@ -1088,7 +1113,6 @@ fn push_cached_category_collections(
     world: &WorldStore,
     book_kind: RecipeBookCacheKind,
     category_id: i32,
-    only_craftable: bool,
     available_items: &BTreeMap<i32, i32>,
     item_tag_entries: Option<&BTreeMap<String, Vec<i32>>>,
     collections: &mut Vec<CachedRecipeBookCollection>,
@@ -1099,9 +1123,6 @@ fn push_cached_category_collections(
             continue;
         }
         let craftable = recipe_book_entry_is_craftable(entry, available_items, item_tag_entries);
-        if only_craftable && !craftable {
-            continue;
-        }
         if let Some(group_id) = entry.group {
             if let Some(index) = group_indexes.get(&group_id).copied() {
                 collections[index].entry_ids.push(entry.id.index);
@@ -1205,7 +1226,7 @@ fn player_inventory_item_counts(world: &WorldStore) -> BTreeMap<i32, i32> {
     let mut counts = BTreeMap::new();
     for slot in &world.inventory().player_slots {
         if (PLAYER_INVENTORY_SLOT_START..PLAYER_INVENTORY_SLOT_END).contains(&slot.slot) {
-            add_item_stack_count(&mut counts, &slot.item);
+            add_item_stack_count(world, &mut counts, &slot.item);
         }
     }
     counts
@@ -1220,7 +1241,7 @@ fn add_container_slot_range_counts(
 ) {
     for slot in start..end {
         if let Some(row) = world.inventory().container_slot(container, slot) {
-            add_item_stack_count(counts, row.item);
+            add_item_stack_count(world, counts, row.item);
         }
     }
 }
@@ -1234,18 +1255,47 @@ fn hash_container_slot_range(
 ) {
     for slot in start..end {
         if let Some(row) = world.inventory().container_slot(container, slot) {
-            if let (Some(item_id), count) = (row.item.item_id, row.item.count) {
-                if count > 0 {
-                    slot.hash(hasher);
-                    item_id.hash(hasher);
-                    count.hash(hasher);
+            if item_stack_is_usable_for_crafting(world, row.item) {
+                if let (Some(item_id), count) = (row.item.item_id, row.item.count) {
+                    if count > 0 {
+                        slot.hash(hasher);
+                        item_id.hash(hasher);
+                        count.hash(hasher);
+                    }
                 }
             }
         }
     }
 }
 
-fn add_item_stack_count(counts: &mut BTreeMap<i32, i32>, stack: &ItemStackSummary) {
+/// Vanilla `Inventory.isUsableForCrafting` (`Inventory.java:144-146`),
+/// `ItemStack.isDamaged` (`ItemStack.java:421-423`), and `ItemStack.isEnchanted`
+/// (`ItemStack.java:999-1001`): damaged, enchanted, or custom-named stacks are
+/// excluded from recipe-book ingredient counts.
+fn item_stack_is_usable_for_crafting(world: &WorldStore, stack: &ItemStackSummary) -> bool {
+    let effective = world.effective_item_stack(stack);
+    let patch = &effective.component_patch;
+    let is_damaged = bbb_client_world::ItemProfiles::damage_state(
+        Some(world.item_profiles()),
+        stack.item_id,
+        &stack.component_patch,
+    )
+    .is_some_and(|(damage, _)| damage > 0);
+    let is_enchanted = !patch.enchantments.is_empty();
+    let has_custom_name = patch.custom_name.is_some()
+        || patch.custom_name_styled.is_some()
+        || patch.custom_name_nbt.is_some();
+    !is_damaged && !is_enchanted && !has_custom_name
+}
+
+fn add_item_stack_count(
+    world: &WorldStore,
+    counts: &mut BTreeMap<i32, i32>,
+    stack: &ItemStackSummary,
+) {
+    if !item_stack_is_usable_for_crafting(world, stack) {
+        return;
+    }
     let (Some(item_id), count) = (stack.item_id, stack.count) else {
         return;
     };
@@ -1254,6 +1304,71 @@ fn add_item_stack_count(counts: &mut BTreeMap<i32, i32>, stack: &ItemStackSummar
     }
     let entry = counts.entry(item_id).or_default();
     *entry = entry.saturating_add(count);
+}
+
+/// Resolves snapshotted overlay recipe IDs in their captured opening order
+/// (`OverlayRecipeComponent.java:88-101`) with live craftability.
+pub(crate) fn recipe_book_overlay_entries_from_recipe_ids<'a>(
+    world: &'a WorldStore,
+    crafting_grid: Option<RecipeBookCraftingGrid>,
+    furnace_family: Option<RecipeBookFurnaceFamily>,
+    recipe_ids: &[i32],
+    partial_tick: f32,
+) -> Vec<RecipeBookOverlayEntry<'a>> {
+    let book_kind = match (crafting_grid, furnace_family) {
+        (Some(grid), _) => RecipeBookCacheKind::Crafting(grid),
+        (None, Some(family)) => RecipeBookCacheKind::Furnace(family),
+        (None, None) => return Vec::new(),
+    };
+    let available_items = book_kind.available_item_counts(world);
+    let item_tag_entries = world
+        .registry_tags("minecraft:item")
+        .map(|registry| &registry.tags);
+    let slot_select_index = recipe_book_slot_select_index(world, partial_tick);
+    let known = &world.recipe_book().known;
+    let content_registry = world.content_registry().as_ref();
+    recipe_ids
+        .iter()
+        .filter_map(|recipe_id| {
+            let entry = known.get(recipe_id)?;
+            let craftable =
+                recipe_book_entry_is_craftable(entry, &available_items, item_tag_entries);
+            Some(RecipeBookOverlayEntry {
+                recipe_index: entry.id.index,
+                items: recipe_book_overlay_items_for_entry(
+                    entry,
+                    item_tag_entries,
+                    slot_select_index,
+                    content_registry,
+                ),
+                craftable,
+            })
+        })
+        .collect()
+}
+
+/// Evaluates whether a known recipe ID is currently craftable for the given book.
+pub(crate) fn recipe_book_recipe_is_craftable(
+    world: &WorldStore,
+    crafting_grid: Option<RecipeBookCraftingGrid>,
+    furnace_family: Option<RecipeBookFurnaceFamily>,
+    recipe_id: i32,
+) -> Option<bool> {
+    let book_kind = match (crafting_grid, furnace_family) {
+        (Some(grid), _) => RecipeBookCacheKind::Crafting(grid),
+        (None, Some(family)) => RecipeBookCacheKind::Furnace(family),
+        (None, None) => return None,
+    };
+    let entry = world.recipe_book().known.get(&recipe_id)?;
+    let available_items = book_kind.available_item_counts(world);
+    let item_tag_entries = world
+        .registry_tags("minecraft:item")
+        .map(|registry| &registry.tags);
+    Some(recipe_book_entry_is_craftable(
+        entry,
+        &available_items,
+        item_tag_entries,
+    ))
 }
 
 fn recipe_book_entry_is_craftable(
@@ -1554,15 +1669,102 @@ mod tests {
         assert!(recipe_book_can_satisfy_ingredients(&deep, &[4_096]));
 
         // `add_item_stack_count` saturates instead of overflowing `i32`.
+        let world = WorldStore::new();
         let mut counts = BTreeMap::new();
         let stack = ItemStackSummary {
             item_id: Some(1),
             count: i32::MAX,
             component_patch: DataComponentPatchSummary::default().into(),
         };
-        add_item_stack_count(&mut counts, &stack);
-        add_item_stack_count(&mut counts, &stack);
+        add_item_stack_count(&world, &mut counts, &stack);
+        add_item_stack_count(&world, &mut counts, &stack);
         assert_eq!(counts.get(&1), Some(&i32::MAX));
+    }
+
+    #[test]
+    fn recipe_book_excludes_damaged_enchanted_and_custom_named_ingredients_and_invalidates_cache() {
+        let mut world = WorldStore::new();
+        world.apply_recipe_book_add(RecipeBookAdd {
+            replace: true,
+            entries: vec![test_crafting_entry(
+                20,
+                VANILLA_RECIPE_BOOK_CATEGORY_CRAFTING_MISC_ID,
+                bbb_protocol::item_types::VANILLA_ITEM_STICK_ID,
+                bbb_protocol::item_types::VANILLA_ITEM_WOODEN_PICKAXE_ID,
+            )],
+        });
+        let grid = RecipeBookCraftingGrid {
+            width: 2,
+            height: 2,
+        };
+
+        // Undamaged, unenchanted, unnamed pickaxe is usable for crafting.
+        world.apply_set_player_inventory(SetPlayerInventory {
+            slot: 0,
+            item: ItemStackSummary {
+                item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_WOODEN_PICKAXE_ID),
+                count: 1,
+                component_patch: DataComponentPatchSummary::default().into(),
+            },
+        });
+        assert!(
+            crafting_recipe_book_collections(&world, grid, 0, false, "", None)[0].has_craftable()
+        );
+
+        // Damaged stack is excluded and invalidates the UI cache.
+        world.apply_set_player_inventory(SetPlayerInventory {
+            slot: 0,
+            item: ItemStackSummary {
+                item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_WOODEN_PICKAXE_ID),
+                count: 1,
+                component_patch: DataComponentPatchSummary {
+                    damage: Some(1),
+                    max_damage: Some(59),
+                    ..DataComponentPatchSummary::default()
+                }
+                .into(),
+            },
+        });
+        assert!(
+            !crafting_recipe_book_collections(&world, grid, 0, false, "", None)[0].has_craftable()
+        );
+
+        // Enchanted stack is excluded.
+        world.apply_set_player_inventory(SetPlayerInventory {
+            slot: 0,
+            item: ItemStackSummary {
+                item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_WOODEN_PICKAXE_ID),
+                count: 1,
+                component_patch: DataComponentPatchSummary {
+                    enchantments: vec![bbb_protocol::packets::ItemEnchantmentSummary {
+                        holder_id: 1,
+                        level: 1,
+                    }],
+                    ..DataComponentPatchSummary::default()
+                }
+                .into(),
+            },
+        });
+        assert!(
+            !crafting_recipe_book_collections(&world, grid, 0, false, "", None)[0].has_craftable()
+        );
+
+        // Custom-named stack is excluded.
+        world.apply_set_player_inventory(SetPlayerInventory {
+            slot: 0,
+            item: ItemStackSummary {
+                item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_WOODEN_PICKAXE_ID),
+                count: 1,
+                component_patch: DataComponentPatchSummary {
+                    custom_name: Some("Lucky Pick".to_string()),
+                    ..DataComponentPatchSummary::default()
+                }
+                .into(),
+            },
+        });
+        assert!(
+            !crafting_recipe_book_collections(&world, grid, 0, false, "", None)[0].has_craftable()
+        );
     }
 
     #[test]

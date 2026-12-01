@@ -572,6 +572,7 @@ fn scaled_recipe_book_button_child_position(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hud_recipe_book_overlay_layers(
     world: &WorldStore,
     item_runtime: Option<&NativeItemRuntime>,
@@ -580,6 +581,7 @@ pub(super) fn hud_recipe_book_overlay_layers(
     pages: &RecipeBookPageHudState,
     search: &RecipeBookSearchHudState,
     overlay: Option<RecipeBookOverlayHudState>,
+    overlay_recipe_ids: &[i32],
     cursor_position: Option<(i32, i32)>,
     partial_tick: f32,
 ) -> Vec<HudInventoryBackgroundLayer> {
@@ -591,6 +593,7 @@ pub(super) fn hud_recipe_book_overlay_layers(
         pages,
         search,
         overlay,
+        overlay_recipe_ids,
         partial_tick,
     ) else {
         return Vec::new();
@@ -648,6 +651,7 @@ pub(super) fn hud_recipe_book_overlay_icon_items(
     pages: &RecipeBookPageHudState,
     search: &RecipeBookSearchHudState,
     overlay: Option<RecipeBookOverlayHudState>,
+    overlay_recipe_ids: &[i32],
     keybind_context: ItemModelKeybindContext,
     partial_tick: f32,
 ) -> Vec<HudInventoryItem> {
@@ -663,6 +667,7 @@ pub(super) fn hud_recipe_book_overlay_icon_items(
         pages,
         search,
         overlay,
+        overlay_recipe_ids,
         partial_tick,
     ) else {
         return Vec::new();
@@ -712,6 +717,7 @@ fn hud_recipe_book_overlay_entries<'a>(
     pages: &RecipeBookPageHudState,
     search: &RecipeBookSearchHudState,
     overlay: Option<RecipeBookOverlayHudState>,
+    overlay_recipe_ids: &[i32],
     partial_tick: f32,
 ) -> Option<(RecipeBookOverlayHudState, Vec<RecipeBookOverlayEntry<'a>>)> {
     let overlay = overlay?;
@@ -724,14 +730,25 @@ fn hud_recipe_book_overlay_entries<'a>(
     if recipe_book_selected_page_index(background, pages)? != overlay.page_index {
         return None;
     }
-    let collections = hud_recipe_book_collections(world, item_runtime, background, tabs, search)?;
-    let page = clamped_recipe_book_page(overlay.page_index, collections.len());
-    let collection_index = page * RECIPE_BOOK_ITEMS_PER_PAGE + overlay.button_index;
-    let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
-    let entries = collections.get(collection_index)?.overlay_entries(
-        item_tag_entries,
-        recipe_book_slot_select_index(world, partial_tick),
-    );
+    let entries = if !overlay_recipe_ids.is_empty() {
+        crate::recipe_book_ui::recipe_book_overlay_entries_from_recipe_ids(
+            world,
+            recipe_book_crafting_grid_for_background(background),
+            recipe_book_furnace_family_for_background(background),
+            overlay_recipe_ids,
+            partial_tick,
+        )
+    } else {
+        let collections =
+            hud_recipe_book_collections(world, item_runtime, background, tabs, search)?;
+        let page = clamped_recipe_book_page(overlay.page_index, collections.len());
+        let collection_index = page * RECIPE_BOOK_ITEMS_PER_PAGE + overlay.button_index;
+        let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
+        collections.get(collection_index)?.overlay_entries(
+            item_tag_entries,
+            recipe_book_slot_select_index(world, partial_tick),
+        )
+    };
     (entries.len() > 1).then_some((overlay, entries))
 }
 

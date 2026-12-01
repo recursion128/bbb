@@ -291,6 +291,7 @@ pub(crate) fn handle_inventory_cursor_moved(
     {
         return false;
     }
+    input.container_mut().last_surface_size = Some(surface_size);
     input.inventory_cursor_position =
         inventory_screen_cursor_position(world, cursor_position, surface_size);
 
@@ -393,6 +394,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
                     .handle_primary_press(&snapshot, visible_item_count);
             }
             (MouseButton::Left, ElementState::Released) => {
+                let shift_down = input.shift_down();
                 input.screen.creative_mut().unwrap().handle_action_release(
                     world,
                     counters,
@@ -400,6 +402,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
                     item_runtime,
                     &snapshot,
                     button_num,
+                    shift_down,
                 );
                 input
                     .screen
@@ -408,6 +411,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
                     .handle_primary_release(&snapshot);
             }
             (_, ElementState::Released) => {
+                let shift_down = input.shift_down();
                 input.screen.creative_mut().unwrap().handle_action_release(
                     world,
                     counters,
@@ -415,6 +419,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
                     item_runtime,
                     &snapshot,
                     button_num,
+                    shift_down,
                 );
             }
             _ => {}
@@ -440,6 +445,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
     let Some(layout) = inventory_screen_layout_for_surface(world, surface_size) else {
         return false;
     };
+    input.container_mut().last_surface_size = Some(surface_size);
     input.inventory_cursor_position =
         inventory_screen_cursor_position(world, cursor_position, surface_size);
     let button_num = match button {
@@ -534,6 +540,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         input.container_mut().inventory_last_click_button_num = None;
         input.container_mut().inventory_last_click_at = None;
         input.container_mut().recipe_book_overlay = None;
+        input.container_mut().recipe_book_overlay_recipe_ids.clear();
         local_inventory_clear_quick_craft(input);
         return true;
     }
@@ -592,6 +599,8 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         input.container_mut().inventory_last_click_slot = None;
         input.container_mut().inventory_last_click_button_num = None;
         input.container_mut().inventory_last_click_at = None;
+        input.container_mut().recipe_book_overlay = None;
+        input.container_mut().recipe_book_overlay_recipe_ids.clear();
         local_inventory_clear_quick_craft(input);
         return true;
     }
@@ -600,6 +609,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         input.container_mut().inventory_last_click_button_num = None;
         input.container_mut().inventory_last_click_at = None;
         input.container_mut().recipe_book_overlay = None;
+        input.container_mut().recipe_book_overlay_recipe_ids.clear();
         input.container_mut().recipe_book_search_focused = false;
         input
             .container_mut()
@@ -844,7 +854,7 @@ fn maybe_focus_recipe_book_search(
 
     input.container_mut().recipe_book_search_focused = true;
     input.container_mut().recipe_book_search.focus();
-    input.container_mut().recipe_book_overlay = None;
+    clear_recipe_book_overlay(input);
     let end = input.container_mut().recipe_book_search.value().len();
     input
         .container_mut()
@@ -854,6 +864,12 @@ fn maybe_focus_recipe_book_search(
         .container_mut()
         .recipe_book_search_suppress_open_key_commit = false;
     true
+}
+
+fn clear_recipe_book_overlay(input: &mut ClientInputState) {
+    let container = input.container_mut();
+    container.recipe_book_overlay = None;
+    container.recipe_book_overlay_recipe_ids.clear();
 }
 
 fn maybe_select_recipe_book_tab(
@@ -868,7 +884,7 @@ fn maybe_select_recipe_book_tab(
         return false;
     };
     set_recipe_book_selected_tab_index(input, book_type, index);
-    input.container_mut().recipe_book_overlay = None;
+    clear_recipe_book_overlay(input);
     input.container_mut().recipe_book_search_focused = false;
     input
         .container_mut()
@@ -899,7 +915,7 @@ fn maybe_turn_recipe_book_page(
         RecipeBookPageTurn::Next => (current_page + 1).min(page_count.saturating_sub(1)),
     };
     set_recipe_book_page_index(input, book_type, next_page);
-    input.container_mut().recipe_book_overlay = None;
+    clear_recipe_book_overlay(input);
     input.container_mut().recipe_book_search_focused = false;
     input
         .container_mut()
@@ -921,6 +937,10 @@ fn maybe_handle_recipe_book_overlay_click(
     if input.container_mut().recipe_book_overlay.is_none() {
         return false;
     }
+    // Vanilla `RecipeBookPage.mouseClicked` (`RecipeBookPage.java:164-173`) and
+    // `RecipeBookComponent.mouseClicked` (`RecipeBookComponent.java:333-348`):
+    // selecting a variant keeps the chooser open in wide layout; clicking
+    // outside or with a non-left button closes it.
     if button_num == 0 {
         if let Some((recipe_index, craftable)) = recipe_book_overlay_recipe_at_position(
             input,
@@ -938,9 +958,14 @@ fn maybe_handle_recipe_book_overlay_click(
                 craftable,
                 surface_size,
             );
+            input.container_mut().recipe_book_search_focused = false;
+            input
+                .container_mut()
+                .recipe_book_search_suppress_open_key_commit = false;
+            return true;
         }
     }
-    input.container_mut().recipe_book_overlay = None;
+    clear_recipe_book_overlay(input);
     input.container_mut().recipe_book_search_focused = false;
     input
         .container_mut()
@@ -965,26 +990,28 @@ fn maybe_open_recipe_book_overlay(
         return false;
     };
     let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
-    let entry_count = collection
-        .overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0))
-        .len();
+    let entries = collection
+        .overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0));
+    let entry_count = entries.len();
     if entry_count <= 1 {
         return false;
     }
+    let recipe_ids: Vec<i32> = entries.iter().map(|entry| entry.recipe_index).collect();
     let (button_x, button_y) = recipe_book_recipe_button_position(visible_index);
     let (x, y) = recipe_book_overlay_origin(button_x, button_y, entry_count);
-    input.container_mut().recipe_book_overlay = Some(RecipeBookOverlayHudState {
+    let tab_index = selected_recipe_book_tab_index(input, book_type);
+    let container = input.container_mut();
+    container.recipe_book_overlay = Some(RecipeBookOverlayHudState {
         book_type,
-        tab_index: selected_recipe_book_tab_index(input, book_type),
+        tab_index,
         page_index: page,
         button_index: visible_index,
         x,
         y,
     });
-    input.container_mut().recipe_book_search_focused = false;
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
+    container.recipe_book_overlay_recipe_ids = recipe_ids;
+    container.recipe_book_search_focused = false;
+    container.recipe_book_search_suppress_open_key_commit = false;
     true
 }
 
@@ -1043,6 +1070,7 @@ fn maybe_queue_recipe_book_place_recipe(
         return false;
     }
     input.container_mut().recipe_book_last_placed_recipe = Some((container_id, recipe_index));
+    input.container_mut().recipe_book_last_selected_recipe = Some((container_id, recipe_index));
     world.clear_ghost_recipe();
     queue_place_recipe_command(
         counters,
@@ -1114,7 +1142,7 @@ fn close_recipe_book(
         return;
     }
     settings.open = false;
-    input.container_mut().recipe_book_overlay = None;
+    clear_recipe_book_overlay(input);
     input.container_mut().recipe_book_search_focused = false;
     input
         .container_mut()
@@ -1151,7 +1179,7 @@ fn maybe_queue_recipe_book_toggle_click(
             .container_mut()
             .recipe_book_search_suppress_open_key_commit = false;
     }
-    input.container_mut().recipe_book_overlay = None;
+    clear_recipe_book_overlay(input);
     world.set_local_recipe_book_type_settings(book_type, settings);
     queue_recipe_book_change_settings_command(
         counters,
@@ -1915,7 +1943,7 @@ pub(crate) fn handle_inventory_key_input_with_clipboard(
         return false;
     }
 
-    if handle_recipe_book_search_key_input(input, world, code, clipboard) {
+    if handle_recipe_book_key_input(input, world, counters, net_commands, code, clipboard) {
         return true;
     }
 
@@ -2007,13 +2035,16 @@ fn handle_recipe_book_search_text_input(
         .container_mut()
         .recipe_book_search
         .type_text(text, None);
+    clear_recipe_book_overlay(input);
     maybe_request_recipe_book_language(input);
     true
 }
 
-fn handle_recipe_book_search_key_input(
+fn handle_recipe_book_key_input(
     input: &mut ClientInputState,
-    world: &WorldStore,
+    world: &mut WorldStore,
+    counters: &mut NetCounters,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
     code: KeyCode,
     clipboard: &mut Option<&mut dyn DebugClipboard>,
 ) -> bool {
@@ -2039,6 +2070,44 @@ fn handle_recipe_book_search_key_input(
                 .recipe_book_search_suppress_open_key_commit = true;
             return true;
         }
+        // Vanilla `RecipeBookComponent.keyPressed` (`RecipeBookComponent.java:427-449`):
+        // Space / Enter / NumpadEnter repeats the last selected recipe with the
+        // current Shift modifier controlling maximum placement.
+        if matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter) {
+            if let (Some((selected_container_id, recipe_index)), Some(open_container_id)) = (
+                input.container().recipe_book_last_selected_recipe,
+                world.open_container_id(),
+            ) {
+                if selected_container_id == open_container_id {
+                    let Some(background) =
+                        inventory_screen_layout(world).map(|layout| layout.background)
+                    else {
+                        return false;
+                    };
+                    if let Some(craftable) = crate::recipe_book_ui::recipe_book_recipe_is_craftable(
+                        world,
+                        recipe_book_crafting_grid_for_background(background),
+                        recipe_book_furnace_family_for_background(background),
+                        recipe_index,
+                    ) {
+                        let surface_size = input
+                            .container()
+                            .last_surface_size
+                            .unwrap_or(PhysicalSize::new(800, 600));
+                        let _ = maybe_queue_recipe_book_place_recipe(
+                            input,
+                            world,
+                            counters,
+                            net_commands,
+                            recipe_index,
+                            craftable,
+                            surface_size,
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
         return false;
     }
 
@@ -2052,6 +2121,7 @@ fn handle_recipe_book_search_key_input(
         .key(code, modifiers, clipboard, None)
         .is_some();
     if search_box_handled {
+        clear_recipe_book_overlay(input);
         maybe_request_recipe_book_language(input);
     }
     // `RecipeBookComponent.keyPressed` consumes every non-Escape key while

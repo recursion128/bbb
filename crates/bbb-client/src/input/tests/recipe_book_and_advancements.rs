@@ -842,7 +842,10 @@ fn recipe_book_right_click_overlay_queues_clicked_recipe() {
         surface_size,
     ));
 
-    assert_eq!(input.recipe_book_overlay_hud_state(), None);
+    // Vanilla `RecipeBookPage.mouseClicked` (`RecipeBookPage.java:164-173`):
+    // selecting a variant in the wide layout keeps the overlay open until an
+    // outside or non-left click dismisses it.
+    assert_eq!(input.recipe_book_overlay_hud_state(), overlay);
     assert_eq!(counters.place_recipe_commands_queued, 1);
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -850,6 +853,213 @@ fn recipe_book_right_click_overlay_queues_clicked_recipe() {
             container_id: 7,
             recipe_index: 43,
             use_max_items: false,
+        })
+    );
+    // Clicking outside the overlay dismisses it.
+    assert!(handle_inventory_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(origin_x + 2.0, origin_y + 2.0)),
+        surface_size,
+    ));
+    assert_eq!(input.recipe_book_overlay_hud_state(), None);
+}
+
+#[test]
+fn recipe_book_search_matches_full_group_before_filtering_only_craftable() {
+    let root = unique_input_temp_dir("recipe-book-group-search");
+    write_input_tooltip_item_assets(&root);
+    let item_runtime =
+        NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap()).unwrap();
+    let mut world = open_recipe_book_crafting_table_world();
+    let mut uncraftable_matching = recipe_book_shapeless_entry_with_group(42, 2, Some(7), 0);
+    uncraftable_matching.contents.crafting_requirements =
+        Some(vec![bbb_protocol::packets::IngredientSummary {
+            tag: None,
+            item_ids: vec![bbb_protocol::item_types::VANILLA_ITEM_RED_DYE_ID],
+        }]);
+    let mut craftable_sibling = recipe_book_shapeless_entry_with_group(43, 2, Some(7), 200);
+    craftable_sibling.contents.crafting_requirements =
+        Some(vec![bbb_protocol::packets::IngredientSummary {
+            tag: None,
+            item_ids: vec![bbb_protocol::item_types::VANILLA_ITEM_BLUE_DYE_ID],
+        }]);
+    world.apply_recipe_book_add(bbb_protocol::packets::RecipeBookAdd {
+        replace: true,
+        entries: vec![uncraftable_matching, craftable_sibling],
+    });
+    world.apply_set_player_inventory(bbb_protocol::packets::SetPlayerInventory {
+        slot: 0,
+        item: test_item_stack(bbb_protocol::item_types::VANILLA_ITEM_BLUE_DYE_ID, 1),
+    });
+
+    let collections = crate::recipe_book_ui::crafting_recipe_book_collections(
+        &world,
+        crate::recipe_book_ui::RecipeBookCraftingGrid {
+            width: 3,
+            height: 3,
+        },
+        0,
+        true,
+        "combo",
+        Some(&item_runtime),
+    );
+    assert_eq!(collections.len(), 1);
+    assert_eq!(
+        collections[0].recipe_indices().collect::<Vec<_>>(),
+        vec![43]
+    );
+    assert!(collections[0].has_craftable());
+}
+
+#[test]
+fn recipe_book_overlay_snapshots_variant_order_and_space_repeats_last_selected_recipe() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let commands = Some(tx);
+    let mut input = ClientInputState::container_for_test();
+    input.recipe_book_crafting_tab_index = 1;
+    let mut counters = NetCounters::default();
+    let mut world = open_recipe_book_crafting_table_world();
+    let mut entry_42 = recipe_book_shapeless_entry_with_group(
+        42,
+        2,
+        Some(7),
+        bbb_protocol::item_types::VANILLA_ITEM_OAK_PLANKS_ID,
+    );
+    entry_42.contents.crafting_requirements =
+        Some(vec![bbb_protocol::packets::IngredientSummary {
+            tag: None,
+            item_ids: vec![bbb_protocol::item_types::VANILLA_ITEM_OAK_PLANKS_ID],
+        }]);
+    let mut entry_43 = recipe_book_shapeless_entry_with_group(
+        43,
+        2,
+        Some(7),
+        bbb_protocol::item_types::VANILLA_ITEM_STONE_ID,
+    );
+    entry_43.contents.crafting_requirements =
+        Some(vec![bbb_protocol::packets::IngredientSummary {
+            tag: None,
+            item_ids: vec![bbb_protocol::item_types::VANILLA_ITEM_STONE_ID],
+        }]);
+    world.apply_recipe_book_add(bbb_protocol::packets::RecipeBookAdd {
+        replace: true,
+        entries: vec![entry_42, entry_43],
+    });
+    // Make recipe 42 craftable initially so overlay snapshots order [42, 43].
+    world.apply_set_player_inventory(bbb_protocol::packets::SetPlayerInventory {
+        slot: 0,
+        item: ItemStackSummary {
+            item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_OAK_PLANKS_ID),
+            count: 2,
+            component_patch: Default::default(),
+        },
+    });
+
+    let surface_size = PhysicalSize::new(800, 600);
+    let origin_x = (800.0 - 320.0) / 2.0;
+    let origin_y = (600.0 - 166.0) / 2.0;
+
+    assert!(handle_inventory_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Right,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(
+            origin_x + f64::from(RECIPE_BOOK_RECIPE_BUTTON_X + 1),
+            origin_y + f64::from(RECIPE_BOOK_RECIPE_BUTTON_Y + 1),
+        )),
+        surface_size,
+    ));
+    assert_eq!(input.recipe_book_overlay_recipe_ids(), &[42, 43]);
+
+    // Mutate inventory so only recipe 43 is craftable while the overlay remains open.
+    world.apply_set_player_inventory(bbb_protocol::packets::SetPlayerInventory {
+        slot: 0,
+        item: ItemStackSummary {
+            item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_STONE_ID),
+            count: 2,
+            component_patch: Default::default(),
+        },
+    });
+
+    // Clicking the second overlay slot still selects snapshotted recipe 43 (not reordered).
+    assert!(handle_inventory_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(origin_x + 41.0, origin_y + 37.0)),
+        surface_size,
+    ));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        NetCommand::PlaceRecipe(bbb_protocol::packets::PlaceRecipeCommand {
+            container_id: 7,
+            recipe_index: 43,
+            use_max_items: false,
+        })
+    );
+
+    // Dismiss overlay, then press Space / Shift+Enter to repeat the last selected recipe (43).
+    assert!(handle_inventory_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(PhysicalPosition::new(origin_x + 2.0, origin_y + 2.0)),
+        surface_size,
+    ));
+    handle_key_input(
+        &mut input,
+        &mut counters,
+        &mut world,
+        &commands,
+        PhysicalKey::Code(KeyCode::Space),
+        ElementState::Pressed,
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        NetCommand::PlaceRecipe(bbb_protocol::packets::PlaceRecipeCommand {
+            container_id: 7,
+            recipe_index: 43,
+            use_max_items: false,
+        })
+    );
+
+    // Hold Shift and press Enter -> repeats with `use_max_items: true`.
+    handle_key_input(
+        &mut input,
+        &mut counters,
+        &mut world,
+        &commands,
+        PhysicalKey::Code(KeyCode::ShiftLeft),
+        ElementState::Pressed,
+    );
+    handle_key_input(
+        &mut input,
+        &mut counters,
+        &mut world,
+        &commands,
+        PhysicalKey::Code(KeyCode::Enter),
+        ElementState::Pressed,
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        NetCommand::PlaceRecipe(bbb_protocol::packets::PlaceRecipeCommand {
+            container_id: 7,
+            recipe_index: 43,
+            use_max_items: true,
         })
     );
 }

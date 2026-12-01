@@ -41,6 +41,7 @@ const CREATIVE_SCROLLER_HEIGHT: i32 = 15;
 const CREATIVE_SCROLL_DRAG_RANGE: f64 = 97.0;
 const CREATIVE_DROP_THROTTLE_INCREMENT: u16 = 20;
 const CREATIVE_DROP_THROTTLE_LIMIT: u16 = 1280;
+const CREATIVE_DOUBLE_CLICK_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CreativeInventoryHover {
@@ -79,6 +80,12 @@ pub(crate) struct CreativeInventoryInputState {
     visible_item_count: usize,
     quick_craft_button_num: Option<i8>,
     quick_craft_slots: Vec<i16>,
+    last_click_slot: Option<CreativeInventorySlot>,
+    last_click_button_num: Option<i8>,
+    last_click_at: Option<bbb_client_clock::Instant>,
+    double_click: bool,
+    skip_next_release: bool,
+    last_quick_moved: Option<ItemStackSummary>,
     pub(crate) drop_spam_count: u16,
     pending_action: Option<CreativeInventoryAction>,
     suppress_hotbar_key_commit: bool,
@@ -118,6 +125,12 @@ impl CreativeInventoryInputState {
         self.suppress_open_search_key_commit = None;
         self.quick_craft_button_num = None;
         self.quick_craft_slots.clear();
+        self.last_click_slot = None;
+        self.last_click_button_num = None;
+        self.last_click_at = None;
+        self.double_click = false;
+        self.skip_next_release = false;
+        self.last_quick_moved = None;
         self.pending_action = None;
         self.suppress_hotbar_key_commit = false;
         self.hotbar_presets_loaded = false;
@@ -307,6 +320,12 @@ impl CreativeInventoryInputState {
         self.scrolling = false;
         self.quick_craft_button_num = None;
         self.quick_craft_slots.clear();
+        self.last_click_slot = None;
+        self.last_click_button_num = None;
+        self.last_click_at = None;
+        self.double_click = false;
+        self.skip_next_release = false;
+        self.last_quick_moved = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -323,10 +342,37 @@ impl CreativeInventoryInputState {
         let Some(selected) = self.selected_tab(snapshot) else {
             return false;
         };
+        let now = bbb_client_clock::now();
+        let is_double_click = match self.hovered {
+            Some(CreativeInventoryHover::Slot(slot)) => {
+                let matched = self.last_click_slot == Some(slot)
+                    && self.last_click_button_num == Some(button_num)
+                    && self
+                        .last_click_at
+                        .and_then(|last| now.checked_duration_since(last))
+                        .is_some_and(|elapsed| elapsed < CREATIVE_DOUBLE_CLICK_THRESHOLD);
+                self.last_click_slot = Some(slot);
+                self.last_click_button_num = Some(button_num);
+                self.last_click_at = Some(now);
+                matched
+            }
+            _ => {
+                self.last_click_slot = None;
+                self.last_click_button_num = None;
+                self.last_click_at = None;
+                false
+            }
+        };
+        self.double_click = is_double_click;
+        self.skip_next_release = false;
+        self.quick_craft_button_num = None;
+        self.quick_craft_slots.clear();
+
         let Some(hovered) = self.hovered else {
             if self.cursor_is_outside_screen(snapshot)
                 && !item_stack_is_empty(&world.inventory().cursor_item)
             {
+                self.skip_next_release = true;
                 return self.submit_action(
                     world,
                     counters,
@@ -340,13 +386,12 @@ impl CreativeInventoryInputState {
             return false;
         };
         if matches!(button_num, 0..=2)
-            && !shift_down
             && !item_stack_is_empty(&world.inventory().cursor_item)
             && self.slot_can_quick_craft(selected.tab_type, slot)
         {
             // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:369-379`):
-            // arm quick-craft without adding the pressed slot so a plain click
-            // falls through to `Pickup` or `OutsideClick` on release.
+            // arm quick-craft whenever carrying a stack regardless of Shift, so
+            // release decides between quick-craft distribution, PickupAll, and QuickMove/Pickup.
             self.quick_craft_button_num = Some(button_num);
             self.quick_craft_slots.clear();
             return true;
@@ -358,14 +403,19 @@ impl CreativeInventoryInputState {
         } else {
             ContainerInput::Pickup
         };
+        if input == ContainerInput::QuickMove {
+            self.last_quick_moved = self.real_slot_item(world, slot).cloned();
+        }
         let Some(action) =
             self.action_for_slot(world, item_runtime, selected, slot, button_num, input)
         else {
             return false;
         };
+        self.skip_next_release = true;
         self.submit_action(world, counters, net_commands, action)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_action_release(
         &mut self,
         world: &mut WorldStore,
@@ -374,17 +424,98 @@ impl CreativeInventoryInputState {
         item_runtime: Option<&NativeItemRuntime>,
         snapshot: &CreativeInventorySnapshot,
         button_num: i8,
+        shift_down: bool,
     ) -> bool {
-        let Some(quick_craft_button_num) = self.quick_craft_button_num.take() else {
+        let Some(selected) = self.selected_tab(snapshot) else {
+            self.double_click = false;
+            self.skip_next_release = false;
+            self.quick_craft_button_num = None;
+            self.quick_craft_slots.clear();
             return false;
         };
-        if quick_craft_button_num != button_num {
+        // Vanilla `AbstractContainerScreen.mouseReleased` (`AbstractContainerScreen.java:458-476`)
+        // and `CreativeModeInventoryScreen` (`CreativeModeInventoryScreen.java:239-245`,
+        // `CreativeModeInventoryScreen.java:950-952`): handle double-click `PickupAll`
+        // (and Shift+double-click bulk `QuickMove`) on real player slots before quick-craft.
+        if self.double_click && button_num == 0 {
+            if let Some(CreativeInventoryHover::Slot(slot)) = self.hovered {
+                if self.slot_can_quick_craft(selected.tab_type, slot) {
+                    self.double_click = false;
+                    self.skip_next_release = false;
+                    self.quick_craft_button_num = None;
+                    self.quick_craft_slots.clear();
+                    if shift_down {
+                        if let Some(last_quick_moved) = self.last_quick_moved.clone() {
+                            if selected.tab_type == CreativeInventoryTabType::Inventory {
+                                let max_stack_size = world
+                                    .item_profiles()
+                                    .item_stack_max_stack_size(&last_quick_moved);
+                                for target_slot in 5..=45i16 {
+                                    let matches = self
+                                        .real_slot_item(
+                                            world,
+                                            CreativeInventorySlot::Inventory(target_slot),
+                                        )
+                                        .is_some_and(|item| {
+                                            item.item_id == last_quick_moved.item_id
+                                                && item.component_patch
+                                                    == last_quick_moved.component_patch
+                                                && item.count <= max_stack_size
+                                        });
+                                    if matches {
+                                        if let Some(action) = self.action_for_slot(
+                                            world,
+                                            item_runtime,
+                                            selected,
+                                            CreativeInventorySlot::Inventory(target_slot),
+                                            button_num,
+                                            ContainerInput::QuickMove,
+                                        ) {
+                                            self.submit_action(
+                                                world,
+                                                counters,
+                                                net_commands,
+                                                action,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                    let action = self.action_for_slot(
+                        world,
+                        item_runtime,
+                        selected,
+                        slot,
+                        button_num,
+                        ContainerInput::PickupAll,
+                    );
+                    return action.is_some_and(|action| {
+                        self.submit_action(world, counters, net_commands, action)
+                    });
+                }
+            }
+        }
+        self.double_click = false;
+
+        if let Some(quick_craft_button_num) = self.quick_craft_button_num {
+            if quick_craft_button_num != button_num {
+                self.quick_craft_button_num = None;
+                self.quick_craft_slots.clear();
+                self.skip_next_release = true;
+                return true;
+            }
+        }
+        if self.skip_next_release {
+            self.skip_next_release = false;
+            self.quick_craft_button_num = None;
             self.quick_craft_slots.clear();
             return true;
         }
-        let Some(selected) = self.selected_tab(snapshot) else {
-            self.quick_craft_slots.clear();
-            return true;
+        let Some(_quick_craft_button_num) = self.quick_craft_button_num.take() else {
+            return false;
         };
         let slots = std::mem::take(&mut self.quick_craft_slots);
         if !slots.is_empty() {
@@ -399,15 +530,22 @@ impl CreativeInventoryInputState {
                 },
             );
         }
+        // Vanilla `AbstractContainerScreen.mouseReleased` (`AbstractContainerScreen.java:521-534`):
+        // single-click release fallback evaluates Shift after drag resolution.
+        let click_input = if button_num == 2 {
+            ContainerInput::Clone
+        } else if shift_down {
+            ContainerInput::QuickMove
+        } else {
+            ContainerInput::Pickup
+        };
         let action = match self.hovered {
-            Some(CreativeInventoryHover::Slot(slot)) => self.action_for_slot(
-                world,
-                item_runtime,
-                selected,
-                slot,
-                button_num,
-                ContainerInput::Pickup,
-            ),
+            Some(CreativeInventoryHover::Slot(slot)) => {
+                if click_input == ContainerInput::QuickMove {
+                    self.last_quick_moved = self.real_slot_item(world, slot).cloned();
+                }
+                self.action_for_slot(world, item_runtime, selected, slot, button_num, click_input)
+            }
             None if self.cursor_is_outside_screen(snapshot) => {
                 Some(CreativeInventoryAction::OutsideClick { button_num })
             }
@@ -482,6 +620,11 @@ impl CreativeInventoryInputState {
         if bindings.input("key.drop") != BoundInput::Key(code) {
             return false;
         }
+        // Vanilla `AbstractContainerScreen.keyPressed` (`AbstractContainerScreen.java:603-609`):
+        // keyboard drop requires an occupied item slot; never convert Q over the empty trash slot.
+        if !self.slot_has_item(world, item_runtime, selected, slot) {
+            return false;
+        }
         let Some(action) = self.action_for_slot(
             world,
             item_runtime,
@@ -493,6 +636,41 @@ impl CreativeInventoryInputState {
             return false;
         };
         self.submit_action(world, counters, net_commands, action)
+    }
+
+    fn real_slot_item<'a>(
+        &self,
+        world: &'a WorldStore,
+        slot: CreativeInventorySlot,
+    ) -> Option<&'a ItemStackSummary> {
+        let slot_num = match slot {
+            CreativeInventorySlot::Hotbar(index) => 36 + i16::try_from(index).ok()?,
+            CreativeInventorySlot::Inventory(slot_num) => slot_num,
+            CreativeInventorySlot::Picker(_) | CreativeInventorySlot::Trash => return None,
+        };
+        world
+            .inventory()
+            .container_slot(&world.inventory().inventory_menu, slot_num)
+            .map(|row| row.item)
+            .filter(|item| !item_stack_is_empty(item))
+    }
+
+    fn slot_has_item(
+        &self,
+        world: &WorldStore,
+        item_runtime: Option<&NativeItemRuntime>,
+        selected: &CreativeInventoryTabSnapshot,
+        slot: CreativeInventorySlot,
+    ) -> bool {
+        match slot {
+            CreativeInventorySlot::Trash => false,
+            CreativeInventorySlot::Picker(index) => self
+                .picker_item(world, item_runtime, selected, index)
+                .is_some_and(|item| !item_stack_is_empty(&item)),
+            CreativeInventorySlot::Hotbar(_) | CreativeInventorySlot::Inventory(_) => {
+                self.real_slot_item(world, slot).is_some()
+            }
+        }
     }
 
     pub(crate) fn advance_commands(
@@ -966,25 +1144,35 @@ fn build_creative_search_entries(
                 None => (None, None),
             };
             let effective = world.effective_item_stack(stack);
-            let tooltip_lower = item_runtime
-                .and_then(|runtime| {
-                    tooltip_lines_for_stack_with_context(
-                        runtime,
-                        effective.as_ref(),
-                        NativeItemTooltipOptions {
-                            item_profiles: Some(world.item_profiles()),
-                            creative: true,
-                            ..NativeItemTooltipOptions::default()
-                        },
-                    )
-                })
+            let tooltip_lower = match item_runtime {
+                Some(runtime) => tooltip_lines_for_stack_with_context(
+                    runtime,
+                    effective.as_ref(),
+                    NativeItemTooltipOptions {
+                        item_profiles: Some(world.item_profiles()),
+                        creative: true,
+                        ..NativeItemTooltipOptions::default()
+                    },
+                )
                 .map(|lines| {
                     lines
                         .into_iter()
                         .map(|line| line.text.to_lowercase())
                         .collect()
                 })
-                .unwrap_or_default();
+                .unwrap_or_default(),
+                None => {
+                    let mut fallback = Vec::new();
+                    if let Some(custom_name) = &effective.component_patch.custom_name {
+                        fallback.push(custom_name.to_lowercase());
+                    } else if let Some(item_name) = &effective.component_patch.item_name {
+                        fallback.push(item_name.to_lowercase());
+                    } else if let Some(path) = path.as_deref() {
+                        fallback.push(path.replace('_', " ").to_lowercase());
+                    }
+                    fallback
+                }
+            };
             CreativeSearchEntry {
                 namespace,
                 path,
@@ -995,12 +1183,13 @@ fn build_creative_search_entries(
 }
 
 fn creative_search_entry_matches(entry: &CreativeSearchEntry, query_lower: &str) -> bool {
-    let (namespace_search, text_search) = query_lower
-        .split_once(':')
-        .map_or((None, query_lower), |(namespace, text)| {
-            (Some(namespace.trim()), text.trim())
-        });
-    if let Some(namespace_search) = namespace_search {
+    // Vanilla `IdSearchTree.search` (`IdSearchTree.java:23-26`) and
+    // `FullTextSearchTree` (`FullTextSearchTree.java:19-30`): plain queries match
+    // tooltip text only; namespaced queries (`ns:rest`) match namespace and
+    // either path or tooltip text.
+    if let Some((namespace, text)) = query_lower.split_once(':') {
+        let namespace_search = namespace.trim();
+        let text_search = text.trim();
         if !entry
             .namespace
             .as_deref()
@@ -1008,18 +1197,19 @@ fn creative_search_entry_matches(entry: &CreativeSearchEntry, query_lower: &str)
         {
             return false;
         }
-    }
-    if entry
-        .path
-        .as_deref()
-        .is_some_and(|p| p.contains(text_search))
-    {
-        return true;
+        return entry
+            .path
+            .as_deref()
+            .is_some_and(|p| p.contains(text_search))
+            || entry
+                .tooltip_lower
+                .iter()
+                .any(|line| line.contains(text_search));
     }
     entry
         .tooltip_lower
         .iter()
-        .any(|line| line.contains(text_search))
+        .any(|line| line.contains(query_lower))
 }
 
 pub(crate) fn creative_inventory_visible_items<'a>(
@@ -2332,6 +2522,7 @@ mod tests {
             None,
             &catalog,
             0,
+            false,
         ));
         assert_eq!(
             world.inventory().inventory_menu_slot_item(36),
@@ -2343,5 +2534,298 @@ mod tests {
             stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID)
         );
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn creative_shift_press_drag_quick_crafts_and_shift_click_without_drag_quick_moves() {
+        let mut world = creative_action_world();
+        let mut counters = NetCounters::default();
+        let (tx, mut rx) = mpsc::channel(16);
+        let commands = Some(tx);
+        let inventory_tab = tab(
+            "minecraft:inventory",
+            CreativeInventoryTabRow::Bottom,
+            0,
+            CreativeInventoryTabType::Inventory,
+            0,
+        );
+        let mut catalog = snapshot(1, false);
+        catalog.tabs = vec![inventory_tab];
+        let mut state = CreativeInventoryInputState::default();
+        state.refresh_catalog(&catalog);
+
+        let mut carried = stack(VANILLA_ITEM_STONE_ID);
+        carried.count = 4;
+        world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
+            container_id: 0,
+            state_id: 1,
+            items: {
+                let mut items = vec![ItemStackSummary::empty(); 46];
+                items[36] = stack(VANILLA_ITEM_STONE_ID);
+                items
+            },
+            carried_item: carried,
+        });
+        world.open_local_inventory();
+        state.hovered = Some(CreativeInventoryHover::Slot(
+            CreativeInventorySlot::Inventory(36),
+        ));
+
+        // Shift-press while carrying a stack arms quick-craft instead of immediately deleting slot 36.
+        assert!(state.handle_action_press(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            true,
+        ));
+        assert_eq!(
+            world.inventory().inventory_menu_slot_item(36),
+            Some(&stack(VANILLA_ITEM_STONE_ID))
+        );
+        // Dragging across slots 36 and 37 distributes the carried stack.
+        state.hovered = Some(CreativeInventoryHover::Slot(
+            CreativeInventorySlot::Inventory(36),
+        ));
+        state.maybe_add_quick_craft_slot(&world, &catalog.tabs[0]);
+        state.hovered = Some(CreativeInventoryHover::Slot(
+            CreativeInventorySlot::Inventory(37),
+        ));
+        state.maybe_add_quick_craft_slot(&world, &catalog.tabs[0]);
+        assert!(state.handle_action_release(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            true,
+        ));
+        assert_eq!(
+            world.inventory().inventory_menu_slot_item(36).map(|s| s.count),
+            Some(3)
+        );
+        assert_eq!(
+            world.inventory().inventory_menu_slot_item(37).map(|s| s.count),
+            Some(2)
+        );
+        assert!(world.inventory().cursor_item.item_id.is_none());
+        while rx.try_recv().is_ok() {}
+
+        // Shift-click without dragging while carrying a stack still falls back to QuickMove on release.
+        world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
+            container_id: 0,
+            state_id: 2,
+            items: {
+                let mut items = vec![ItemStackSummary::empty(); 46];
+                items[38] = stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID);
+                items
+            },
+            carried_item: stack(VANILLA_ITEM_STONE_ID),
+        });
+        state.hovered = Some(CreativeInventoryHover::Slot(
+            CreativeInventorySlot::Inventory(38),
+        ));
+        assert!(state.handle_action_press(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            true,
+        ));
+        assert!(state.handle_action_release(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            true,
+        ));
+        assert_eq!(
+            world.inventory().inventory_menu_slot_item(38),
+            Some(&ItemStackSummary::empty())
+        );
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn creative_drop_key_on_trash_slot_does_not_delete_carried_stack() {
+        let mut world = creative_action_world();
+        let mut counters = NetCounters::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let commands = Some(tx);
+        let inventory_tab = tab(
+            "minecraft:inventory",
+            CreativeInventoryTabRow::Bottom,
+            0,
+            CreativeInventoryTabType::Inventory,
+            0,
+        );
+        let mut catalog = snapshot(1, false);
+        catalog.tabs = vec![inventory_tab];
+        let mut state = CreativeInventoryInputState::default();
+        state.refresh_catalog(&catalog);
+
+        world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
+            container_id: 0,
+            state_id: 1,
+            items: vec![ItemStackSummary::empty(); 46],
+            carried_item: stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID),
+        });
+        world.open_local_inventory();
+        state.hovered = Some(CreativeInventoryHover::Slot(CreativeInventorySlot::Trash));
+
+        assert!(!state.handle_action_key(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            &KeyBindings::default(),
+            KeyCode::KeyQ,
+            false,
+        ));
+        assert_eq!(
+            world.inventory().cursor_item,
+            stack(bbb_protocol::item_types::VANILLA_ITEM_DIAMOND_ID)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn creative_double_click_collects_matching_stacks_via_pickup_all() {
+        let mut world = creative_action_world();
+        let mut counters = NetCounters::default();
+        let (tx, mut rx) = mpsc::channel(16);
+        let commands = Some(tx);
+        let inventory_tab = tab(
+            "minecraft:inventory",
+            CreativeInventoryTabRow::Bottom,
+            0,
+            CreativeInventoryTabType::Inventory,
+            0,
+        );
+        let mut catalog = snapshot(1, false);
+        catalog.tabs = vec![inventory_tab];
+        let mut state = CreativeInventoryInputState::default();
+        state.refresh_catalog(&catalog);
+
+        world.apply_container_set_content(bbb_protocol::packets::ContainerSetContent {
+            container_id: 0,
+            state_id: 1,
+            items: {
+                let mut items = vec![ItemStackSummary::empty(); 46];
+                items[36] = stack(VANILLA_ITEM_STONE_ID);
+                items[37] = stack(VANILLA_ITEM_STONE_ID);
+                items[38] = stack(VANILLA_ITEM_STONE_ID);
+                items
+            },
+            carried_item: ItemStackSummary::empty(),
+        });
+        world.open_local_inventory();
+        state.hovered = Some(CreativeInventoryHover::Slot(
+            CreativeInventorySlot::Inventory(36),
+        ));
+
+        // First click picks up slot 36 into the cursor.
+        assert!(state.handle_action_press(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            false,
+        ));
+        assert!(state.handle_action_release(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            false,
+        ));
+        assert_eq!(world.inventory().cursor_item.count, 1);
+
+        // Second rapid click on the same (now-empty) slot collects all matching stacks.
+        assert!(state.handle_action_press(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            false,
+        ));
+        assert!(state.handle_action_release(
+            &mut world,
+            &mut counters,
+            &commands,
+            None,
+            &catalog,
+            0,
+            false,
+        ));
+        assert_eq!(world.inventory().cursor_item.count, 3);
+        assert_eq!(
+            world.inventory().inventory_menu_slot_item(37),
+            Some(&ItemStackSummary::empty())
+        );
+        assert_eq!(
+            world.inventory().inventory_menu_slot_item(38),
+            Some(&ItemStackSummary::empty())
+        );
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn creative_search_plain_query_matches_tooltip_only_and_namespaced_matches_id() {
+        let world = WorldStore::new();
+        let mut sword = stack(bbb_protocol::item_types::VANILLA_ITEM_STONE_SWORD_ID);
+        sword.component_patch = bbb_protocol::packets::DataComponentPatchSummary {
+            custom_name: Some("Excalibur".to_string()),
+            ..Default::default()
+        }
+        .into();
+        let plain_sword = stack(bbb_protocol::item_types::VANILLA_ITEM_STONE_SWORD_ID);
+        let mut search_tab = tab(
+            "minecraft:search",
+            CreativeInventoryTabRow::Top,
+            6,
+            CreativeInventoryTabType::Search,
+            0,
+        );
+        search_tab.items = vec![plain_sword, sword];
+
+        // Plain query without `:` must NOT match raw resource path `stone_sword`.
+        assert!(
+            creative_inventory_visible_items(&world, None, &search_tab, "stone_sword").is_empty()
+        );
+        // Plain query matches display/tooltip text only.
+        assert_eq!(
+            creative_inventory_visible_items(&world, None, &search_tab, "stone sword").len(),
+            1
+        );
+        assert_eq!(
+            creative_inventory_visible_items(&world, None, &search_tab, "excalibur").len(),
+            1
+        );
+        // Namespaced query matches namespace + (path OR tooltip text).
+        assert_eq!(
+            creative_inventory_visible_items(&world, None, &search_tab, "minecraft:stone_sword")
+                .len(),
+            2
+        );
+        assert_eq!(
+            creative_inventory_visible_items(&world, None, &search_tab, "minecraft:excalibur")
+                .len(),
+            1
+        );
     }
 }

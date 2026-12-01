@@ -905,6 +905,9 @@ fn extract_active_screens(
                         recipe_book_pages: input.recipe_book_page_hud_state(),
                         recipe_book_presentation: input.recipe_book_presentation_hud_state(),
                         recipe_book_overlay: input.recipe_book_overlay_hud_state(),
+                        recipe_book_overlay_recipe_ids: input
+                            .recipe_book_overlay_recipe_ids()
+                            .to_vec(),
                         cursor_position: input.inventory_cursor_position(),
                         merchant_focused_trade_row: input.merchant_focused_trade_row(),
                         quick_craft_button_num: input.inventory_quick_craft_button_num(),

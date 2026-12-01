@@ -20,6 +20,7 @@ pub(super) struct InventoryHudLocalState {
     pub(super) recipe_book_pages: RecipeBookPageHudState,
     pub(super) recipe_book_presentation: RecipeBookPresentationHudState,
     pub(super) recipe_book_overlay: Option<RecipeBookOverlayHudState>,
+    pub(super) recipe_book_overlay_recipe_ids: Vec<i32>,
     pub(super) cursor_position: Option<(i32, i32)>,
     pub(super) merchant_focused_trade_row: Option<i32>,
     pub(super) quick_craft_button_num: Option<i8>,
@@ -377,6 +378,7 @@ pub(super) fn hud_inventory_screen_for_surface(
         &local_state.recipe_book_pages,
         &local_state.recipe_book_search,
         local_state.recipe_book_overlay,
+        &local_state.recipe_book_overlay_recipe_ids,
         recipe_book_cursor_position,
         partial_tick,
     );
@@ -433,6 +435,7 @@ pub(super) fn hud_inventory_screen_for_surface(
         &local_state.recipe_book_pages,
         &local_state.recipe_book_search,
         local_state.recipe_book_overlay,
+        &local_state.recipe_book_overlay_recipe_ids,
         local_state.keybind_context,
         partial_tick,
     );

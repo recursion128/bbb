@@ -418,19 +418,30 @@ pub(super) fn recipe_book_overlay_recipe_at_position(
     if overlay.book_type != book_type {
         return None;
     }
-    let collections = recipe_book_collections_for_background(
-        input,
-        world,
-        item_runtime,
-        layout.background,
-        book_type,
-    )?;
-    let page = clamped_recipe_book_page(overlay.page_index, collections.len());
-    let collection_index = page * RECIPE_BOOK_ITEMS_PER_PAGE + overlay.button_index;
-    let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
-    let entries = collections
-        .get(collection_index)?
-        .overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0));
+    let snapshotted_ids = input.recipe_book_overlay_recipe_ids();
+    let entries = if !snapshotted_ids.is_empty() {
+        crate::recipe_book_ui::recipe_book_overlay_entries_from_recipe_ids(
+            world,
+            recipe_book_crafting_grid_for_background(layout.background),
+            recipe_book_furnace_family_for_background(layout.background),
+            snapshotted_ids,
+            0.0,
+        )
+    } else {
+        let collections = recipe_book_collections_for_background(
+            input,
+            world,
+            item_runtime,
+            layout.background,
+            book_type,
+        )?;
+        let page = clamped_recipe_book_page(overlay.page_index, collections.len());
+        let collection_index = page * RECIPE_BOOK_ITEMS_PER_PAGE + overlay.button_index;
+        let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
+        collections
+            .get(collection_index)?
+            .overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0))
+    };
     let cursor = cursor_position?;
     let (origin_x, origin_y) = inventory_screen_origin(surface_size, &layout);
     let x = cursor.x - origin_x - f64::from(recipe_book.x);
