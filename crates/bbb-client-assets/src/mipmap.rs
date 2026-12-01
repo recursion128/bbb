@@ -11,11 +11,10 @@ const ALPHA_CUTOFF: f32 = 0.5;
 const STRICT_ALPHA_CUTOFF: f32 = 0.3;
 
 impl SpriteImage {
-    /// Generates vanilla-style mip levels for this image's current RGBA frame.
+    /// Generates vanilla-style mip levels for this image's first frame.
     ///
-    /// Animated sprites store their frame data separately; animation upload code
-    /// should generate mips from the selected frame rather than treating this as
-    /// the full vanilla animation sheet.
+    /// For animated sprites with sheet frames present, mipmaps are generated across
+    /// the full sprite sheet before extracting frame 0 (Vanilla `SpriteContents.java:86, 252`).
     pub fn mip_levels(&self, mip_level: u32) -> Result<Vec<SpriteMipLevel>> {
         generate_sprite_mip_levels(self, mip_level)
     }
@@ -25,6 +24,15 @@ pub fn generate_sprite_mip_levels(
     image: &SpriteImage,
     mip_level: u32,
 ) -> Result<Vec<SpriteMipLevel>> {
+    if let Some((columns, sheet_mips)) = generate_sprite_sheet_mip_levels(image, mip_level)? {
+        return extract_sheet_frame_mip_levels(
+            &sheet_mips,
+            columns,
+            image.width,
+            image.height,
+            0,
+        );
+    }
     generate_sprite_rgba_mip_levels(
         &image.id,
         image.width,
@@ -34,6 +42,96 @@ pub fn generate_sprite_mip_levels(
         image.transparency,
         mip_level,
     )
+}
+
+/// Generates mip levels for an animated sprite's full sheet (Vanilla `SpriteContents.java:86` and
+/// `MipmapGenerator.java:121`), returning `Ok(None)` for static sprites or sprites without stored
+/// animation frames.
+pub(crate) fn generate_sprite_sheet_mip_levels(
+    image: &SpriteImage,
+    mip_level: u32,
+) -> Result<Option<(u32, Vec<SpriteMipLevel>)>> {
+    let Some(sheet) = image.animation_sheet_rgba()? else {
+        return Ok(None);
+    };
+    if image.width.checked_shr(mip_level).unwrap_or(0) == 0
+        || image.height.checked_shr(mip_level).unwrap_or(0) == 0
+    {
+        bail!(
+            "sprite {} mip level {} exceeds frame dimensions {}x{}",
+            image.id,
+            mip_level,
+            image.width,
+            image.height
+        );
+    }
+    let mips = generate_sprite_rgba_mip_levels(
+        &image.id,
+        sheet.width,
+        sheet.height,
+        &sheet.rgba,
+        image.texture_metadata,
+        image.transparency,
+        mip_level,
+    )?;
+    Ok(Some((sheet.columns, mips)))
+}
+
+/// Extracts one frame's mip chain from a full-sheet mip chain (Vanilla `SpriteContents.java:295-313`).
+pub(crate) fn extract_sheet_frame_mip_levels(
+    sheet_mips: &[SpriteMipLevel],
+    columns: u32,
+    frame_width: u32,
+    frame_height: u32,
+    frame_index: u32,
+) -> Result<Vec<SpriteMipLevel>> {
+    let columns = columns.max(1);
+    let offset_x = (frame_index % columns)
+        .checked_mul(frame_width)
+        .ok_or_else(|| anyhow::anyhow!("animated sprite frame x offset overflow"))?;
+    let offset_y = (frame_index / columns)
+        .checked_mul(frame_height)
+        .ok_or_else(|| anyhow::anyhow!("animated sprite frame y offset overflow"))?;
+    let mut frames = Vec::with_capacity(sheet_mips.len());
+    for (level, sheet) in sheet_mips.iter().enumerate() {
+        let level = level as u32;
+        let width = frame_width.checked_shr(level).unwrap_or(0);
+        let height = frame_height.checked_shr(level).unwrap_or(0);
+        if width == 0 || height == 0 {
+            bail!(
+                "sprite frame mip level {level} would have zero-sized dimensions from {frame_width}x{frame_height}"
+            );
+        }
+        let src_x = offset_x.checked_shr(level).unwrap_or(0);
+        let src_y = offset_y.checked_shr(level).unwrap_or(0);
+        if src_x.saturating_add(width) > sheet.width
+            || src_y.saturating_add(height) > sheet.height
+        {
+            bail!(
+                "animated sprite frame {frame_index} rect {}x{} at {},{} exceeds sheet mip {}x{}",
+                width,
+                height,
+                src_x,
+                src_y,
+                sheet.width,
+                sheet.height
+            );
+        }
+        let mut rgba = Vec::with_capacity(rgba_len(width, height)?);
+        let sheet_row_bytes = (sheet.width as usize) * 4;
+        let frame_row_bytes = (width as usize) * 4;
+        let src_x_bytes = (src_x as usize) * 4;
+        for row in 0..height as usize {
+            let start = ((src_y as usize) + row) * sheet_row_bytes + src_x_bytes;
+            rgba.extend_from_slice(&sheet.rgba[start..start + frame_row_bytes]);
+        }
+        frames.push(SpriteMipLevel {
+            width,
+            height,
+            rgba,
+        });
+    }
+    Ok(frames)
 }
 
 pub(crate) fn generate_sprite_rgba_mip_levels(

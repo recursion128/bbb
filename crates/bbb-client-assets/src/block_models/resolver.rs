@@ -11,7 +11,7 @@ pub(crate) const MAX_MODEL_PARENT_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedBlockModel {
-    textures: BTreeMap<String, ResolvedTextureReference>,
+    textures: BTreeMap<String, TextureSlotEntry>,
     faces: [Option<ResolvedModelFace>; 6],
     ambient_occlusion: Option<bool>,
     gui_light: Option<BlockModelGuiLight>,
@@ -56,6 +56,14 @@ pub(super) struct ResolvedTextureReference {
     pub(super) force_translucent: bool,
 }
 
+/// Vanilla `TextureSlots.java:55-61, 85, 162-166`: slot map entries are either `#`-prefixed
+/// references to another slot or literal sprite materials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TextureSlotEntry {
+    Reference(String),
+    Literal(ResolvedTextureReference),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedModelFace {
     texture: String,
@@ -82,8 +90,8 @@ impl ResolvedBlockModel {
     pub(crate) fn texture_slots(&self) -> BTreeMap<String, (String, bool)> {
         self.textures
             .iter()
-            .filter_map(|(slot, texture)| {
-                resolve_texture_reference(&self.textures, texture)
+            .filter_map(|(slot, entry)| {
+                resolve_slot_entry(&self.textures, Some(slot), entry)
                     .map(|texture| (slot.clone(), (texture.id, texture.force_translucent)))
             })
             .collect()
@@ -106,7 +114,7 @@ impl ResolvedBlockModel {
         let fallback = self
             .textures
             .get("particle")
-            .and_then(|texture| resolve_texture_reference(&self.textures, texture))
+            .and_then(|entry| resolve_slot_entry(&self.textures, Some("particle"), entry))
             .or_else(|| resolved_faces.iter().find_map(Clone::clone))?;
         Some(BlockFaceTextures {
             textures: std::array::from_fn(|index| {
@@ -171,13 +179,17 @@ pub(crate) fn resolve_cuboid_model(
 
     for raw in chain.into_iter().rev() {
         for (key, value) in &raw.textures {
-            if let Some(id) = value.texture_id() {
+            if let Some(target) = value.as_slot_reference() {
+                resolved
+                    .textures
+                    .insert(key.clone(), TextureSlotEntry::Reference(target.to_string()));
+            } else if let Some(id) = value.texture_id() {
                 resolved.textures.insert(
                     key.clone(),
-                    ResolvedTextureReference {
+                    TextureSlotEntry::Literal(ResolvedTextureReference {
                         id: id.to_string(),
                         force_translucent: value.force_translucent(),
-                    },
+                    }),
                 );
             }
         }
@@ -194,8 +206,10 @@ pub(crate) fn resolve_cuboid_model(
                 }
             }
         }
-        if !raw.elements.is_empty() {
-            active_elements = Some(raw.elements.as_slice());
+        // Vanilla `ResolvedModel.java:71-82`: explicit `"elements": []` defines present empty
+        // geometry and stops inheritance from parent models.
+        if let Some(elements) = raw.elements.as_deref() {
+            active_elements = Some(elements);
         }
     }
 
@@ -217,8 +231,7 @@ pub(crate) fn resolve_cuboid_model(
         }
     }
 
-    resolved.inherits_builtin_generated = reaches_builtin_generated
-        && matches!(&resolved.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty());
+    resolved.inherits_builtin_generated = reaches_builtin_generated && active_elements.is_none();
     Some(resolved)
 }
 
@@ -239,8 +252,8 @@ pub(super) fn effective_model_element_count(
         let Some(raw) = models.get(&current_id) else {
             return 0;
         };
-        if !raw.elements.is_empty() {
-            return raw.elements.len();
+        if let Some(elements) = raw.elements.as_deref() {
+            return elements.len();
         }
         let Some(parent_id) = raw.parent.as_deref().and_then(normalize_cuboid_model_id) else {
             return 0;
@@ -250,46 +263,50 @@ pub(super) fn effective_model_element_count(
     0
 }
 
+// Vanilla `TextureSlots.java:33-61, 102-159` and `Material.java:10-19`:
+// Resolve a face's initial slot lookup (stripping leading `#` if present), then follow only
+// `#`-prefixed slot references; literal sprite IDs are parsed directly and never re-looked up.
 pub(super) fn resolve_texture_alias(
-    textures: &BTreeMap<String, ResolvedTextureReference>,
+    textures: &BTreeMap<String, TextureSlotEntry>,
     texture: &str,
 ) -> Option<ResolvedTextureReference> {
-    resolve_texture_alias_with_force(textures, texture, false)
+    let slot = texture.strip_prefix('#').unwrap_or(texture);
+    if let Some(entry) = textures.get(slot) {
+        return resolve_slot_entry(textures, Some(slot), entry);
+    }
+    if texture.starts_with('#') {
+        return None;
+    }
+    Some(ResolvedTextureReference {
+        id: normalize_texture_id(texture)?,
+        force_translucent: false,
+    })
 }
 
-fn resolve_texture_reference(
-    textures: &BTreeMap<String, ResolvedTextureReference>,
-    texture: &ResolvedTextureReference,
+fn resolve_slot_entry<'a>(
+    textures: &'a BTreeMap<String, TextureSlotEntry>,
+    initial_slot: Option<&'a str>,
+    mut current: &'a TextureSlotEntry,
 ) -> Option<ResolvedTextureReference> {
-    resolve_texture_alias_with_force(textures, &texture.id, texture.force_translucent)
-}
-
-fn resolve_texture_alias_with_force(
-    textures: &BTreeMap<String, ResolvedTextureReference>,
-    texture: &str,
-    mut force_translucent: bool,
-) -> Option<ResolvedTextureReference> {
-    let mut current = texture;
     let mut seen = HashSet::new();
+    if let Some(slot) = initial_slot {
+        seen.insert(slot);
+    }
     loop {
-        let slot = current.strip_prefix('#').unwrap_or(current);
-        if let Some(texture) = textures.get(slot) {
-            if !seen.insert(slot.to_string()) {
-                return None;
+        match current {
+            TextureSlotEntry::Literal(literal) => {
+                return Some(ResolvedTextureReference {
+                    id: normalize_texture_id(&literal.id)?,
+                    force_translucent: literal.force_translucent,
+                });
             }
-            force_translucent |= texture.force_translucent;
-            current = &texture.id;
-            continue;
+            TextureSlotEntry::Reference(target) => {
+                if !seen.insert(target.as_str()) {
+                    return None;
+                }
+                current = textures.get(target.as_str())?;
+            }
         }
-
-        if current.starts_with('#') {
-            return None;
-        }
-
-        return Some(ResolvedTextureReference {
-            id: normalize_texture_id(current)?,
-            force_translucent,
-        });
     }
 }
 

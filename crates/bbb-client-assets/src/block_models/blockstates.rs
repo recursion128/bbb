@@ -451,9 +451,26 @@ fn multipart_condition_matches(
     true
 }
 
+// Vanilla `KeyValueCondition.java:54-56, 79-92, 100, 151-154` parses each `|`-separated term
+// with an optional leading `!` negation and ORs the resulting term predicates.
 fn condition_value_matches(expected: &serde_json::Value, actual: &str) -> bool {
     match expected {
-        serde_json::Value::String(value) => value.split('|').any(|candidate| candidate == actual),
+        serde_json::Value::String(value) => {
+            let mut matched = false;
+            for candidate in value.split('|') {
+                let (negated, term) = match candidate.strip_prefix('!') {
+                    Some(rest) => (true, rest),
+                    None => (false, candidate),
+                };
+                if term.is_empty() {
+                    return false;
+                }
+                if (actual == term) != negated {
+                    matched = true;
+                }
+            }
+            matched
+        }
         serde_json::Value::Bool(value) => actual == value.to_string(),
         serde_json::Value::Number(value) => actual == value.to_string(),
         _ => false,

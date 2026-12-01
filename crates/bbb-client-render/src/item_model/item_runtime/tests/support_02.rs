@@ -394,15 +394,13 @@ pub(super) fn write_component_condition_fixture(root: &Path) {
         (
             "component_condition_bundle_components",
             "minecraft:bundle_contents",
-            Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:rarity":"rare"}}}]}}"#,
-            ),
+            Some(r#"{"items":{"contains":[{"components":{"minecraft:rarity":"rare"}}]}}"#),
         ),
         (
             "component_condition_container_components",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"components":{"minecraft:rarity":"common"}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"components":{"minecraft:rarity":"common"}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
@@ -419,70 +417,68 @@ pub(super) fn write_component_condition_fixture(root: &Path) {
             "component_condition_bundle_partial_damage",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:damage":{"damage":3,"durability":{"min":4,"max":8}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:damage":{"damage":3,"durability":{"min":4,"max":8}}}}]}}"#,
             ),
         ),
         (
             "component_condition_container_partial_damage",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:damage":{"damage":3}}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:damage":{"damage":3}}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_partial_any_value",
             "minecraft:bundle_contents",
-            Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:rarity":{}}}}]}}"#,
-            ),
+            Some(r#"{"items":{"contains":[{"predicates":{"minecraft:rarity":{}}}]}}"#),
         ),
         (
             "component_condition_container_partial_any_value",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:enchantment_glint_override":{}}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:enchantment_glint_override":{}}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_partial_enchantments",
             "minecraft:bundle_contents",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:enchantments":[{"enchantments":"#minecraft:component_condition_tagged","levels":{"min":2}}]}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:enchantments":[{"enchantments":"#minecraft:component_condition_tagged","levels":{"min":2}}]}}]}}"##,
             ),
         ),
         (
             "component_condition_container_partial_stored_enchantments",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:stored_enchantments":[{"enchantments":"minecraft:mending","levels":1}]}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:stored_enchantments":[{"enchantments":"minecraft:mending","levels":1}]}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_partial_firework_explosion",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:firework_explosion":{"shape":"star","has_trail":true,"has_twinkle":false}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:firework_explosion":{"shape":"star","has_trail":true,"has_twinkle":false}}}]}}"#,
             ),
         ),
         (
             "component_condition_container_partial_fireworks",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:fireworks":{"flight_duration":{"min":2,"max":4},"explosions":{"contains":[{"shape":"burst","has_twinkle":true}]}}}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:fireworks":{"flight_duration":{"min":2,"max":4},"explosions":{"contains":[{"shape":"burst","has_twinkle":true}]}}}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_partial_trim",
             "minecraft:bundle_contents",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:trim":{"material":"#minecraft:component_condition_trim_materials"}}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:trim":{"material":"#minecraft:component_condition_trim_materials"}}}]}}"##,
             ),
         ),
         (
             "component_condition_container_partial_trim",
             "minecraft:container",
             Some(
-                r##"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:trim":{"pattern":["#minecraft:component_condition_trim_patterns"]}}}},"count":{"min":2}}]}}"##,
+                r##"{"items":{"count":[{"test":{"predicates":{"minecraft:trim":{"pattern":["#minecraft:component_condition_trim_patterns"]}}},"count":{"min":2}}]}}"##,
             ),
         ),
         (
@@ -494,14 +490,14 @@ pub(super) fn write_component_condition_fixture(root: &Path) {
             "component_condition_bundle_partial_jukebox_playable",
             "minecraft:bundle_contents",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:jukebox_playable":{"song":"#minecraft:component_condition_jukebox_songs"}}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:jukebox_playable":{"song":"#minecraft:component_condition_jukebox_songs"}}}]}}"##,
             ),
         ),
         (
             "component_condition_container_partial_jukebox_playable",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:jukebox_playable":{"song":["minecraft:cat"]}}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:jukebox_playable":{"song":["minecraft:cat"]}}},"count":{"min":2}}]}}"#,
             ),
         ),
         (

@@ -1,13 +1,19 @@
 use anyhow::{bail, Result};
 use bbb_render_types::{
     AtlasGpuAnimationFrame, AtlasGpuAnimationPlan, AtlasGpuAnimationSprite, AtlasMipPatch,
-    AtlasRect, SpriteAnimation, SpriteMipLevel,
+    AtlasRect, SpriteAnimation, SpriteAnimationSchedule, SpriteMipLevel,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    image::MAX_ATLAS_RGBA_BYTES, mipmap::generate_sprite_rgba_mip_levels,
-    resources::PackResourceStack, rgba_len, rgba_offset, sprites::MAX_SPRITE_ANIMATION_FRAMES,
+    image::MAX_ATLAS_RGBA_BYTES,
+    mipmap::{
+        extract_sheet_frame_mip_levels, generate_sprite_mip_levels,
+        generate_sprite_rgba_mip_levels, generate_sprite_sheet_mip_levels,
+    },
+    resources::PackResourceStack,
+    rgba_len, rgba_offset,
+    sprites::MAX_SPRITE_ANIMATION_FRAMES,
     SpriteGuiMetadata, SpriteImage, SpriteSource, SpriteTextureMetadata, SpriteTransparency,
 };
 
@@ -69,6 +75,7 @@ pub struct AtlasAnimationMipCache {
 struct AtlasSpriteAnimationMipCache {
     id: String,
     animation: SpriteAnimation,
+    schedule: Option<SpriteAnimationSchedule>,
     frames: Vec<Option<Vec<SpriteMipLevel>>>,
 }
 
@@ -322,6 +329,7 @@ impl AtlasLayout {
         }
         let mut sprites = Vec::with_capacity(images.len());
         let mut tasks = Vec::new();
+        let mut total_unique_frames = 0_usize;
         let mut total_mip_bytes = 0_u64;
         for (sprite_index, (sprite, image_ref)) in self.sprites.iter().zip(images).enumerate() {
             let image: &SpriteImage = image_ref.borrow();
@@ -356,6 +364,7 @@ impl AtlasLayout {
             let frame_mip_bytes =
                 sprite_mip_chain_rgba_bytes(image.width, image.height, mip_level)?;
             let mut seen = vec![false; frame_count];
+            let mut unique_frames = Vec::new();
             for frame in &animation.frames {
                 let frame_index = usize::try_from(frame.index).map_err(|_| {
                     anyhow::anyhow!("animated sprite {} frame index overflow", image.id)
@@ -375,11 +384,12 @@ impl AtlasLayout {
                     bail!("animated sprite {} missing frame {}", image.id, frame.index);
                 }
                 *flag = true;
-                if tasks.len() >= MAX_ATLAS_ANIMATION_FRAMES {
+                if total_unique_frames >= MAX_ATLAS_ANIMATION_FRAMES {
                     bail!(
                         "atlas animation cache exceeds the {MAX_ATLAS_ANIMATION_FRAMES} total frame limit"
                     );
                 }
+                total_unique_frames += 1;
                 total_mip_bytes = total_mip_bytes
                     .checked_add(frame_mip_bytes)
                     .filter(|&bytes| bytes <= MAX_ATLAS_RGBA_BYTES)
@@ -388,10 +398,14 @@ impl AtlasLayout {
                             "atlas animation mip cache would exceed the {MAX_ATLAS_RGBA_BYTES} RGBA byte limit"
                         )
                     })?;
-                tasks.push((sprite_index, frame_index));
+                unique_frames.push(frame_index);
+            }
+            if !unique_frames.is_empty() {
+                tasks.push((sprite_index, unique_frames));
             }
             sprites.push(Some(AtlasSpriteAnimationMipCache {
                 id: image.id.clone(),
+                schedule: animation.compile_schedule(),
                 animation: animation.clone(),
                 frames: vec![None; frame_count],
             }));
@@ -399,39 +413,65 @@ impl AtlasLayout {
         if let Some(stack) = stack {
             stack.reserve_image_bytes(total_mip_bytes, "atlas animation mip cache")?;
         }
+        // Vanilla `SpriteContents.java:86, 298` and `MipmapGenerator.java:121`: generate one mip
+        // chain for the full animated sprite sheet, then extract each unique frame rectangle.
         let generated = {
-            let build_frame = |&(sprite_index, frame_index): &(usize, usize)| {
-                let image: &SpriteImage = images[sprite_index].borrow();
-                let source_rgba = image
-                    .frame_rgba(frame_index as u32)
-                    .expect("validated animated sprite frame");
-                let mips = generate_sprite_rgba_mip_levels(
-                    &image.id,
-                    image.width,
-                    image.height,
-                    source_rgba,
-                    image.texture_metadata,
-                    image.transparency,
-                    mip_level,
-                )?;
-                Ok((sprite_index, frame_index, mips))
+            let build_sprite_frames = |(sprite_index, unique_frames): &(usize, Vec<usize>)| {
+                let image: &SpriteImage = images[*sprite_index].borrow();
+                let mut extracted = Vec::with_capacity(unique_frames.len());
+                if let Some((columns, sheet_mips)) =
+                    generate_sprite_sheet_mip_levels(image, mip_level)?
+                {
+                    for &frame_index in unique_frames {
+                        let mips = extract_sheet_frame_mip_levels(
+                            &sheet_mips,
+                            columns,
+                            image.width,
+                            image.height,
+                            frame_index as u32,
+                        )?;
+                        extracted.push((frame_index, mips));
+                    }
+                } else {
+                    for &frame_index in unique_frames {
+                        let source_rgba = image
+                            .frame_rgba(frame_index as u32)
+                            .expect("validated animated sprite frame");
+                        let mips = generate_sprite_rgba_mip_levels(
+                            &image.id,
+                            image.width,
+                            image.height,
+                            source_rgba,
+                            image.texture_metadata,
+                            image.transparency,
+                            mip_level,
+                        )?;
+                        extracted.push((frame_index, mips));
+                    }
+                }
+                Ok((*sprite_index, extracted))
             };
             if crate::can_use_rayon() {
                 use rayon::prelude::*;
                 tasks
                     .par_iter()
-                    .map(build_frame)
+                    .map(build_sprite_frames)
                     .collect::<Vec<Result<_>>>()
             } else {
-                tasks.iter().map(build_frame).collect::<Vec<Result<_>>>()
+                tasks
+                    .iter()
+                    .map(build_sprite_frames)
+                    .collect::<Vec<Result<_>>>()
             }
         };
         for item in generated {
-            let (sprite_index, frame_index, mips) = item?;
-            sprites[sprite_index]
+            let (sprite_index, extracted) = item?;
+            let entry = sprites[sprite_index]
                 .as_mut()
-                .expect("animated sprite entry")
-                .frames[frame_index] = Some(mips);
+                .expect("animated sprite entry");
+            for (frame_index, mips) in extracted {
+                entry.frames[frame_index] = Some(mips);
+            }
         }
         Ok(AtlasAnimationMipCache { sprites, mip_level })
     }
@@ -475,16 +515,7 @@ impl AtlasLayout {
             if !animation.interpolate && previous_frame == current_frame {
                 continue;
             }
-            let source_rgba = image.frame_rgba_at_tick(tick)?;
-            let mips = generate_sprite_rgba_mip_levels(
-                &image.id,
-                image.width,
-                image.height,
-                source_rgba.as_ref(),
-                image.texture_metadata,
-                image.transparency,
-                mip_level,
-            )?;
+            let mips = build_sprite_mips_for_tick(image, Some(tick), mip_level)?;
             for (level, mip) in mips.iter().enumerate() {
                 patches.push(sprite_mip_patch(sprite, level as u32, mip)?);
             }
@@ -571,12 +602,12 @@ impl AtlasAnimationMipCache {
                     cached.id
                 );
             }
-            let previous_frame = cached.animation.frame_index_at_tick(previous_tick);
-            let current = cached
-                .animation
-                .frame_at_tick(tick)
+            let schedule = cached
+                .schedule
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("animated sprite {} has no frames", cached.id))?;
-            if !cached.animation.interpolate && previous_frame == Some(current.frame_index) {
+            let current = schedule.frame_at_tick(tick);
+            if !schedule.interpolate && schedule.frame_index_at_tick(previous_tick) == current.frame_index {
                 continue;
             }
             let current_mips = cached.frame_mips(current.frame_index)?;
@@ -1045,21 +1076,7 @@ impl AtlasPacker {
         }
 
         let sprite_mips = {
-            let build_mips = |image: &SpriteImage| {
-                let source_rgba = match tick {
-                    Some(tick) => image.frame_rgba_at_tick(tick)?,
-                    None => std::borrow::Cow::Borrowed(image.rgba.as_slice()),
-                };
-                generate_sprite_rgba_mip_levels(
-                    &image.id,
-                    image.width,
-                    image.height,
-                    source_rgba.as_ref(),
-                    image.texture_metadata,
-                    image.transparency,
-                    mip_level,
-                )
-            };
+            let build_mips = |image: &SpriteImage| build_sprite_mips_for_tick(image, tick, mip_level);
             if crate::can_use_rayon() {
                 use rayon::prelude::*;
                 images
@@ -1090,6 +1107,56 @@ impl AtlasPacker {
 
         Ok(AtlasMipImage { layout, levels })
     }
+}
+
+fn build_sprite_mips_for_tick(
+    image: &SpriteImage,
+    tick: Option<u64>,
+    mip_level: u32,
+) -> Result<Vec<SpriteMipLevel>> {
+    let Some(tick) = tick else {
+        return generate_sprite_mip_levels(image, mip_level);
+    };
+    if let Some(animation) = image.animation.as_ref() {
+        if let Some((columns, sheet_mips)) = generate_sprite_sheet_mip_levels(image, mip_level)? {
+            let frame = animation
+                .frame_at_tick(tick)
+                .ok_or_else(|| anyhow::anyhow!("animated sprite {} has no frames", image.id))?;
+            let current_mips = extract_sheet_frame_mip_levels(
+                &sheet_mips,
+                columns,
+                image.width,
+                image.height,
+                frame.frame_index,
+            )?;
+            if !animation.interpolate || frame.frame_progress <= 0.0 {
+                return Ok(current_mips);
+            }
+            let next_mips = extract_sheet_frame_mip_levels(
+                &sheet_mips,
+                columns,
+                image.width,
+                image.height,
+                frame.next_frame_index,
+            )?;
+            let progress = vanilla_animation_progress(frame.frame_progress);
+            return current_mips
+                .iter()
+                .zip(&next_mips)
+                .map(|(current, next)| interpolate_sprite_mip(current, next, progress))
+                .collect();
+        }
+    }
+    let source_rgba = image.frame_rgba_at_tick(tick)?;
+    generate_sprite_rgba_mip_levels(
+        &image.id,
+        image.width,
+        image.height,
+        source_rgba.as_ref(),
+        image.texture_metadata,
+        image.transparency,
+        mip_level,
+    )
 }
 
 fn sprite_mip_chain_rgba_bytes(width: u32, height: u32, mip_level: u32) -> Result<u64> {
@@ -1728,6 +1795,7 @@ mod tests {
             animation: Some(animation.clone()),
             texture_metadata,
             gui_metadata,
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![vec![255, 255, 255, 255]; 2],
             rgba: vec![255, 255, 255, 255],
         };
@@ -1758,6 +1826,7 @@ mod tests {
             animation: Some(animation),
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![vec![10, 0, 0, 255], vec![20, 0, 0, 255]],
             rgba: vec![10, 0, 0, 255],
         };
@@ -1807,6 +1876,7 @@ mod tests {
             }),
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![vec![0, 0, 100, 255], vec![100, 40, 0, 127]],
             rgba: vec![0, 0, 100, 255],
         };
@@ -1842,6 +1912,7 @@ mod tests {
             }),
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![
                 [10, 20, 30, 255].repeat(4),
                 [110, 120, 130, 255].repeat(4),
@@ -1887,6 +1958,7 @@ mod tests {
             }),
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![vec![0, 0, 100, 255], vec![100, 40, 0, 127]],
             rgba: vec![0, 0, 100, 255],
         };
@@ -1932,6 +2004,7 @@ mod tests {
                 ..SpriteTextureMetadata::default()
             },
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![frame_zero.clone(), frame_one.clone()],
             rgba: frame_zero.clone(),
         };
@@ -2007,6 +2080,7 @@ mod tests {
             }),
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: vec![
                 [10, 20, 30, 255].repeat(4),
                 [40, 50, 60, 255].repeat(4),
@@ -2415,6 +2489,79 @@ mod tests {
         let layout = AtlasPacker::new(64, 1).unwrap().pack(&sources).unwrap();
         let err = layout.prepare_animation_mip_cache(&images, 0).unwrap_err();
         assert!(format!("{err:#}").contains("total frame limit"), "{err:#}");
+    }
+
+    #[test]
+    fn animated_cutout_mips_use_full_sheet_coverage_like_vanilla() {
+        // Two stacked 16x16 cutout frames: frame 0 has 1/4 transparent columns, frame 1 has 1/3
+        // opaque columns. Full-sheet mip generation matches Vanilla level-1 alphas (133 & 255),
+        // keeping all level-1 texels of frame 0 above the 0.5 terrain cutout threshold.
+        let mut frame0 = vec![0_u8; 16 * 16 * 4];
+        let mut frame1 = vec![0_u8; 16 * 16 * 4];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let offset = (y * 16 + x) * 4;
+                if x % 4 != 0 {
+                    frame0[offset..offset + 4].copy_from_slice(&[200, 120, 40, 255]);
+                }
+                if x % 3 == 0 {
+                    frame1[offset..offset + 4].copy_from_slice(&[40, 120, 200, 255]);
+                }
+            }
+        }
+        let image = SpriteImage {
+            id: "minecraft:block/cutout_anim".to_string(),
+            width: 16,
+            height: 16,
+            transparency: SpriteTransparency {
+                has_transparent: true,
+                has_translucent: false,
+            },
+            animation: Some(SpriteAnimation {
+                frame_count: 2,
+                default_frame_time: 1,
+                interpolate: false,
+                frames: vec![
+                    SpriteAnimationFrame { index: 0, time: 1 },
+                    SpriteAnimationFrame { index: 1, time: 1 },
+                ],
+            }),
+            texture_metadata: SpriteTextureMetadata::default(),
+            gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 1,
+            animation_frames_rgba: vec![frame0.clone(), frame1],
+            rgba: frame0,
+        };
+        let images = [image];
+        let atlas = AtlasPacker::new(64, 1)
+            .unwrap()
+            .stitch_mips(&images, 1)
+            .unwrap();
+        let cache = atlas
+            .layout
+            .prepare_animation_mip_cache(&images, 1)
+            .unwrap();
+        let frame0_mip1 = &cache.sprites[0].as_ref().unwrap().frames[0].as_ref().unwrap()[1];
+        let alphas: std::collections::BTreeSet<u8> = frame0_mip1
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| px[3])
+            .collect();
+        assert_eq!(alphas, std::collections::BTreeSet::from([133, 255]));
+
+        // Initial stitched atlas level 1 must match cached frame 0 level 1 exactly.
+        let sprite = &atlas.layout.sprites[0];
+        let content_x = sprite.content.x >> 1;
+        let content_y = sprite.content.y >> 1;
+        for y in 0..8 {
+            for x in 0..8 {
+                let atlas_px = pixel(&atlas.levels[1].rgba, atlas.levels[1].width, content_x + x, content_y + y);
+                let cache_px = pixel(&frame0_mip1.rgba, 8, x, y);
+                assert_eq!(atlas_px, cache_px);
+            }
+        }
     }
 
     fn apply_mip_patch(level: &mut AtlasMipLevel, patch: &AtlasMipPatch) {

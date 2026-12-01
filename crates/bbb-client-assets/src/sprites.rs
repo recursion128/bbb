@@ -155,6 +155,8 @@ pub struct SpriteImage {
     #[serde(default)]
     pub gui_metadata: SpriteGuiMetadata,
     #[serde(default)]
+    pub animation_sheet_columns: u32,
+    #[serde(default)]
     pub animation_frames_rgba: Vec<Vec<u8>>,
     pub rgba: Vec<u8>,
 }
@@ -300,6 +302,7 @@ impl SpriteImage {
             animation,
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
+            animation_sheet_columns: 0,
             animation_frames_rgba: Vec::new(),
             rgba,
         })
@@ -508,8 +511,101 @@ impl SpriteImage {
             Self::new_with_transparency(id, width, height, rgba, transparency, animation)?;
         image.texture_metadata = texture_metadata;
         image.gui_metadata = gui_metadata;
+        image.animation_sheet_columns = if image.animation.is_some() {
+            image_width / width
+        } else {
+            0
+        };
         image.animation_frames_rgba = animation_frames_rgba;
         Ok(image)
+    }
+}
+
+pub(crate) struct AnimationSheetRgba {
+    pub(crate) columns: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+impl SpriteImage {
+    /// Reconstructs the full row-major animation sheet matching the original PNG
+    /// layout so mipmap generation sees the entire sheet (Vanilla `SpriteContents.java:86`).
+    pub(crate) fn animation_sheet_rgba(&self) -> Result<Option<AnimationSheetRgba>> {
+        if self.animation.is_none() || self.animation_frames_rgba.is_empty() {
+            return Ok(None);
+        }
+        let frame_count = u32::try_from(self.animation_frames_rgba.len())
+            .map_err(|_| anyhow::anyhow!("animated sprite {} frame count overflow", self.id))?;
+        let columns = if self.animation_sheet_columns > 0
+            && frame_count.is_multiple_of(self.animation_sheet_columns)
+        {
+            self.animation_sheet_columns
+        } else {
+            1
+        };
+        let rows = frame_count / columns;
+        let sheet_width = self
+            .width
+            .checked_mul(columns)
+            .ok_or_else(|| anyhow::anyhow!("animated sprite {} sheet width overflow", self.id))?;
+        let sheet_height = self
+            .height
+            .checked_mul(rows)
+            .ok_or_else(|| anyhow::anyhow!("animated sprite {} sheet height overflow", self.id))?;
+        let expected_frame_len = rgba_len(self.width, self.height)?;
+        let total_len = rgba_len(sheet_width, sheet_height)?;
+        if columns == 1 {
+            let mut sheet = Vec::with_capacity(total_len);
+            for (index, frame) in self.animation_frames_rgba.iter().enumerate() {
+                if frame.len() != expected_frame_len {
+                    bail!(
+                        "animated sprite {} frame {} has {} RGBA bytes, expected {}",
+                        self.id,
+                        index,
+                        frame.len(),
+                        expected_frame_len
+                    );
+                }
+                sheet.extend_from_slice(frame);
+            }
+            return Ok(Some(AnimationSheetRgba {
+                columns,
+                width: sheet_width,
+                height: sheet_height,
+                rgba: sheet,
+            }));
+        }
+        let mut sheet = vec![0_u8; total_len];
+        let frame_row_bytes = (self.width as usize) * 4;
+        let sheet_row_bytes = (sheet_width as usize) * 4;
+        for (index, frame) in self.animation_frames_rgba.iter().enumerate() {
+            if frame.len() != expected_frame_len {
+                bail!(
+                    "animated sprite {} frame {} has {} RGBA bytes, expected {}",
+                    self.id,
+                    index,
+                    frame.len(),
+                    expected_frame_len
+                );
+            }
+            let col = (index as u32) % columns;
+            let row = (index as u32) / columns;
+            let dst_x_bytes = (col as usize) * frame_row_bytes;
+            let dst_y_start = (row as usize) * (self.height as usize);
+            for local_y in 0..self.height as usize {
+                let src_start = local_y * frame_row_bytes;
+                let dst_start = (dst_y_start + local_y) * sheet_row_bytes + dst_x_bytes;
+                sheet[dst_start..dst_start + frame_row_bytes]
+                    .copy_from_slice(&frame[src_start..src_start + frame_row_bytes]);
+            }
+        }
+        Ok(Some(AnimationSheetRgba {
+            columns,
+            width: sheet_width,
+            height: sheet_height,
+            rgba: sheet,
+        }))
     }
 
     pub(crate) fn source(&self) -> SpriteSource {

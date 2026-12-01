@@ -6,14 +6,14 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_potion_contents",
             "minecraft:bundle_contents",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:potion_contents":"#minecraft:component_condition_potions"}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:potion_contents":"#minecraft:component_condition_potions"}}]}}"##,
             ),
         ),
         (
             "component_condition_container_partial_potion_contents",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:potion_contents":["minecraft:healing"]}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:potion_contents":["minecraft:healing"]}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
@@ -34,14 +34,14 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_writable_book",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:writable_book_content":{"pages":{"contains":["alpha","beta"],"count":[{"test":"alpha","count":2}],"size":3}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:writable_book_content":{"pages":{"contains":["alpha","beta"],"count":[{"test":"alpha","count":2}],"size":3}}}}]}}"#,
             ),
         ),
         (
             "component_condition_container_partial_written_book",
             "minecraft:container",
             Some(
-                r#"{"items":{"count":[{"test":{"components":{"predicates":{"minecraft:written_book_content":{"author":"Alex","title":"Quest","generation":{"min":1,"max":2},"resolved":true,"pages":{"contains":["First page"],"count":[{"test":"First page","count":1}],"size":2}}}}},"count":{"min":2}}]}}"#,
+                r#"{"items":{"count":[{"test":{"predicates":{"minecraft:written_book_content":{"author":"Alex","title":"Quest","generation":{"min":1,"max":2},"resolved":true,"pages":{"contains":["First page"],"count":[{"test":"First page","count":1}],"size":2}}}},"count":{"min":2}}]}}"#,
             ),
         ),
         (
@@ -53,14 +53,14 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_villager_variant",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:villager/variant":"minecraft:plains"}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:villager/variant":"minecraft:plains"}}]}}"#,
             ),
         ),
         (
             "component_condition_container_partial_villager_variant",
             "minecraft:container",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:villager/variant":"minecraft:plains"}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:villager/variant":"minecraft:plains"}}]}}"#,
             ),
         ),
         (
@@ -74,7 +74,7 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_container_partial_attribute_modifiers",
             "minecraft:container",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"count":[{"test":{"operation":"add_value"},"count":1}]}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"count":[{"test":{"operation":"add_value"},"count":1}]}}}}]}}"#,
             ),
         ),
         (
@@ -88,7 +88,7 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_container_partial_attribute_modifiers_attribute",
             "minecraft:container",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:test/speed"}]}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:test/speed"}]}}}}]}}"#,
             ),
         ),
         (
@@ -100,28 +100,28 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_custom_data",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:custom_data":{"owner":"Alex","nested":{"flag":true},"lore":["two"]}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:custom_data":{"owner":"Alex","nested":{"flag":true},"lore":["two"]}}}]}}"#,
             ),
         ),
         (
             "component_condition_container_partial_custom_data",
             "minecraft:container",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:custom_data":{"owner":"Alex","nested":{"flag":true},"lore":["two"]}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:custom_data":{"owner":"Alex","nested":{"flag":true},"lore":["two"]}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_partial_attribute_modifiers",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"count":[{"test":{"operation":"add_value"},"count":1}]}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"count":[{"test":{"operation":"add_value"},"count":1}]}}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_partial_attribute_modifiers_attribute",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:test/speed"}]}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:test/speed"}]}}}}]}}"#,
             ),
         ),
         (
@@ -135,7 +135,7 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_attribute_modifiers_attribute_tag",
             "minecraft:bundle_contents",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"#minecraft:component_condition_damage_attributes","id":"minecraft:test/speed"}]}}}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"#minecraft:component_condition_damage_attributes","id":"minecraft:test/speed"}]}}}}]}}"##,
             ),
         ),
         (
@@ -147,14 +147,14 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_villager_variant_tag",
             "minecraft:bundle_contents",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:villager/variant":"#minecraft:component_condition_villager_types"}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:villager/variant":"#minecraft:component_condition_villager_types"}}]}}"##,
             ),
         ),
         (
             "component_condition_container_partial_villager_variant_tag",
             "minecraft:container",
             Some(
-                r##"{"items":{"contains":[{"components":{"predicates":{"minecraft:villager/variant":"#minecraft:component_condition_villager_types"}}}]}}"##,
+                r##"{"items":{"contains":[{"predicates":{"minecraft:villager/variant":"#minecraft:component_condition_villager_types"}}]}}"##,
             ),
         ),
         (
@@ -168,14 +168,14 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_default_attribute_modifiers",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:base_attack_damage","amount":5.0,"operation":"add_value","slot":"mainhand"}],"size":2}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:base_attack_damage","amount":5.0,"operation":"add_value","slot":"mainhand"}],"size":2}}}}]}}"#,
             ),
         ),
         (
             "component_condition_container_partial_default_attribute_modifiers",
             "minecraft:container",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:base_attack_damage","amount":5.0,"operation":"add_value","slot":"mainhand"}],"size":2}}}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:attribute_modifiers":{"modifiers":{"contains":[{"attribute":"minecraft:attack_damage","id":"minecraft:base_attack_damage","amount":5.0,"operation":"add_value","slot":"mainhand"}],"size":2}}}}]}}"#,
             ),
         ),
         (
@@ -201,7 +201,7 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_partial_custom_data_snbt",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"predicates":{"minecraft:custom_data":"{owner:\"Alex\",level:7,nested:{flag:true},lore:[\"two\"]}"}}}]}}"#,
+                r#"{"items":{"contains":[{"predicates":{"minecraft:custom_data":"{owner:\"Alex\",level:7,nested:{flag:true},lore:[\"two\"]}"}}]}}"#,
             ),
         ),
         (
@@ -215,112 +215,110 @@ pub(super) fn write_component_condition_fixture_tail(assets: &Path) {
             "component_condition_bundle_exact_component_text",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:custom_name":{"text":"Custom Name"},"minecraft:item_name":"Item Name"}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:custom_name":{"text":"Custom Name"},"minecraft:item_name":"Item Name"}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_lore",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:lore":[{"text":"Lore one"},"Lore two"]}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:lore":[{"text":"Lore one"},"Lore two"]}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_unbreakable",
             "minecraft:bundle_contents",
-            Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:unbreakable":{}}}}]}}"#,
-            ),
+            Some(r#"{"items":{"contains":[{"components":{"minecraft:unbreakable":{}}}]}}"#),
         ),
         (
             "component_condition_bundle_exact_custom_data",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:custom_data":"{owner:\"Alex\",level:7}"}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:custom_data":"{owner:\"Alex\",level:7}"}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_potion_contents",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:potion_contents":{"potion":"healing","custom_color":9223372036854775809,"custom_effects":[{"id":"haste","amplifier":257,"duration":9223372036854776008,"show_icon":null,"ignored_effect":"retained by Gson","hidden_effect":{"amplifier":0,"duration":40,"ambient":false,"show_particles":true,"show_icon":false,"ignored_hidden":1}}],"custom_name":"healing","ignored_root":true}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:potion_contents":{"potion":"healing","custom_color":9223372036854775809,"custom_effects":[{"id":"haste","amplifier":257,"duration":9223372036854776008,"show_icon":null,"ignored_effect":"retained by Gson","hidden_effect":{"amplifier":0,"duration":40,"ambient":false,"show_particles":true,"show_icon":false,"ignored_hidden":1}}],"custom_name":"healing","ignored_root":true}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_writable_book",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:writable_book_content":{"pages":["alpha",{"raw":"beta","filtered":"filtered beta"}]}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:writable_book_content":{"pages":["alpha",{"raw":"beta","filtered":"filtered beta"}]}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_firework_explosion",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:firework_explosion":{"shape":"star","colors":[1122867],"fade_colors":[4478310],"has_trail":true,"has_twinkle":false}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:firework_explosion":{"shape":"star","colors":[1122867],"fade_colors":[4478310],"has_trail":true,"has_twinkle":false}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_fireworks",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:fireworks":{"flight_duration":2,"explosions":[{"shape":"star","colors":[1122867],"fade_colors":[4478310],"has_trail":true,"has_twinkle":false}]}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:fireworks":{"flight_duration":2,"explosions":[{"shape":"star","colors":[1122867],"fade_colors":[4478310],"has_trail":true,"has_twinkle":false}]}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_jukebox_playable",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:jukebox_playable":{"sound_event":"minecraft:entity.cat.ambient","description":{"text":"Test","extra":[{"text":" song"}]},"length_in_seconds":3.5,"comparator_output":7}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:jukebox_playable":{"sound_event":"minecraft:entity.cat.ambient","description":{"text":"Test","extra":[{"text":" song"}]},"length_in_seconds":3.5,"comparator_output":7}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_trim",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:trim":{"material":{"asset_name":"test_material","override_armor_assets":{"minecraft:iron":"test_material_iron"},"description":{"text":"Test material"}},"pattern":{"asset_id":"minecraft:test_pattern","description":{"text":"Test","extra":[{"text":" pattern"}]},"decal":true}}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:trim":{"material":{"asset_name":"test_material","override_armor_assets":{"minecraft:iron":"test_material_iron"},"description":{"text":"Test material"}},"pattern":{"asset_id":"minecraft:test_pattern","description":{"text":"Test","extra":[{"text":" pattern"}]},"decal":true}}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_enchantments",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:enchantments":{"minecraft:sharpness":3,"minecraft:mending":1}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:enchantments":{"minecraft:sharpness":3,"minecraft:mending":1}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_stored_enchantments",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:stored_enchantments":{"minecraft:mending":1}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:stored_enchantments":{"minecraft:mending":1}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_villager_variant",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:villager/variant":"minecraft:plains"}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:villager/variant":"minecraft:plains"}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_lodestone_tracker",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:lodestone_tracker":{"target":{"dimension":"minecraft:overworld","pos":[10,64,-4]},"tracked":false}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:lodestone_tracker":{"target":{"dimension":"minecraft:overworld","pos":[10,64,-4]},"tracked":false}}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_attribute_modifiers",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:attribute_modifiers":[{"type":"minecraft:attack_damage","id":"minecraft:test/attack","amount":2.5,"operation":"add_value","slot":"mainhand","display":{"type":"hidden"}},{"type":"minecraft:scale","id":"minecraft:test/scale","amount":1.25,"operation":"add_multiplied_base","slot":"hand","display":{"type":"override","value":{"text":"Heavy","bold":true,"extra":[{"text":" hit","color":"red"}]}}}]}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:attribute_modifiers":[{"type":"minecraft:attack_damage","id":"minecraft:test/attack","amount":2.5,"operation":"add_value","slot":"mainhand","display":{"type":"hidden"}},{"type":"minecraft:scale","id":"minecraft:test/scale","amount":1.25,"operation":"add_multiplied_base","slot":"hand","display":{"type":"override","value":{"text":"Heavy","bold":true,"extra":[{"text":" hit","color":"red"}]}}}]}}]}}"#,
             ),
         ),
         (
             "component_condition_bundle_exact_written_book",
             "minecraft:bundle_contents",
             Some(
-                r#"{"items":{"contains":[{"components":{"components":{"minecraft:written_book_content":{"title":{"raw":"Quest","filtered":"Filtered Quest"},"author":"Alex","generation":1,"pages":[{"text":"First","extra":[{"text":" page","italic":true}]},{"raw":{"translate":"Second","with":["page"]},"filtered":{"text":"Filtered second","extra":[{"text":" page","color":"blue"}]}}],"resolved":true}}}}]}}"#,
+                r#"{"items":{"contains":[{"components":{"minecraft:written_book_content":{"title":{"raw":"Quest","filtered":"Filtered Quest"},"author":"Alex","generation":1,"pages":[{"text":"First","extra":[{"text":" page","italic":true}]},{"raw":{"translate":"Second","with":["page"]},"filtered":{"text":"Filtered second","extra":[{"text":" page","color":"blue"}]}}],"resolved":true}}}]}}"#,
             ),
         ),
         (

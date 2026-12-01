@@ -13,6 +13,21 @@ use crate::{
     rgba_len, rgba_offset, PackRoots,
 };
 
+// Vanilla `GrassColor.java:11` (-65281), `FoliageColor.java:15` (-12012264), and
+// `DryFoliageColor.java:12` (-10732494) fallback colors when `(y << 8) | x >= pixels.length`.
+pub const GRASS_COLORMAP_DEFAULT_RGB: [u8; 3] = rgb_from_argb(-65_281);
+pub const FOLIAGE_COLORMAP_DEFAULT_RGB: [u8; 3] = rgb_from_argb(-12_012_264);
+pub const DRY_FOLIAGE_COLORMAP_DEFAULT_RGB: [u8; 3] = rgb_from_argb(-10_732_494);
+
+const fn rgb_from_argb(argb: i32) -> [u8; 3] {
+    let value = argb as u32;
+    [
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        (value & 0xff) as u8,
+    ]
+}
+
 fn parse_hex_rgb(color: &str) -> Result<[u8; 3]> {
     let color = color
         .strip_prefix('#')
@@ -76,12 +91,27 @@ impl ColorMapImage {
         Self::new(width, height, rgba.into_raw())
     }
 
-    pub fn sample_temperature_downfall(&self, temperature: f32, downfall: f32) -> [u8; 3] {
-        let temperature = temperature.clamp(0.0, 1.0);
-        let downfall = (downfall.clamp(0.0, 1.0) * temperature).clamp(0.0, 1.0);
-        let x = ((1.0 - temperature) * (self.width - 1) as f32) as u32;
-        let y = ((1.0 - downfall) * (self.height - 1) as f32) as u32;
-        self.rgb_at(x, y)
+    /// Samples the flat row-major pixel array using Vanilla `ColorMapColorUtil.java:4-10`
+    /// (`(y << 8) | x` over fixed 0..=255 climate coordinates), returning `default_rgb`
+    /// when the index falls outside the decoded pixel buffer.
+    pub fn sample_temperature_downfall(
+        &self,
+        temperature: f32,
+        downfall: f32,
+        default_rgb: [u8; 3],
+    ) -> [u8; 3] {
+        let temperature = f64::from(temperature.clamp(0.0, 1.0));
+        let downfall = (f64::from(downfall.clamp(0.0, 1.0)) * temperature).clamp(0.0, 1.0);
+        let x = ((1.0 - temperature) * 255.0) as usize;
+        let y = ((1.0 - downfall) * 255.0) as usize;
+        let index = (y << 8) | x;
+        let Some(offset) = index.checked_mul(4) else {
+            return default_rgb;
+        };
+        match self.rgba.get(offset..offset + 3) {
+            Some([r, g, b]) => [*r, *g, *b],
+            _ => default_rgb,
+        }
     }
 
     pub fn rgb_at(&self, x: u32, y: u32) -> [u8; 3] {
@@ -101,6 +131,30 @@ pub struct TerrainColorMaps {
     pub grass: ColorMapImage,
     pub foliage: ColorMapImage,
     pub dry_foliage: Option<ColorMapImage>,
+}
+
+impl TerrainColorMaps {
+    pub fn sample_grass(&self, temperature: f32, downfall: f32) -> [u8; 3] {
+        self.grass
+            .sample_temperature_downfall(temperature, downfall, GRASS_COLORMAP_DEFAULT_RGB)
+    }
+
+    pub fn sample_foliage(&self, temperature: f32, downfall: f32) -> [u8; 3] {
+        self.foliage
+            .sample_temperature_downfall(temperature, downfall, FOLIAGE_COLORMAP_DEFAULT_RGB)
+    }
+
+    pub fn sample_dry_foliage(&self, temperature: f32, downfall: f32) -> [u8; 3] {
+        self.dry_foliage
+            .as_ref()
+            .map_or(DRY_FOLIAGE_COLORMAP_DEFAULT_RGB, |colormap| {
+                colormap.sample_temperature_downfall(
+                    temperature,
+                    downfall,
+                    DRY_FOLIAGE_COLORMAP_DEFAULT_RGB,
+                )
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -270,17 +324,72 @@ mod tests {
 
     #[test]
     fn colormap_samples_temperature_downfall_coordinates() {
-        let mut rgba = Vec::new();
-        for y in 0u8..4 {
-            for x in 0u8..4 {
-                rgba.extend([x * 10, y * 20, x + y, 255]);
+        let mut rgba = Vec::with_capacity(256 * 256 * 4);
+        for y in 0u32..256 {
+            for x in 0u32..256 {
+                rgba.extend([x as u8, y as u8, ((x + y) & 0xff) as u8, 255]);
             }
         }
-        let colormap = ColorMapImage::new(4, 4, rgba).unwrap();
+        let colormap = ColorMapImage::new(256, 256, rgba).unwrap();
 
-        assert_eq!(colormap.sample_temperature_downfall(1.0, 1.0), [0, 0, 0]);
-        assert_eq!(colormap.sample_temperature_downfall(0.5, 1.0), [10, 20, 2]);
-        assert_eq!(colormap.sample_temperature_downfall(0.0, 1.0), [30, 60, 6]);
+        assert_eq!(
+            colormap.sample_temperature_downfall(1.0, 1.0, super::GRASS_COLORMAP_DEFAULT_RGB),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            colormap.sample_temperature_downfall(0.5, 1.0, super::GRASS_COLORMAP_DEFAULT_RGB),
+            [127, 127, 254]
+        );
+        assert_eq!(
+            colormap.sample_temperature_downfall(0.0, 1.0, super::GRASS_COLORMAP_DEFAULT_RGB),
+            [255, 255, 254]
+        );
+    }
+
+    #[test]
+    fn colormap_nonstandard_dimensions_use_vanilla_flat_index_and_defaults() {
+        // 256x512 colormap: Vanilla indexes `(y << 8) | x` in `0..65536`, so only the top 256 rows
+        // are ever sampled even if rows 256..512 hold completely different colors.
+        let mut tall_rgba = vec![0u8; 256 * 512 * 4];
+        for y in 0..256usize {
+            for x in 0..256usize {
+                let offset = (y * 256 + x) * 4;
+                tall_rgba[offset..offset + 4].copy_from_slice(&[10, 20, 30, 255]);
+            }
+        }
+        for y in 256..512usize {
+            for x in 0..256usize {
+                let offset = (y * 256 + x) * 4;
+                tall_rgba[offset..offset + 4].copy_from_slice(&[200, 100, 50, 255]);
+            }
+        }
+        let tall = ColorMapImage::new(256, 512, tall_rgba).unwrap();
+        assert_eq!(
+            tall.sample_temperature_downfall(0.0, 0.0, super::GRASS_COLORMAP_DEFAULT_RGB),
+            [10, 20, 30]
+        );
+
+        // Small 4x4 colormap: index 0 (temp=1.0, rain=1.0) hits pixel 0, while out-of-range indices
+        // return each colormap's Vanilla default color.
+        let tiny = ColorMapImage::new(4, 4, [1, 2, 3, 255].repeat(16)).unwrap();
+        let colormaps = super::TerrainColorMaps {
+            grass: tiny.clone(),
+            foliage: tiny.clone(),
+            dry_foliage: Some(tiny),
+        };
+        assert_eq!(colormaps.sample_grass(1.0, 1.0), [1, 2, 3]);
+        assert_eq!(
+            colormaps.sample_grass(0.5, 0.5),
+            super::GRASS_COLORMAP_DEFAULT_RGB
+        );
+        assert_eq!(
+            colormaps.sample_foliage(0.5, 0.5),
+            super::FOLIAGE_COLORMAP_DEFAULT_RGB
+        );
+        assert_eq!(
+            colormaps.sample_dry_foliage(0.5, 0.5),
+            super::DRY_FOLIAGE_COLORMAP_DEFAULT_RGB
+        );
     }
 
     #[test]

@@ -538,13 +538,7 @@ pub(super) fn item_tint_source_default_color(
             temperature,
             downfall,
         } => colormaps
-            .map(|colormaps| {
-                rgb_u8_tint(
-                    colormaps
-                        .grass
-                        .sample_temperature_downfall(*temperature, *downfall),
-                )
-            })
+            .map(|colormaps| rgb_u8_tint(colormaps.sample_grass(*temperature, *downfall)))
             .unwrap_or_else(|| rgb_u8_tint([0x91, 0xbd, 0x59])),
     }
 }

@@ -16,19 +16,24 @@ pub(crate) struct RawBlockModel {
     pub(super) display: Option<RawBlockModelDisplayTransforms>,
     #[serde(default)]
     pub(super) textures: BTreeMap<String, RawTextureReference>,
+    // Vanilla `CuboidModel.java:82-94` distinguishes omitted `elements` from explicit `"elements": []`.
     #[serde(default)]
-    pub(super) elements: Vec<RawBlockElement>,
+    pub(super) elements: Option<Vec<RawBlockElement>>,
 }
 
 impl RawBlockModel {
     pub(super) fn element_count(&self) -> usize {
-        self.elements.len()
+        self.elements.as_ref().map_or(0, Vec::len)
     }
 
     pub(super) fn face_count(&self) -> Option<usize> {
-        self.elements.iter().try_fold(0_usize, |count, element| {
-            count.checked_add(element.faces.len())
-        })
+        self.elements
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .try_fold(0_usize, |count, element| {
+                count.checked_add(element.faces.len())
+            })
     }
 
     pub(super) fn texture_slot_count(&self) -> usize {
@@ -127,6 +132,13 @@ pub(super) enum RawTextureReference {
 }
 
 impl RawTextureReference {
+    pub(super) fn as_slot_reference(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => value.strip_prefix('#'),
+            Self::Object { .. } => None,
+        }
+    }
+
     pub(super) fn texture_id(&self) -> Option<&str> {
         match self {
             Self::String(value) => Some(value),

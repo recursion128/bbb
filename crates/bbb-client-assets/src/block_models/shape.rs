@@ -4,14 +4,14 @@ use std::sync::OnceLock;
 use super::{
     raw_model::RawBlockModelFace, resolve_texture_alias, BlockFaceTextures, BlockModelBox,
     BlockModelCross, BlockModelFace, BlockModelQuad, BlockModelShape, RawBlockElement,
-    RawBlockElementRotation, ResolvedTextureReference,
+    RawBlockElementRotation, TextureSlotEntry,
 };
 
 /// Bakes `elements` to exact geometry: axis-aligned boxes when every element is one, quads
 /// otherwise. `simplify_model_shape` picks the renderer's fast paths afterwards.
 pub(super) fn classify_model_shape(
     elements: &[RawBlockElement],
-    textures: &BTreeMap<String, ResolvedTextureReference>,
+    textures: &BTreeMap<String, TextureSlotEntry>,
 ) -> BlockModelShape {
     if let Some(mut boxes) = elements
         .iter()
@@ -257,7 +257,7 @@ fn same_quad_geometry(quad: &BlockModelQuad, other: &BlockModelQuad) -> bool {
 
 fn element_box_shape(
     element: &RawBlockElement,
-    textures: &BTreeMap<String, ResolvedTextureReference>,
+    textures: &BTreeMap<String, TextureSlotEntry>,
 ) -> Option<BlockModelBox> {
     if element.rotation.is_some() {
         return None;
@@ -283,10 +283,12 @@ fn element_box_shape(
         let face = BlockModelFace::from_name(face_name)?;
         let index = face.index();
         face_present[face.index()] = true;
-        face_uvs[index] = raw_face
-            .uv
-            .and_then(quantize_uv_0_16)
-            .unwrap_or_else(|| default_face_uv(from, to, face));
+        // Vanilla `CuboidFace.java:58-73` preserves fractional explicit UVs; fall back to
+        // `element_quads` when an explicit UV crop cannot be represented as `[u8; 4]` in `0..=16`.
+        face_uvs[index] = match raw_face.uv {
+            Some(uv) => quantize_uv_0_16(uv)?,
+            None => default_face_uv(from, to, face),
+        };
         face_uv_rotations[index] = raw_face
             .rotation
             .map(quantize_face_uv_rotation)
@@ -323,7 +325,7 @@ fn element_box_shape(
 
 fn element_quads(
     element: &RawBlockElement,
-    textures: &BTreeMap<String, ResolvedTextureReference>,
+    textures: &BTreeMap<String, TextureSlotEntry>,
 ) -> Option<Vec<BlockModelQuad>> {
     // Flat (ladders, crops, bars) and inverted (`cube_all_inner_faces`) elements are valid:
     // `CuboidModelElement` only bounds each coordinate to [-16, 32].

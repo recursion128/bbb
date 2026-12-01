@@ -1356,7 +1356,7 @@ fn biome_climate_changes_colormap_sample() {
             Some(7),
             None
         ),
-        TerrainTint::from_rgb_u8(30, 60, 6)
+        TerrainTint::from_rgb_u8(255, 255, 254)
     );
 }
 
@@ -1740,25 +1740,18 @@ fn unique_temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 fn flat_colormap(rgb: [u8; 3]) -> bbb_client_assets::ColorMapImage {
-    bbb_client_assets::ColorMapImage::new(
-        2,
-        2,
-        [rgb, rgb, rgb, rgb]
-            .into_iter()
-            .flat_map(|[r, g, b]| [r, g, b, 255])
-            .collect(),
-    )
-    .unwrap()
+    bbb_client_assets::ColorMapImage::new(256, 256, [rgb[0], rgb[1], rgb[2], 255].repeat(256 * 256))
+        .unwrap()
 }
 
 fn coordinate_colormap() -> bbb_client_assets::ColorMapImage {
-    let mut rgba = Vec::new();
-    for y in 0u8..4 {
-        for x in 0u8..4 {
-            rgba.extend([x * 10, y * 20, x + y, 255]);
+    let mut rgba = Vec::with_capacity(256 * 256 * 4);
+    for y in 0u32..256 {
+        for x in 0u32..256 {
+            rgba.extend([x as u8, y as u8, ((x + y) & 0xff) as u8, 255]);
         }
     }
-    bbb_client_assets::ColorMapImage::new(4, 4, rgba).unwrap()
+    bbb_client_assets::ColorMapImage::new(256, 256, rgba).unwrap()
 }
 
 fn block_model_box_with_face_texture(

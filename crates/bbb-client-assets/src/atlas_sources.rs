@@ -24,10 +24,38 @@ use crate::{
     sprites::{SpriteImage, SpriteSource, SpriteTransparency},
 };
 
-type AtlasEntries = IndexMap<ResourceLocation, AtlasTextureEntry>;
+type PlannedAtlasEntries = IndexMap<ResourceLocation, PlannedAtlasEntry>;
 const MAX_ATLAS_FILTER_RULES: usize = 256;
 const MAX_ATLAS_ENTRIES: usize = 32_768;
 const ATLAS_ENTRY_LOGICAL_BYTES: u64 = 128;
+
+struct PalettedPermutationSource {
+    palette_key: ResourceLocation,
+    permutations: BTreeMap<String, ResourceLocation>,
+}
+
+struct UnstitchSource {
+    resource: Box<PackResource>,
+    divisor_x: f64,
+    divisor_y: f64,
+}
+
+enum PlannedAtlasEntry {
+    File {
+        id: String,
+        resource: Box<PackResource>,
+    },
+    PalettedPermutation {
+        id: String,
+        source_index: usize,
+        texture: ResourceLocation,
+        suffix: String,
+    },
+    Unstitch {
+        source_index: usize,
+        region: UnstitchRegion,
+    },
+}
 
 pub(crate) fn load_atlas_texture_entries_with_budget(
     stack: &PackResourceStack,
@@ -41,8 +69,10 @@ pub(crate) fn load_atlas_texture_entries_with_budget(
         stack,
         budget,
         raw_texture_cache: HashMap::new(),
+        paletted_sources: Vec::new(),
+        unstitch_sources: Vec::new(),
     };
-    let mut entries = AtlasEntries::new();
+    let mut entries = PlannedAtlasEntries::new();
     let mut filter_rules = 0usize;
 
     for resource in atlas_resources {
@@ -113,9 +143,10 @@ pub(crate) fn load_atlas_texture_entries_with_budget(
         }
     }
     entries.shift_remove(&ResourceLocation::parse(MISSING_TEXTURE_ID)?);
+    let materialized = loader.materialize_entries(entries)?;
     Ok(
         std::iter::once(AtlasTextureEntry::Image(missing_texture_image()?))
-            .chain(entries.into_values())
+            .chain(materialized)
             .collect(),
     )
 }
@@ -164,10 +195,12 @@ struct AtlasTextureLoader<'a> {
     stack: &'a PackResourceStack,
     budget: &'a mut PngDecodeBudget,
     raw_texture_cache: HashMap<ResourceLocation, Arc<SpriteImage>>,
+    paletted_sources: Vec<PalettedPermutationSource>,
+    unstitch_sources: Vec<UnstitchSource>,
 }
 
 impl<'a> AtlasTextureLoader<'a> {
-    fn admit_entry(&self, entries: &AtlasEntries, id: &ResourceLocation) -> Result<()> {
+    fn admit_entry(&self, entries: &PlannedAtlasEntries, id: &ResourceLocation) -> Result<()> {
         if !entries.contains_key(id) {
             let next_count = u64::try_from(entries.len().saturating_add(1))
                 .context("atlas entry count overflow")?;
@@ -192,7 +225,7 @@ impl<'a> AtlasTextureLoader<'a> {
 
     fn append_directory_atlas_entries(
         &self,
-        entries: &mut AtlasEntries,
+        entries: &mut PlannedAtlasEntries,
         source_path: &str,
         prefix: &str,
     ) -> Result<()> {
@@ -209,7 +242,7 @@ impl<'a> AtlasTextureLoader<'a> {
             let sprite_id = id.id();
             entries.insert(
                 id,
-                AtlasTextureEntry::File {
+                PlannedAtlasEntry::File {
                     id: sprite_id,
                     resource: Box::new(resource),
                 },
@@ -220,7 +253,7 @@ impl<'a> AtlasTextureLoader<'a> {
 
     fn append_single_entry(
         &self,
-        entries: &mut AtlasEntries,
+        entries: &mut PlannedAtlasEntries,
         resource: &ResourceLocation,
         sprite: &ResourceLocation,
     ) -> Result<()> {
@@ -228,7 +261,7 @@ impl<'a> AtlasTextureLoader<'a> {
             self.admit_entry(entries, sprite)?;
             entries.insert(
                 sprite.clone(),
-                AtlasTextureEntry::File {
+                PlannedAtlasEntry::File {
                     id: sprite.id(),
                     resource: Box::new(resource),
                 },
@@ -239,7 +272,7 @@ impl<'a> AtlasTextureLoader<'a> {
 
     fn append_paletted_permutation_entries(
         &mut self,
-        entries: &mut AtlasEntries,
+        entries: &mut PlannedAtlasEntries,
         textures: &[ResourceLocation],
         palette_key: &ResourceLocation,
         permutations: &BTreeMap<String, ResourceLocation>,
@@ -271,55 +304,33 @@ impl<'a> AtlasTextureLoader<'a> {
                 )));
             }
         }
-        // Vanilla `PalettedPermutations.run` registers a `PalettedSpriteSupplier` for every
-        // `(texture, permutation)` whose base PNG exists, replacing any earlier entry under that
-        // sprite ID; if `palette_key` or that permutation's palette PNG is absent, the supplier
-        // returns null and omits the sprite instead of leaving the earlier entry exposed.
-        let key = self.optional_raw_texture_image(palette_key)?;
-        let key_indices = key.as_deref().map(palette_indices);
-        let mut palettes = Vec::with_capacity(permutations.len());
-        let mut missing_suffixes = Vec::new();
-        for (suffix, palette) in permutations {
-            if key.is_some() {
-                if let Some(palette_image) = self.optional_raw_texture_image(palette)? {
-                    palettes.push((suffix.as_str(), palette_image));
-                    continue;
-                }
-            }
-            missing_suffixes.push(suffix.as_str());
-        }
+        // Vanilla `SpriteSourceList.java:34-62` and `PalettedPermutations.java:50-74, 127-146`:
+        // Register discardable permutation entries for every `(texture, permutation)` whose base
+        // PNG exists, replacing earlier entries under that ID; decode palettes/base images and
+        // recolor pixels only for entries that survive later overrides and filters.
+        let source_index = self.paletted_sources.len();
+        self.paletted_sources.push(PalettedPermutationSource {
+            palette_key: palette_key.clone(),
+            permutations: permutations.clone(),
+        });
 
         for texture in textures {
-            if palettes.is_empty() {
-                if self.texture_resource(texture)?.is_some() {
-                    for suffix in &missing_suffixes {
-                        let permutation = texture.with_suffix(&format!("{separator}{suffix}"))?;
-                        entries.shift_remove(&permutation);
-                    }
-                }
+            if self.texture_resource(texture)?.is_none() {
                 continue;
             }
-            let Some(base) = self.optional_raw_texture_image(texture)? else {
-                continue;
-            };
-            for suffix in &missing_suffixes {
-                let permutation = texture.with_suffix(&format!("{separator}{suffix}"))?;
-                entries.shift_remove(&permutation);
-            }
-            let outputs = apply_palette_permutations(
-                &base,
-                key.as_ref().expect("key loaded when palettes are present"),
-                key_indices
-                    .as_ref()
-                    .expect("key indices loaded when palettes are present"),
-                &palettes,
-                self.budget,
-            )?;
-            for ((suffix, _), rgba) in palettes.iter().zip(outputs) {
+            for suffix in permutations.keys() {
                 let permutation = texture.with_suffix(&format!("{separator}{suffix}"))?;
                 self.admit_entry(entries, &permutation)?;
-                let image = SpriteImage::new(permutation.id(), base.width, base.height, rgba)?;
-                entries.insert(permutation, AtlasTextureEntry::Image(image));
+                let id = permutation.id();
+                entries.insert(
+                    permutation,
+                    PlannedAtlasEntry::PalettedPermutation {
+                        id,
+                        source_index,
+                        texture: texture.clone(),
+                        suffix: suffix.clone(),
+                    },
+                );
             }
         }
         Ok(())
@@ -327,7 +338,7 @@ impl<'a> AtlasTextureLoader<'a> {
 
     fn append_unstitch_entries(
         &mut self,
-        entries: &mut AtlasEntries,
+        entries: &mut PlannedAtlasEntries,
         resource: &ResourceLocation,
         regions: &[UnstitchRegion],
         divisor_x: f64,
@@ -342,24 +353,128 @@ impl<'a> AtlasTextureLoader<'a> {
         let Some(pack_resource) = self.texture_resource(resource)? else {
             return Ok(());
         };
-        let (source_width, source_height, rgba) =
-            read_raw_png(&pack_resource, self.stack, self.budget)?;
+        let source_index = self.unstitch_sources.len();
+        self.unstitch_sources.push(UnstitchSource {
+            resource: Box::new(pack_resource),
+            divisor_x,
+            divisor_y,
+        });
         for region in regions {
             self.admit_entry(entries, &region.sprite)?;
             entries.insert(
                 region.sprite.clone(),
-                AtlasTextureEntry::Image(unstitch_region(
-                    source_width,
-                    source_height,
-                    &rgba,
-                    region,
-                    divisor_x,
-                    divisor_y,
-                    self.budget,
-                )?),
+                PlannedAtlasEntry::Unstitch {
+                    source_index,
+                    region: region.clone(),
+                },
             );
         }
         Ok(())
+    }
+
+    fn materialize_entries(
+        &mut self,
+        entries: PlannedAtlasEntries,
+    ) -> Result<Vec<AtlasTextureEntry>> {
+        struct PlannedPermutationTarget {
+            slot: usize,
+            id: String,
+            suffix: String,
+        }
+        let mut resolved: Vec<Option<AtlasTextureEntry>> = vec![None; entries.len()];
+        let mut paletted_groups: IndexMap<(usize, ResourceLocation), Vec<PlannedPermutationTarget>> =
+            IndexMap::new();
+        let mut unstitch_groups: IndexMap<usize, Vec<(usize, UnstitchRegion)>> = IndexMap::new();
+
+        for (slot, entry) in entries.into_values().enumerate() {
+            match entry {
+                PlannedAtlasEntry::File { id, resource } => {
+                    resolved[slot] = Some(AtlasTextureEntry::File { id, resource });
+                }
+                PlannedAtlasEntry::PalettedPermutation {
+                    id,
+                    source_index,
+                    texture,
+                    suffix,
+                } => {
+                    paletted_groups
+                        .entry((source_index, texture))
+                        .or_default()
+                        .push(PlannedPermutationTarget { slot, id, suffix });
+                }
+                PlannedAtlasEntry::Unstitch {
+                    source_index,
+                    region,
+                } => {
+                    unstitch_groups
+                        .entry(source_index)
+                        .or_default()
+                        .push((slot, region));
+                }
+            }
+        }
+
+        let paletted_sources = std::mem::take(&mut self.paletted_sources);
+        let mut key_indices_cache: HashMap<ResourceLocation, HashMap<[u8; 3], usize>> =
+            HashMap::new();
+        for ((source_index, texture), items) in paletted_groups {
+            let source = &paletted_sources[source_index];
+            let Some(key) = self.optional_raw_texture_image(&source.palette_key)? else {
+                continue;
+            };
+            let mut surviving = Vec::with_capacity(items.len());
+            for item in items {
+                let palette_loc = &source.permutations[&item.suffix];
+                if let Some(palette_image) = self.optional_raw_texture_image(palette_loc)? {
+                    surviving.push((item, palette_image));
+                }
+            }
+            if surviving.is_empty() {
+                continue;
+            }
+            let Some(base) = self.optional_raw_texture_image(&texture)? else {
+                continue;
+            };
+            let key_indices = key_indices_cache
+                .entry(source.palette_key.clone())
+                .or_insert_with(|| palette_indices(&key));
+            let palette_refs: Vec<(&str, &SpriteImage)> = surviving
+                .iter()
+                .map(|(item, image)| (item.suffix.as_str(), image.as_ref()))
+                .collect();
+            let outputs = apply_palette_permutations(
+                &base,
+                &key,
+                key_indices,
+                &palette_refs,
+                self.budget,
+            )?;
+            for ((item, _), rgba) in surviving.into_iter().zip(outputs) {
+                let image = SpriteImage::new(item.id, base.width, base.height, rgba)?;
+                resolved[item.slot] = Some(AtlasTextureEntry::Image(image));
+            }
+        }
+
+        let unstitch_sources = std::mem::take(&mut self.unstitch_sources);
+        for (source_index, regions) in unstitch_groups {
+            let source = &unstitch_sources[source_index];
+            let (source_width, source_height, rgba) =
+                read_raw_png(&source.resource, self.stack, self.budget)?;
+            for (slot, region) in regions {
+                let image = unstitch_region(
+                    source_width,
+                    source_height,
+                    &rgba,
+                    &region,
+                    source.divisor_x,
+                    source.divisor_y,
+                    self.budget,
+                )?;
+                resolved[slot] = Some(AtlasTextureEntry::Image(image));
+            }
+        }
+
+        Ok(resolved.into_iter().flatten().collect())
     }
 
     fn texture_resource(&self, location: &ResourceLocation) -> Result<Option<PackResource>> {
@@ -2256,6 +2371,76 @@ mod tests {
         let replaced_entries = load_atlas_texture_entries(&replace_roots, "items").unwrap();
         let replaced_ids: Vec<&str> = replaced_entries.iter().map(entry_id).collect();
         assert_eq!(replaced_ids, vec!["minecraft:missingno"]);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discarded_paletted_permutations_do_not_decode_or_consume_image_budget() {
+        let root = unique_temp_dir("atlas-deferred-palettes");
+        let base = root.join("sources").join(MC_VERSION);
+        let base_assets = base.join("assets/minecraft");
+        std::fs::create_dir_all(base_assets.join("textures/trims")).unwrap();
+        std::fs::create_dir_all(base_assets.join("textures/palettes")).unwrap();
+        std::fs::create_dir_all(base_assets.join("textures/custom")).unwrap();
+        // Base trim + palette are 4x4 (64 bytes each); surviving replacement is 1x1 (4 bytes).
+        write_rgba_png(&base_assets.join("textures/trims/base.png"), 4, 4, &[10, 20, 30, 255].repeat(16));
+        write_rgba_png(&base_assets.join("textures/palettes/key.png"), 4, 4, &[10, 20, 30, 255].repeat(16));
+        write_rgba_png(&base_assets.join("textures/palettes/gold.png"), 4, 4, &[250, 210, 40, 255].repeat(16));
+        write_rgba_png(&base_assets.join("textures/palettes/iron.png"), 4, 4, &[200, 200, 200, 255].repeat(16));
+        write_rgba_png(&base_assets.join("textures/custom/gold.png"), 1, 1, &[1, 2, 3, 255]);
+        write_json(
+            &base_assets.join("atlases/items.json"),
+            r#"{
+              "sources": [
+                {
+                  "type": "minecraft:paletted_permutations",
+                  "textures": ["minecraft:trims/base"],
+                  "palette_key": "minecraft:palettes/key",
+                  "permutations": {
+                    "gold": "minecraft:palettes/gold",
+                    "iron": "minecraft:palettes/iron"
+                  }
+                }
+              ]
+            }"#,
+        );
+        let overlay = root.join("overlay");
+        write_json(
+            &overlay.join("pack.mcmeta"),
+            r#"{"pack":{"description":"overlay","min_format":84,"max_format":84}}"#,
+        );
+        write_json(
+            &overlay.join("assets/minecraft/atlases/items.json"),
+            r#"{
+              "sources": [
+                {
+                  "type": "minecraft:single",
+                  "resource": "minecraft:custom/gold",
+                  "sprite": "minecraft:trims/base_gold"
+                },
+                {
+                  "type": "minecraft:filter",
+                  "pattern": { "namespace": "minecraft", "path": "trims/base_iron" }
+                }
+              ]
+            }"#,
+        );
+
+        let roots = PackRoots::from_root(&root)
+            .unwrap()
+            .with_resource_pack_dirs([overlay.clone()]);
+        let selected = crate::SelectedClientPackStack::from_startup_dirs(&roots, [overlay]).unwrap();
+        // A 16-byte image budget cannot fit any 4x4 palette or base PNG (64B each), so reload
+        // succeeds only if all discarded paletted permutations are skipped before decoding.
+        let tight = roots
+            .with_client_resource_generation_image_limit(1, selected, 16)
+            .unwrap();
+        let images = tight.load_atlas_texture_images("items").unwrap();
+        let ids: Vec<&str> = images.iter().map(|img| img.id.as_str()).collect();
+        assert_eq!(ids, vec!["minecraft:missingno", "minecraft:trims/base_gold"]);
+        assert_eq!(images[1].rgba, vec![1, 2, 3, 255]);
+        assert_eq!(tight.resource_image_memory_observation().charged_rgba_bytes, 4);
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -2734,6 +2734,150 @@ fn block_model_catalog_enforces_caps_caches_variants_and_reports_translucency() 
     }
 }
 
+#[test]
+fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanilla() {
+    let root = unique_temp_dir("block-model-p2-fixes");
+    let assets = root
+        .join("sources")
+        .join(MC_VERSION)
+        .join("assets")
+        .join("minecraft");
+
+    // F-109: Negated multipart terms (`!north`, `!east|south`) match Vanilla KeyValueCondition.
+    write_json(
+        &assets.join("blockstates/negated_part.json"),
+        r#"{
+            "multipart": [
+                { "when": { "facing": "!north" }, "apply": { "model": "minecraft:block/cube_a" } },
+                { "when": { "facing": "!east|south" }, "apply": { "model": "minecraft:block/cube_b" } }
+            ]
+        }"#,
+    );
+    // F-110: Explicit `"elements": []` hides parent geometry instead of inheriting it.
+    write_json(
+        &assets.join("blockstates/hidden_child.json"),
+        r#"{ "variants": { "": { "model": "minecraft:block/empty_child" } } }"#,
+    );
+    write_json(
+        &assets.join("models/block/cube_a.json"),
+        r##"{
+            "textures": { "all": "minecraft:block/stone" },
+            "elements": [{
+                "from": [0, 0, 0], "to": [16, 16, 16],
+                "faces": { "north": { "texture": "#all" } }
+            }]
+        }"##,
+    );
+    write_json(
+        &assets.join("models/block/cube_b.json"),
+        r##"{
+            "textures": { "all": "minecraft:block/dirt" },
+            "elements": [{
+                "from": [0, 0, 0], "to": [16, 16, 16],
+                "faces": { "south": { "texture": "#all" } }
+            }]
+        }"##,
+    );
+    write_json(
+        &assets.join("models/block/empty_child.json"),
+        r#"{
+            "parent": "minecraft:block/cube_a",
+            "elements": []
+        }"#,
+    );
+    // F-310: Literal sprite ID matching another slot name must NOT redirect or cycle.
+    write_json(
+        &assets.join("blockstates/literal_slot.json"),
+        r#"{ "variants": { "": { "model": "minecraft:block/literal_slot" } } }"#,
+    );
+    write_json(
+        &assets.join("models/block/literal_slot.json"),
+        r##"{
+            "textures": {
+                "all": "stone",
+                "stone": "block/gold_block",
+                "self_lit": "self_lit"
+            },
+            "elements": [{
+                "from": [0, 0, 0], "to": [16, 16, 16],
+                "faces": {
+                    "north": { "texture": "#all" },
+                    "south": { "texture": "#self_lit" }
+                }
+            }]
+        }"##,
+    );
+    // F-372: Integer box with fractional explicit UV (`[8, 0, 9.5, 8]`) keeps exact float UVs.
+    write_json(
+        &assets.join("blockstates/shelf_uv.json"),
+        r#"{ "variants": { "": { "model": "minecraft:block/shelf_uv" } } }"#,
+    );
+    write_json(
+        &assets.join("models/block/shelf_uv.json"),
+        r##"{
+            "textures": { "all": "minecraft:block/oak_shelf" },
+            "elements": [{
+                "from": [0, 0, 13], "to": [16, 16, 16],
+                "faces": {
+                    "east": { "uv": [8, 0, 9.5, 8], "texture": "#all", "cullface": "east" }
+                }
+            }]
+        }"##,
+    );
+
+    let catalog = PackRoots::from_root(&root)
+        .unwrap()
+        .load_block_model_catalog()
+        .unwrap();
+
+    // Verify F-109
+    let north = catalog
+        .block_render_model(
+            "minecraft:negated_part",
+            &BTreeMap::from([("facing".to_string(), "north".to_string())]),
+        )
+        .unwrap();
+    // `!north` is false; `!east|south` is true (`north != east`), so only `cube_b` applies.
+    assert_eq!(north.face_textures.get(BlockModelFace::South), "minecraft:block/dirt");
+    assert_eq!(north.face_textures.get(BlockModelFace::North), "minecraft:block/dirt");
+    let east = catalog
+        .block_render_model(
+            "minecraft:negated_part",
+            &BTreeMap::from([("facing".to_string(), "east".to_string())]),
+        )
+        .unwrap();
+    // `!north` is true (`cube_a`), `!east|south` is false.
+    assert_eq!(east.face_textures.get(BlockModelFace::North), "minecraft:block/stone");
+
+    // Verify F-110
+    let hidden = catalog
+        .block_render_model("minecraft:hidden_child", &BTreeMap::new())
+        .unwrap();
+    assert_eq!(hidden.shape, BlockModelShape::Boxes(Vec::new()));
+
+    // Verify F-310
+    let literal = catalog
+        .block_render_model("minecraft:literal_slot", &BTreeMap::new())
+        .unwrap();
+    assert_eq!(literal.face_textures.get(BlockModelFace::North), "minecraft:stone");
+    assert_eq!(literal.face_textures.get(BlockModelFace::South), "minecraft:self_lit");
+
+    // Verify F-372
+    let shelf = catalog
+        .block_render_model("minecraft:shelf_uv", &BTreeMap::new())
+        .unwrap();
+    let BlockModelShape::Quads(quads) = shelf.shape else {
+        panic!("fractional UV box must bake through float quad path, got {:?}", shelf.shape);
+    };
+    assert_eq!(quads.len(), 1);
+    let u_min = quads[0].uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
+    let u_max = quads[0].uvs.iter().map(|uv| uv[0]).fold(f32::NEG_INFINITY, f32::max);
+    assert!((u_min - 8.0 / 16.0).abs() < 1e-6);
+    assert!((u_max - 9.5 / 16.0).abs() < 1e-6);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn write_json(path: &Path, contents: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, contents).unwrap();

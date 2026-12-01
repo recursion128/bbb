@@ -65,7 +65,8 @@ pub use crate::block_models::{
 };
 pub use crate::colors::{
     BiomeColorCatalog, BiomeColorProfile, BiomeTemperatureModifier, ColorMapImage,
-    GrassColorModifier, TerrainColorMaps,
+    GrassColorModifier, TerrainColorMaps, DRY_FOLIAGE_COLORMAP_DEFAULT_RGB,
+    FOLIAGE_COLORMAP_DEFAULT_RGB, GRASS_COLORMAP_DEFAULT_RGB,
 };
 pub use crate::content_assets::{
     ContentRegistryAssetProjection, ModAssetModelKind, ModAssetTint, ModBlockAssetProjection,
@@ -154,6 +155,7 @@ pub use crate::win_screen::WinScreenTextResources;
 pub use crate::window_icons::{
     MacOsWindowIcon, StandardWindowIcon, WindowIconCatalog, WindowIconFamily, WindowIconSet,
 };
+pub use bbb_render_types::wasm_sync;
 pub use bbb_render_types::{
     AtlasGpuAnimationFrame, AtlasGpuAnimationPlan, AtlasGpuAnimationSprite, AtlasMipPatch,
     AtlasRect, CoreShaderSourceProjection, DataDrivenRigAnimation, DataDrivenRigBone,

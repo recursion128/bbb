@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{bail, Result};
 use bbb_client_assets::{AtlasPacker, AtlasRect, SpriteGuiScaling, SpriteImage, SpriteSource};
 use bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_TYPES;
-use bbb_render_types::{SpriteAnimation, StandaloneTextureSampling};
+use bbb_render_types::{SpriteAnimationSchedule, StandaloneTextureSampling};
 
 use super::{
     create_hud_sprite_gpu, create_standalone_hud_sprite_gpu, HudGuiSpriteScaling,
@@ -91,7 +91,7 @@ pub(crate) struct GuiSprites {
 
 struct GuiSprite {
     frames: Box<[HudSpriteGpu]>,
-    animation: Option<SpriteAnimation>,
+    animation: Option<SpriteAnimationSchedule>,
 }
 
 impl GuiSprites {
@@ -122,7 +122,7 @@ impl GuiSprites {
         let index = sprite
             .animation
             .as_ref()
-            .and_then(|animation| animation.frame_index_at_tick(tick))
+            .map(|schedule| schedule.frame_index_at_tick(tick))
             .unwrap_or(0);
         sprite.frames.get(usize::try_from(index).ok()?)
     }
@@ -211,6 +211,7 @@ fn frame_image(id: &str, width: u32, height: u32, rgba: Vec<u8>) -> SpriteImage 
         animation: None,
         texture_metadata: Default::default(),
         gui_metadata: Default::default(),
+        animation_sheet_columns: 0,
         animation_frames_rgba: Vec::new(),
         rgba,
     }
@@ -472,7 +473,10 @@ impl Renderer {
                 Some(image) => (
                     image.id.as_str(),
                     hud_gui_sprite_scaling(image.gui_metadata.scaling),
-                    image.animation.clone(),
+                    image
+                        .animation
+                        .as_ref()
+                        .and_then(bbb_render_types::SpriteAnimation::compile_schedule),
                 ),
                 None => (MISSING_SPRITE, HudGuiSpriteScaling::Stretch, None),
             };
@@ -611,7 +615,7 @@ impl Renderer {
         frames_rgba: Vec<Vec<u8>>,
         frame_time: u32,
     ) -> Result<()> {
-        use bbb_render_types::SpriteAnimationFrame;
+        use bbb_render_types::{SpriteAnimation, SpriteAnimationFrame};
         let frame_count = u32::try_from(frames_rgba.len()).expect("frame count");
         let mut image = frame_image(
             id,

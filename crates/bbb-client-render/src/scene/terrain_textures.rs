@@ -1743,9 +1743,7 @@ impl TerrainTintContext<'_> {
         let base = profile.and_then(|profile| profile.grass_color).or_else(|| {
             self.colormaps.map(|colormaps| {
                 let (temperature, downfall) = biome_colormap_climate(profile);
-                colormaps
-                    .grass
-                    .sample_temperature_downfall(temperature, downfall)
+                colormaps.sample_grass(temperature, downfall)
             })
         });
         let Some(base) = base else {
@@ -1775,9 +1773,7 @@ impl TerrainTintContext<'_> {
             .or_else(|| {
                 self.colormaps.map(|colormaps| {
                     let (temperature, downfall) = biome_colormap_climate(profile);
-                    colormaps
-                        .foliage
-                        .sample_temperature_downfall(temperature, downfall)
+                    colormaps.sample_foliage(temperature, downfall)
                 })
             })
             .unwrap_or([0x48, 0xb5, 0x18])
@@ -1796,12 +1792,10 @@ impl TerrainTintContext<'_> {
         profile
             .and_then(|profile| profile.dry_foliage_color)
             .or_else(|| {
-                self.colormaps
-                    .and_then(|colormaps| colormaps.dry_foliage.as_ref())
-                    .map(|colormap| {
-                        let (temperature, downfall) = biome_colormap_climate(profile);
-                        colormap.sample_temperature_downfall(temperature, downfall)
-                    })
+                self.colormaps.map(|colormaps| {
+                    let (temperature, downfall) = biome_colormap_climate(profile);
+                    colormaps.sample_dry_foliage(temperature, downfall)
+                })
             })
             .unwrap_or([0x5c, 0x3c, 0x32])
     }

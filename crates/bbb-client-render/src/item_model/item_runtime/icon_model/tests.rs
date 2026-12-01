@@ -178,14 +178,14 @@ fn exact_sound_event_matches_registry_and_direct_holders() {
         let condition = component_condition(
             "minecraft:bundle_contents",
             serde_json::json!({
-                "items": {"contains": [{"components": {"components": {
+                "items": {"contains": [{"components": {
                     "minecraft:jukebox_playable": {
                         "sound_event": sound_event,
                         "description": "Test song",
                         "length_in_seconds": 3.5,
                         "comparator_output": 7
                     }
-                }}}]}
+                }}]}
             }),
         );
         let ItemModelCondition::Component(

@@ -54,12 +54,20 @@ impl EquipmentAssetCatalog {
         let mut total_layers = 0usize;
         for resource in resources {
             let asset_id = equipment_asset_id_from_resource(&resource.location)?;
-            let raw: RawEquipmentAsset = stack
-                .read_json_resource(&resource, "equipment asset")
-                .with_context(|| format!("parse equipment asset {}", resource.path.display()))?;
-            let asset = raw
-                .into_asset()
-                .with_context(|| format!("parse equipment asset {}", resource.path.display()))?;
+            // Vanilla `EquipmentAssetManager` (`SimpleJsonResourceReloadListener.java:68-76`)
+            // skips individual malformed equipment definitions instead of aborting the catalog.
+            let raw: RawEquipmentAsset = match stack.read_json_resource(&resource, "equipment asset")
+            {
+                Ok(raw) => raw,
+                Err(err) => {
+                    // Propagate budget exhaustion errors instead of treating them as malformed JSON.
+                    stack.ensure_resource_data_admitted().map_err(|_| err)?;
+                    continue;
+                }
+            };
+            let Ok(asset) = raw.into_asset() else {
+                continue;
+            };
             let asset_layers = asset.total_layer_count();
             total_layers = total_layers
                 .checked_add(asset_layers)
@@ -254,8 +262,49 @@ pub struct EquipmentLayer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EquipmentDyeable {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_rgb_color",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub color_when_undyed: Option<i32>,
+}
+
+// Vanilla `EquipmentClientInfo.java:70-75`, `ExtraCodecs.java:139` (`RGB_COLOR_CODEC`), and
+// `ARGB.java:68-70, 209-211, 225-227` accept either a packed integer or `[r, g, b]` floats.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawRgbColor {
+    Int(i32),
+    FloatRgb([f32; 3]),
+}
+
+impl RawRgbColor {
+    fn into_argb(self) -> std::result::Result<i32, &'static str> {
+        match self {
+            Self::Int(value) => Ok(value),
+            Self::FloatRgb([r, g, b]) => {
+                if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+                    return Err("RGB color array components must be finite floats");
+                }
+                let channel = |value: f32| (((value * 255.0).floor() as i32) & 0xFF) as u32;
+                let argb =
+                    (0xFF_u32 << 24) | (channel(r) << 16) | (channel(g) << 8) | channel(b);
+                Ok(argb as i32)
+            }
+        }
+    }
+}
+
+fn deserialize_optional_rgb_color<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<RawRgbColor>::deserialize(deserializer)?
+        .map(|raw| raw.into_argb().map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[derive(Debug, Deserialize)]
@@ -617,6 +666,41 @@ mod tests {
             roundtrip.indexed_asset(1).map(|(id, _)| id),
             Some("minecraft:middle")
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn equipment_assets_decode_rgb_float_arrays_and_isolate_malformed_files() {
+        let root = unique_temp_dir("equipment-rgb-and-isolation");
+        write_json(
+            &equipment_dir(&root).join("custom_dye.json"),
+            r#"{
+              "layers": {
+                "humanoid": [
+                  {
+                    "texture": "minecraft:leather",
+                    "dyeable": { "color_when_undyed": [1.0, 0.0, 0.0] }
+                  }
+                ]
+              }
+            }"#,
+        );
+        write_json(&equipment_dir(&root).join("broken.json"), r#"{ "layers": {} }"#);
+        write_json(&equipment_dir(&root).join("corrupt.json"), r#"{ not valid json"#);
+
+        let catalog = PackRoots::from_root(&root)
+            .unwrap()
+            .load_equipment_asset_catalog()
+            .unwrap();
+        assert_eq!(catalog.len(), 1);
+        let custom = catalog.asset("minecraft:custom_dye").unwrap();
+        assert_eq!(
+            custom.layers(EquipmentLayerType::Humanoid)[0].dyeable,
+            Some(EquipmentDyeable {
+                color_when_undyed: Some(0xFFFF_0000_u32 as i32),
+            })
+        );
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

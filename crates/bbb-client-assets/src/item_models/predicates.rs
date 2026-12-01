@@ -205,8 +205,11 @@ pub struct ItemPredicate {
 }
 
 impl ItemPredicate {
+    // Vanilla `ItemPredicate.java:17-24` inlines `DataComponentMatchers.CODEC`
+    // (`DataComponentMatchers.java:18-24`), placing `components` and `predicates`
+    // as sibling fields alongside `items` and `count`.
     fn parse(value: &Json) -> Option<Self> {
-        let object = only_keys(value, &["items", "count", "components"])?;
+        let object = only_keys(value, &["items", "count", "components", "predicates"])?;
         let mut predicate = Self {
             items: object
                 .get("items")
@@ -219,24 +222,21 @@ impl ItemPredicate {
             components: Vec::new(),
             predicates: Vec::new(),
         };
-        if let Some(matchers) = object.get("components") {
-            let matchers = only_keys(matchers, &["components", "predicates"])?;
-            if let Some(components) = matchers.get("components") {
-                predicate.components = components
-                    .as_object()?
-                    .iter()
-                    .map(|(component, value)| ItemExactComponent::parse(component.as_str()?, value))
-                    .collect::<Option<_>>()?;
-            }
-            if let Some(predicates) = matchers.get("predicates") {
-                predicate.predicates = predicates
-                    .as_object()?
-                    .iter()
-                    .map(|(predicate, value)| {
-                        ItemComponentPredicate::parse_partial(predicate.as_str()?, value)
-                    })
-                    .collect::<Option<_>>()?;
-            }
+        if let Some(components) = object.get("components") {
+            predicate.components = components
+                .as_object()?
+                .iter()
+                .map(|(component, value)| ItemExactComponent::parse(component.as_str()?, value))
+                .collect::<Option<_>>()?;
+        }
+        if let Some(predicates) = object.get("predicates") {
+            predicate.predicates = predicates
+                .as_object()?
+                .iter()
+                .map(|(predicate, value)| {
+                    ItemComponentPredicate::parse_partial(predicate.as_str()?, value)
+                })
+                .collect::<Option<_>>()?;
         }
         Some(predicate)
     }
@@ -1022,5 +1022,49 @@ impl<T> TransposeOption<T> for Option<Option<T>> {
             Some(None) => None,
             Some(Some(value)) => Some(Some(value)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClientItemDefinition, ItemModelCondition, ItemModelDefinition};
+
+    #[test]
+    fn item_predicate_parses_sibling_components_and_predicates_like_vanilla() {
+        let definition = ClientItemDefinition::from_json_bytes(
+            br#"{
+                "model": {
+                    "type": "minecraft:condition",
+                    "property": "minecraft:component",
+                    "predicate": "minecraft:bundle_contents",
+                    "value": {
+                        "items": {
+                            "contains": [{
+                                "items": "minecraft:iron_nugget",
+                                "count": { "min": 1 },
+                                "components": { "minecraft:custom_name": "Key" },
+                                "predicates": { "minecraft:damage": { "damage": 2 } }
+                            }]
+                        }
+                    },
+                    "on_true": { "type": "minecraft:empty" },
+                    "on_false": { "type": "minecraft:empty" }
+                }
+            }"#,
+        )
+        .unwrap();
+        let ItemModelDefinition::Condition {
+            condition: ItemModelCondition::Component(ItemComponentPredicate::BundleContents(items)),
+            ..
+        } = definition.model
+        else {
+            panic!("expected parsed bundle_contents predicate, not Unsupported");
+        };
+        assert_eq!(items.contains.len(), 1);
+        assert!(items.contains[0].items.is_some());
+        assert!(items.contains[0].count.is_some());
+        assert_eq!(items.contains[0].components.len(), 1);
+        assert_eq!(items.contains[0].predicates.len(), 1);
     }
 }

@@ -22,8 +22,7 @@ use blockstates::{RawBlockstate, RawBlockstateSelection, RawModelVariant};
 pub(crate) use raw_model::RawBlockModel;
 use raw_model::{RawBlockElement, RawBlockElementRotation};
 use resolver::{
-    effective_model_element_count, resolve_texture_alias, ResolvedBlockModel,
-    ResolvedTextureReference,
+    effective_model_element_count, resolve_texture_alias, ResolvedBlockModel, TextureSlotEntry,
 };
 pub(crate) use resolver::{normalize_cuboid_model_id, resolve_cuboid_model};
 use rotation::{apply_variant_rotation, rotate_model_shape};
@@ -434,7 +433,10 @@ impl BlockModelCatalog {
 
     pub(crate) fn resolve_direct_block_model(&self, model_id: &str) -> Option<BlockRenderModel> {
         let model = self.resolve_model(model_id)?;
-        let face_textures = model.face_textures()?;
+        let face_textures = model.face_textures().or_else(|| {
+            matches!(&model.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty())
+                .then(|| BlockFaceTextures::uniform("minecraft:missingno"))
+        })?;
         let particle_texture = model
             .texture_slots()
             .get("particle")
@@ -478,7 +480,12 @@ impl BlockModelCatalog {
 
     fn compute_rotated_variant(&self, variant: &RawModelVariant) -> Option<CachedRotatedVariant> {
         let model = self.resolve_model(&variant.model)?;
-        let local = model.face_textures()?;
+        // Vanilla `SimpleModelWrapper` bakes elementless models (`"elements": []`) with zero
+        // quads even when no `"particle"` texture slot is set (falling back to `missingno`).
+        let local = model.face_textures().or_else(|| {
+            matches!(&model.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty())
+                .then(|| BlockFaceTextures::uniform("minecraft:missingno"))
+        })?;
         let particle_texture = model
             .texture_slots()
             .get("particle")
