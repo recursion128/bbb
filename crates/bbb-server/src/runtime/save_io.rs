@@ -15,7 +15,7 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
-use bbb_server_core::admin::{PersistedSettings, StoredUserListDocuments};
+use bbb_server_core::admin::PersistedSettings;
 use bbb_server_core::world::{
     materialize_deferred_chunks, DeferredChunkWrite, DetachedUnloadBatch, SaveTrigger, ServerWorld,
 };
@@ -27,7 +27,7 @@ use bbb_server_persistence::{
 use bbb_server_types::save::{SaveError, SaveResult};
 use uuid::Uuid;
 
-use super::{epoch_millis, region_timestamp, write_admin_lists, write_persisted_settings};
+use super::{epoch_millis, region_timestamp, write_admin_files, write_persisted_settings};
 
 /// Maximum dirty columns serialized into a detached autosave per server tick.
 const AUTOSAVE_COLUMNS_PER_TICK: usize = 16;
@@ -56,8 +56,9 @@ type ChunkKey = (i32, i32);
 
 enum WriteJob {
     Save(Box<SaveJob>),
-    AdminLists(StoredUserListDocuments),
+    AdminFiles(Vec<(&'static str, Vec<u8>)>),
     AdminSettings(PersistedSettings),
+    Sync(Sender<()>),
     #[cfg(test)]
     PauseForTest(Receiver<()>),
 }
@@ -142,9 +143,9 @@ impl SaveIo {
                     for job in write_queued {
                         let mut job = match job {
                             WriteJob::Save(job) => *job,
-                            WriteJob::AdminLists(documents) => {
+                            WriteJob::AdminFiles(files) => {
                                 if let Some(directory) = admin_dir.as_deref() {
-                                    write_admin_lists(directory, &documents);
+                                    write_admin_files(directory, &files);
                                 }
                                 continue;
                             }
@@ -152,6 +153,10 @@ impl SaveIo {
                                 if let Some(directory) = admin_dir.as_deref() {
                                     write_persisted_settings(directory, &settings);
                                 }
+                                continue;
+                            }
+                            WriteJob::Sync(done) => {
+                                let _ = done.send(());
                                 continue;
                             }
                             #[cfg(test)]
@@ -234,13 +239,17 @@ impl SaveIo {
         self.candidate.as_deref()
     }
 
-    /// Offloads `whitelist.json`, `ops.json`, and `banned-*.json` writes to
-    /// `bbb-save-write` so `bbb-world` never blocks on filesystem sync.
-    pub(super) fn write_admin_lists_async(&self, documents: StoredUserListDocuments) {
+    /// Offloads modified admin list writes (`whitelist.json`, `ops.json`,
+    /// `banned-*.json`) to `bbb-save-write` so `bbb-world` never blocks on
+    /// filesystem sync and untouched files are never rewritten.
+    pub(super) fn write_admin_files_async(&self, files: Vec<(&'static str, Vec<u8>)>) {
+        if files.is_empty() {
+            return;
+        }
         if !self
             .write_jobs
             .as_ref()
-            .is_some_and(|jobs| jobs.send(WriteJob::AdminLists(documents)).is_ok())
+            .is_some_and(|jobs| jobs.send(WriteJob::AdminFiles(files)).is_ok())
         {
             tracing::error!(
                 event = "admin.lists_write_failed",
@@ -260,6 +269,18 @@ impl SaveIo {
                 event = "admin.settings_write_failed",
                 error = "the save writer thread is gone",
             );
+        }
+    }
+
+    /// Waits for any previously queued admin list/settings writes on
+    /// `bbb-save-write` to hit disk before reading `whitelist.json` back.
+    pub(super) fn flush_admin_writes(&self) {
+        let Some(jobs) = self.write_jobs.as_ref() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        if jobs.send(WriteJob::Sync(tx)).is_ok() {
+            let _ = rx.recv();
         }
     }
 
@@ -372,7 +393,7 @@ impl SaveIo {
                     if job.epoch == expected_epoch {
                         self.detached_epoch = None;
                     }
-                    self.finish(world, job, true);
+                    let _ = self.finish(world, job, true);
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -392,7 +413,7 @@ impl SaveIo {
             if job.epoch == expected_epoch {
                 self.detached_epoch = None;
             }
-            self.finish(world, job, true);
+            let _ = self.finish(world, job, true);
         }
     }
 
@@ -441,7 +462,7 @@ impl SaveIo {
         ) {
             Ok(Some((request, deferred_chunks))) => {
                 let departed_epochs = world.unpersisted_departed_player_epochs();
-                self.submit_save_job(
+                let _ = self.submit_save_job(
                     world,
                     SaveJobPayload::World {
                         request: Box::new(request),
@@ -497,7 +518,7 @@ impl SaveIo {
             if let Some((request, departed_epochs)) = world.departed_player_save_request() {
                 let last_played = epoch_millis();
                 let region_ts = region_timestamp();
-                self.submit_save_job(
+                let _ = self.submit_save_job(
                     world,
                     SaveJobPayload::Players(request),
                     departed_epochs,
@@ -518,7 +539,7 @@ impl SaveIo {
         let departed_epochs = world.unpersisted_departed_player_epochs();
         match world.player_autosave_request(last_played, region_ts, RegionCompression::Zlib) {
             Ok(request) => {
-                self.submit_save_job(
+                let _ = self.submit_save_job(
                     world,
                     SaveJobPayload::World {
                         request: Box::new(request),
@@ -542,13 +563,18 @@ impl SaveIo {
         }
     }
 
-    pub(super) fn save(&mut self, world: &mut ServerWorld, trigger: SaveTrigger, flush: bool) {
+    pub(super) fn save(
+        &mut self,
+        world: &mut ServerWorld,
+        trigger: SaveTrigger,
+        flush: bool,
+    ) -> SaveResult<()> {
         if matches!(trigger, SaveTrigger::ChunkUnload) {
             self.save_unload_scoped(world, usize::MAX, flush);
-            return;
+            return Ok(());
         }
         if !self.has_world_storage() {
-            return;
+            return Ok(());
         }
         self.wait(world);
         if matches!(trigger, SaveTrigger::Management | SaveTrigger::Shutdown) {
@@ -560,7 +586,7 @@ impl SaveIo {
         let region_timestamp = region_timestamp();
         if matches!(trigger, SaveTrigger::PlayerDisconnect) {
             if let Some((request, departed_epochs)) = world.departed_player_save_request() {
-                self.submit_save_job(
+                return self.submit_save_job(
                     world,
                     SaveJobPayload::Players(request),
                     departed_epochs,
@@ -570,7 +596,7 @@ impl SaveIo {
                     region_timestamp,
                 );
             }
-            return;
+            return Ok(());
         }
         let departed_epochs = world.unpersisted_departed_player_epochs();
         let (request, deferred_chunks) = if matches!(trigger, SaveTrigger::PlayerAutosave) {
@@ -586,7 +612,7 @@ impl SaveIo {
                         trigger = trigger.as_str(),
                         %error,
                     );
-                    return;
+                    return Err(error);
                 }
             }
         } else {
@@ -602,7 +628,7 @@ impl SaveIo {
                         trigger = trigger.as_str(),
                         %error,
                     );
-                    return;
+                    return Err(error);
                 }
             }
         };
@@ -618,7 +644,7 @@ impl SaveIo {
             flush,
             last_played,
             region_timestamp,
-        );
+        )
     }
 
     fn save_unload_scoped(&mut self, world: &mut ServerWorld, batch_limit: usize, flush: bool) {
@@ -647,7 +673,7 @@ impl SaveIo {
                 return;
             }
         };
-        self.submit_save_job(
+        let _ = self.submit_save_job(
             world,
             SaveJobPayload::World {
                 request: Box::new(request),
@@ -672,7 +698,7 @@ impl SaveIo {
         flush: bool,
         last_played: i64,
         region_timestamp: u32,
-    ) {
+    ) -> SaveResult<()> {
         let epoch = self.next_save_epoch;
         self.next_save_epoch = self.next_save_epoch.wrapping_add(1).max(1);
         let job = SaveJob {
@@ -690,12 +716,13 @@ impl SaveIo {
             .as_ref()
             .is_some_and(|jobs| jobs.send(WriteJob::Save(Box::new(job))).is_ok())
         {
+            let error = save_writer_gone();
             tracing::error!(
                 event = "world.save_failed",
                 trigger = trigger.as_str(),
-                error = "the save writer thread is gone",
+                %error,
             );
-            return;
+            return Err(error);
         }
         let detach = !flush
             && matches!(
@@ -707,14 +734,23 @@ impl SaveIo {
             );
         if detach {
             self.detached_epoch = Some(epoch);
-            return;
+            return Ok(());
         }
-        if let Ok(job) = self.written.recv() {
-            self.finish(world, job, false);
+        match self.written.recv() {
+            Ok(job) => self.finish(world, job, false),
+            Err(_) => {
+                let error = save_writer_gone();
+                tracing::error!(
+                    event = "world.save_failed",
+                    trigger = trigger.as_str(),
+                    %error,
+                );
+                Err(error)
+            }
         }
     }
 
-    fn finish(&mut self, world: &mut ServerWorld, job: SaveJob, detached: bool) {
+    fn finish(&mut self, world: &mut ServerWorld, job: SaveJob, detached: bool) -> SaveResult<()> {
         self.complete_reads(world);
         let SaveJob {
             epoch: _,
@@ -732,7 +768,7 @@ impl SaveIo {
                 trigger = trigger.as_str(),
                 %error,
             );
-            return;
+            return Err(error);
         }
         if !departed_epochs.is_empty() {
             world.acknowledge_departed_players_saved(&departed_epochs);
@@ -770,6 +806,7 @@ impl SaveIo {
             last_played,
             region_timestamp,
         );
+        Ok(())
     }
 
     /// Acknowledges what the writer still owes, drains queued admin JSON jobs,
@@ -784,6 +821,17 @@ impl SaveIo {
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
+    }
+}
+
+fn save_writer_gone() -> SaveError {
+    SaveError::Io {
+        operation: "communicating with save writer",
+        path: PathBuf::new(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "the save writer thread is gone",
+        ),
     }
 }
 

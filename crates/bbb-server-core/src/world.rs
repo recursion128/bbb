@@ -401,6 +401,7 @@ const _: () = assert!(
     "the autosave interval and its floor are the two MinecraftServer constants",
 );
 
+pub use self::admin_surface::WorldRuntimeHooks;
 pub(crate) use self::player_state::*;
 use self::types::WorldSpawn;
 pub use self::types::*;
@@ -493,6 +494,10 @@ pub(in crate::world) struct WorldCold {
     /// `MinecraftServer.java:1531-1547`).
     pub(super) in_flight_datapack_op: Option<datapack_install::DatapackReloadOp>,
     pub(super) pending_datapack_ops: VecDeque<datapack_install::DatapackReloadOp>,
+    /// Synchronous runtime hooks installed by `bbb-server` for explicit saves
+    /// (`/save-all`, `server.save`) and `/whitelist reload` so they execute in
+    /// exact command order without `bbb-server-core` owning filesystem I/O.
+    pub(super) runtime_hooks: Option<admin_surface::WorldRuntimeHooks>,
     /// Trackers read from the documents of players who are not online; a join
     /// moves the value into the session.
     pub(super) restored_warden_trackers: BTreeMap<Uuid, crate::entity::WardenSpawnTracker>,
@@ -963,6 +968,7 @@ impl ServerWorld {
                 next_departed_save_epoch: 1,
                 in_flight_datapack_op: None,
                 pending_datapack_ops: VecDeque::new(),
+                runtime_hooks: None,
                 restored_warden_trackers: BTreeMap::new(),
                 autosave_staging: None,
                 tick_started: None,
@@ -1442,10 +1448,21 @@ impl ServerWorld {
         self.admin.settings()
     }
 
-    /// The stored user list revision, which changes exactly when one of the
-    /// four documents needs rewriting.
+    /// The stored user list revision, which changes whenever any of the four
+    /// documents needs rewriting.
     pub fn admin_list_revision(&self) -> u64 {
         self.admin.list_revision()
+    }
+
+    /// Per-file revisions for the four stored user lists so the runtime writes
+    /// only the documents that actually changed.
+    pub fn admin_list_revisions(&self) -> crate::admin::AdminListRevisions {
+        self.admin.list_revisions()
+    }
+
+    /// Bumps whenever `/whitelist reload` replaces the allowlist from disk.
+    pub fn allowlist_reload_revision(&self) -> u64 {
+        self.admin.allowlist_reload_revision()
     }
 
     /// Bumps whenever a setting projected by [`Self::persisted_settings`] changes.

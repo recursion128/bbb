@@ -478,12 +478,10 @@ pub(super) fn whitelist_list(run: &mut CommandRun, world: &ServerWorld) -> i32 {
     count
 }
 
-/// `WhitelistCommand.reload` (:71-76).
-///
-/// `PlayerList.reloadWhiteList` (PlayerList.java:641-642) has an empty body in
-/// 26.1, so the only thing this command does is report and then drop whoever
-/// the list no longer allows.
+/// `WhitelistCommand.reload` (WhitelistCommand.java:71-76) and
+/// `DedicatedPlayerList.reloadWhiteList` (DedicatedPlayerList.java:32-34, 84-90).
 pub(super) fn reload_whitelist(run: &mut CommandRun, cx: &mut CommandCx<'_>) -> i32 {
+    cx.world.perform_whitelist_reload();
     run.succeed(
         translatable("commands.whitelist.reloaded", Vec::new()),
         true,

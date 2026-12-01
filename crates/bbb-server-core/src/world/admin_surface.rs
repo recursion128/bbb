@@ -2,6 +2,8 @@
 //! effects the administration domain answers with, and the user-list writes
 //! commands share with it.
 
+use std::collections::BTreeMap;
+
 use bbb_protocol::block_state_types::vanilla_block_state_identity;
 use bbb_protocol::game_rules::GameRuleValue;
 use bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_ID;
@@ -28,12 +30,78 @@ use super::{
 };
 use crate::connection::{ClientboundPlayPacket, ConnectionId};
 
+type ExplicitSaveHook = Box<dyn FnMut(&mut ServerWorld, bool) -> bool + Send>;
+type ReloadWhitelistHook = Box<dyn FnMut(&mut ServerWorld) -> Option<BTreeMap<Uuid, NameAndId>> + Send>;
+
+/// Synchronous runtime I/O hooks installed by `bbb-server` so `/save-all`,
+/// `server.save`, and `/whitelist reload` execute inline at the exact command
+/// boundary (`SaveAllCommand.java:23-33`, `ServerStateService.java:20-22`,
+/// `WhitelistCommand.java:71-76`, `DedicatedPlayerList.java:32-34`).
+pub struct WorldRuntimeHooks {
+    save: ExplicitSaveHook,
+    reload_whitelist: ReloadWhitelistHook,
+}
+
+impl WorldRuntimeHooks {
+    pub fn new(
+        save: impl FnMut(&mut ServerWorld, bool) -> bool + Send + 'static,
+        reload_whitelist: impl FnMut(&mut ServerWorld) -> Option<BTreeMap<Uuid, NameAndId>>
+            + Send
+            + 'static,
+    ) -> Self {
+        Self {
+            save: Box::new(save),
+            reload_whitelist: Box::new(reload_whitelist),
+        }
+    }
+}
+
 /// `GameRules.LOG_ADMIN_COMMANDS` (`gamerules/GameRules.java:50`), the rule
 /// `CommandSourceStack.broadcastToAdmins` gates the console copy on
 /// (`CommandSourceStack.java:490`).
 const RULE_LOG_ADMIN_COMMANDS: &str = "minecraft:log_admin_commands";
 
 impl ServerWorld {
+    /// Installs the runtime's synchronous persistence/reload hooks.
+    pub fn install_runtime_hooks(&mut self, hooks: WorldRuntimeHooks) {
+        self.cold.runtime_hooks = Some(hooks);
+    }
+
+    /// Removes the runtime hooks during shutdown before tearing down `SaveIo`.
+    pub fn clear_runtime_hooks(&mut self) {
+        self.cold.runtime_hooks = None;
+    }
+
+    /// Runs an explicit operator save (`/save-all [flush]` or MCP `server.save`)
+    /// synchronously through the installed runtime hook, falling back to
+    /// `WorldEvent::SaveRequested` in headless unit tests without a runtime.
+    pub(crate) fn perform_explicit_save(&mut self, flush: bool, events: &mut Vec<WorldEvent>) -> bool {
+        if let Some(mut hooks) = self.cold.runtime_hooks.take() {
+            let saved = (hooks.save)(self, flush);
+            self.cold.runtime_hooks = Some(hooks);
+            saved
+        } else {
+            events.push(WorldEvent::SaveRequested {
+                flush,
+                trigger: SaveTrigger::Management,
+            });
+            true
+        }
+    }
+
+    /// Reloads `whitelist.json` synchronously through the installed runtime
+    /// hook (`DedicatedPlayerList.java:32-34, 84-90`) and replaces the
+    /// in-memory allowlist when a document is loaded.
+    pub(crate) fn perform_whitelist_reload(&mut self) {
+        if let Some(mut hooks) = self.cold.runtime_hooks.take() {
+            let reloaded = (hooks.reload_whitelist)(self);
+            self.cold.runtime_hooks = Some(hooks);
+            if let Some(allowlist) = reloaded {
+                self.admin.replace_allowlist_from_disk(allowlist);
+            }
+        }
+    }
+
     /// `PlayerList.getMaxPlayers`, which is the management setting rather than
     /// the startup constant once a management client has written it.
     pub(crate) fn max_players(&self) -> usize {
@@ -62,6 +130,9 @@ impl ServerWorld {
                     _ => None,
                 };
                 let world_query = match &request {
+                    AdminRequest::Save { flush } => Some(Ok(AdminResult::Saving(
+                        self.perform_explicit_save(*flush, events),
+                    ))),
                     AdminRequest::WorldInfo => Some(Ok(self.admin_world_info())),
                     AdminRequest::WorldBlocks {
                         dimension,

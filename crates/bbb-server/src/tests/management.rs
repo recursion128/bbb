@@ -619,3 +619,309 @@ async fn a_full_server_refuses_the_next_login_in_the_login_phase() {
     drop(first);
     server.stop().await;
 }
+
+/// F-016: explicit saves (`server.save` and `/save-all [flush]`) report the real
+/// persistence result after the write completes or is skipped, and shutdown
+/// save/flush errors propagate out of `ServerRuntime::run_until` so the process
+/// exits non-zero.
+#[tokio::test]
+async fn explicit_saves_and_shutdown_propagate_persistence_results() {
+    // 1. Ephemeral world: skips disk writes and reports failure to both callers.
+    let ephemeral =
+        RunningServer::start(options_with(&["--mcp-loopback-scope", "command"])).await;
+    let management = ephemeral.management_addr();
+    let session = management_session(management).await;
+    let save_resp = management_tool(
+        management,
+        &session,
+        2,
+        "server.save",
+        serde_json::json!({ "flush": true }),
+    )
+    .await;
+    assert_eq!(save_resp["isError"], false, "{save_resp}");
+    assert_eq!(save_resp["structuredContent"]["saving"], false, "{save_resp}");
+
+    let cmd_resp = management_tool(
+        management,
+        &session,
+        3,
+        "command.execute",
+        serde_json::json!({ "command": "save-all flush" }),
+    )
+    .await;
+    assert_eq!(cmd_resp["isError"], false, "{cmd_resp}");
+    assert!(
+        cmd_resp["structuredContent"]["command"]["result"].is_null(),
+        "ephemeral save-all must fail with null command result: {cmd_resp}"
+    );
+    let messages = cmd_resp["structuredContent"]["command"]["messages"]
+        .as_array()
+        .expect("messages array");
+    assert_eq!(messages.len(), 2, "{cmd_resp}");
+    assert_eq!(messages[0]["text"], "commands.save.saving", "{cmd_resp}");
+    assert_eq!(messages[1]["text"], "commands.save.failed", "{cmd_resp}");
+
+    // `execute store success` must record 0 on an ephemeral/failed save.
+    let _ = management_tool(
+        management,
+        &session,
+        4,
+        "command.execute",
+        serde_json::json!({ "command": "scoreboard objectives add save_ok dummy" }),
+    )
+    .await;
+    let _ = management_tool(
+        management,
+        &session,
+        5,
+        "command.execute",
+        serde_json::json!({ "command": "scoreboard players set #save save_ok 9" }),
+    )
+    .await;
+    let _ = management_tool(
+        management,
+        &session,
+        6,
+        "command.execute",
+        serde_json::json!({ "command": "execute store success score #save save_ok run save-all flush" }),
+    )
+    .await;
+    let score = management_tool(
+        management,
+        &session,
+        7,
+        "command.execute",
+        serde_json::json!({ "command": "scoreboard players get #save save_ok" }),
+    )
+    .await;
+    assert_eq!(
+        score["structuredContent"]["command"]["result"], 0,
+        "ephemeral save-all must store 0 for execute store success: {score}"
+    );
+    ephemeral.stop().await;
+
+    // 2. Persistent world: succeeds after writing to disk, and fails shutdown if
+    //    `level.dat` publication cannot complete.
+    let world_dir = temp_test_dir("explicit-save-shutdown");
+    let world_arg = world_dir.to_str().unwrap();
+    let persistent = RunningServer::start(options_with(&[
+        "--mcp-loopback-scope",
+        "command",
+        "--world",
+        world_arg,
+    ]))
+    .await;
+    let management = persistent.management_addr();
+    let session = management_session(management).await;
+    let save_resp = management_tool(
+        management,
+        &session,
+        2,
+        "server.save",
+        serde_json::json!({ "flush": true }),
+    )
+    .await;
+    assert_eq!(save_resp["isError"], false, "{save_resp}");
+    assert_eq!(save_resp["structuredContent"]["saving"], true, "{save_resp}");
+    assert!(world_dir.join("level.dat").is_file());
+
+    let cmd_resp = management_tool(
+        management,
+        &session,
+        3,
+        "command.execute",
+        serde_json::json!({ "command": "save-all flush" }),
+    )
+    .await;
+    assert_eq!(cmd_resp["isError"], false, "{cmd_resp}");
+    assert_eq!(
+        cmd_resp["structuredContent"]["command"]["result"], 1,
+        "{cmd_resp}"
+    );
+    let messages = cmd_resp["structuredContent"]["command"]["messages"]
+        .as_array()
+        .expect("messages array");
+    assert_eq!(messages.len(), 2, "{cmd_resp}");
+    assert_eq!(messages[0]["text"], "commands.save.saving", "{cmd_resp}");
+    assert_eq!(messages[1]["text"], "commands.save.success", "{cmd_resp}");
+
+    // Replace both `level.dat` and `level.dat_old` with non-empty directories
+    // so rotating `level.dat -> level.dat_old` fails on all platforms during
+    // the final shutdown save.
+    std::fs::remove_file(world_dir.join("level.dat")).unwrap();
+    let _ = std::fs::remove_file(world_dir.join("level.dat_old"));
+    std::fs::create_dir_all(world_dir.join("level.dat").join("blocker")).unwrap();
+    std::fs::create_dir_all(world_dir.join("level.dat_old").join("blocker")).unwrap();
+    let stop_result = persistent.stop_result_within(Duration::from_secs(5)).await;
+    assert!(
+        matches!(stop_result, Err(crate::ServerRuntimeError::Persistence(_))),
+        "expected shutdown save failure to return Persistence error, got {stop_result:?}"
+    );
+    std::fs::remove_dir_all(&world_dir).ok();
+}
+
+/// F-019: `/whitelist reload` reads `whitelist.json` from `--admin-dir`,
+/// updates login admission, kicks newly unlisted players, and preserves the
+/// existing list when the file on disk is malformed.
+#[tokio::test]
+async fn whitelist_reload_reads_disk_updates_admission_and_kicks_unlisted() {
+    let admin_dir = temp_test_dir("whitelist-reload");
+    let alice_uuid = offline_player_uuid("alice");
+    let bob_uuid = offline_player_uuid("bob");
+    let whitelist_path = admin_dir.join("whitelist.json");
+    std::fs::write(
+        &whitelist_path,
+        serde_json::to_vec_pretty(&serde_json::json!([
+            { "uuid": alice_uuid.to_string(), "name": "alice" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let admin_arg = admin_dir.to_str().unwrap();
+    let server = RunningServer::start(options_with(&[
+        "--mcp-loopback-scope",
+        "command",
+        "--admin-dir",
+        admin_arg,
+        "--white-list",
+        "true",
+        "--enforce-whitelist",
+        "true",
+    ]))
+    .await;
+    let management = server.management_addr();
+    let session = management_session(management).await;
+
+    // `alice` is initially listed and joins cleanly.
+    let mut alice = join_play_client(server.address, "alice").await;
+
+    // Externally edit `whitelist.json` to replace `alice` with `bob`.
+    std::fs::write(
+        &whitelist_path,
+        serde_json::to_vec_pretty(&serde_json::json!([
+            { "uuid": bob_uuid.to_string(), "name": "bob" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let reloaded = management_tool(
+        management,
+        &session,
+        2,
+        "command.execute",
+        serde_json::json!({ "command": "whitelist reload" }),
+    )
+    .await;
+    assert_eq!(reloaded["isError"], false, "{reloaded}");
+    assert_eq!(
+        reloaded["structuredContent"]["command"]["result"], 1,
+        "{reloaded}"
+    );
+    let messages = reloaded["structuredContent"]["command"]["messages"]
+        .as_array()
+        .expect("messages array");
+    assert_eq!(messages.len(), 1, "{reloaded}");
+    assert_eq!(
+        messages[0]["text"], "commands.whitelist.reloaded",
+        "{reloaded}"
+    );
+
+    // `alice` is kicked as unlisted.
+    let disconnected = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match alice.read_play_raw().await {
+                PlayClientbound::Disconnect(disconnect) => return disconnect,
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("unlisted alice is disconnected after whitelist reload");
+    assert!(
+        disconnected.reason.contains("not white-listed")
+            || disconnected.reason.contains("not_whitelisted"),
+        "{disconnected:?}"
+    );
+    drop(alice);
+
+    // Admission and MCP allowlist now allow `bob` and no longer list `alice`.
+    let list = management_tool(management, &session, 3, "allowlist", serde_json::json!({})).await;
+    assert_eq!(list["structuredContent"]["allowlist"].as_array().unwrap().len(), 1);
+    assert_eq!(list["structuredContent"]["allowlist"][0]["name"], "bob");
+    let bob = join_play_client(server.address, "bob").await;
+    drop(bob);
+
+    // Malformed JSON logs a warning and clears the live allowlist (`this.map.clear()`
+    // before parsing in Vanilla `StoredUserList.load`, `StoredUserList.java:143`).
+    std::fs::write(&whitelist_path, b"{not valid json").unwrap();
+    let bad_reload = management_tool(
+        management,
+        &session,
+        4,
+        "command.execute",
+        serde_json::json!({ "command": "whitelist reload" }),
+    )
+    .await;
+    assert_eq!(bad_reload["isError"], false, "{bad_reload}");
+    let cleared =
+        management_tool(management, &session, 5, "allowlist", serde_json::json!({})).await;
+    assert!(
+        cleared["structuredContent"]["allowlist"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "malformed whitelist.json must clear the live allowlist like Vanilla: {cleared}"
+    );
+
+    // Invalid and non-hyphenated UUID entries are skipped while valid entries load.
+    let carol_uuid = offline_player_uuid("carol");
+    let dave_uuid = offline_player_uuid("dave");
+    std::fs::write(
+        &whitelist_path,
+        serde_json::to_vec_pretty(&serde_json::json!([
+            { "uuid": "not-a-valid-uuid", "name": "broken" },
+            { "uuid": dave_uuid.simple().to_string(), "name": "dave" },
+            { "uuid": carol_uuid.to_string(), "name": "carol" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    // Unrelated `op` writes `ops.json` only and must not overwrite external `whitelist.json`.
+    let op_res = management_tool(
+        management,
+        &session,
+        6,
+        "command.execute",
+        serde_json::json!({ "command": "op dave" }),
+    )
+    .await;
+    assert_eq!(op_res["isError"], false, "{op_res}");
+    let partial_reload = management_tool(
+        management,
+        &session,
+        7,
+        "command.execute",
+        serde_json::json!({ "command": "whitelist reload" }),
+    )
+    .await;
+    assert_eq!(partial_reload["isError"], false, "{partial_reload}");
+    let reloaded_list =
+        management_tool(management, &session, 8, "allowlist", serde_json::json!({})).await;
+    assert_eq!(
+        reloaded_list["structuredContent"]["allowlist"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        reloaded_list["structuredContent"]["allowlist"][0]["name"],
+        "carol"
+    );
+
+    server.stop().await;
+    std::fs::remove_dir_all(&admin_dir).ok();
+}

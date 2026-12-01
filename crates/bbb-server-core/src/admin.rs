@@ -36,7 +36,9 @@ pub use settings::{
     DEFAULT_ENTITY_BROADCAST_RANGE_PERCENTAGE, DEFAULT_MOTD, MAX_DISTANCE_CHUNKS,
     MIN_DISTANCE_CHUNKS, PERSISTED_SETTINGS_FILE,
 };
-pub use state::{AdminEffect, AdminState, AdminWorldView, AdmissionSnapshot};
+pub use state::{
+    AdminEffect, AdminListRevisions, AdminState, AdminWorldView, AdmissionSnapshot,
+};
 pub use stored_user_list::{
     format_ban_date, format_ban_expiry_date, format_instant_iso8601, parse_ban_date,
     parse_instant_iso8601, valid_ip_literal, BanRecord, OperatorEntry, PlayerBanEntry,

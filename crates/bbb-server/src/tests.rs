@@ -136,11 +136,17 @@ impl RunningServer {
     }
 
     pub(super) async fn stop_within(self, budget: Duration) -> ServerReport {
+        self.stop_result_within(budget).await.unwrap()
+    }
+
+    pub(super) async fn stop_result_within(
+        self,
+        budget: Duration,
+    ) -> Result<ServerReport, ServerRuntimeError> {
         let _ = self.shutdown_tx.send(());
         tokio::time::timeout(budget, self.task)
             .await
             .expect("the runtime shuts down")
-            .unwrap()
             .unwrap()
     }
 

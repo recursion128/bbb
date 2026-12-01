@@ -116,6 +116,22 @@ struct IdempotencyRecord {
     outcome: AdminOutcome,
 }
 
+/// Per-file revisions for the four stored user lists so writing `ops.json` or
+/// ban lists never overwrites an externally edited `whitelist.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdminListRevisions {
+    pub allowlist: u64,
+    pub operators: u64,
+    pub player_bans: u64,
+    pub ip_bans: u64,
+}
+
+impl AdminListRevisions {
+    pub fn total(self) -> u64 {
+        self.allowlist + self.operators + self.player_bans + self.ip_bans
+    }
+}
+
 /// The administration state one server owns.
 pub struct AdminState {
     lists: StoredUserLists,
@@ -129,9 +145,12 @@ pub struct AdminState {
     /// while `/defaultgamemode` changes the live default alone.
     saved_game_mode: GameType,
     game_rules: BTreeMap<&'static str, GameRuleValue>,
-    /// Bumped whenever a stored user list changes, so the runtime knows when to
-    /// rewrite the four documents.
-    list_revision: u64,
+    /// Per-file revisions bumped whenever a stored user list changes, so the
+    /// runtime rewrites only the documents that actually changed.
+    list_revisions: AdminListRevisions,
+    /// Bumped whenever `/whitelist reload` replaces the in-memory allowlist from
+    /// disk, so login admission republishes without triggering a redundant write.
+    allowlist_reload_revision: u64,
     settings_revision: u64,
     processed_operations: u64,
     records: VecDeque<IdempotencyRecord>,
@@ -220,7 +239,8 @@ impl AdminState {
             saved_game_mode: settings.game_mode,
             settings,
             game_rules,
-            list_revision: 0,
+            list_revisions: AdminListRevisions::default(),
+            allowlist_reload_revision: 0,
             settings_revision: 0,
             processed_operations: 0,
             records: VecDeque::new(),
@@ -263,7 +283,25 @@ impl AdminState {
     }
 
     pub fn list_revision(&self) -> u64 {
-        self.list_revision
+        self.list_revisions.total()
+    }
+
+    pub fn list_revisions(&self) -> AdminListRevisions {
+        self.list_revisions
+    }
+
+    pub fn allowlist_reload_revision(&self) -> u64 {
+        self.allowlist_reload_revision
+    }
+
+    /// Replaces the in-memory allowlist from `whitelist.json` without bumping
+    /// `list_revisions.allowlist` so reloading from disk never triggers a
+    /// redundant write (`DedicatedPlayerList.java:32-34, 84-90`).
+    pub fn replace_allowlist_from_disk(&mut self, allowlist: BTreeMap<Uuid, NameAndId>) {
+        if self.lists.allowlist != allowlist {
+            self.lists.allowlist = allowlist;
+            self.allowlist_reload_revision = self.allowlist_reload_revision.wrapping_add(1);
+        }
     }
 
     pub fn settings_revision(&self) -> u64 {
@@ -388,7 +426,7 @@ impl AdminState {
     /// `UserBanList.remove` (PardonCommand.java:36).
     pub fn remove_player_ban(&mut self, player: &Uuid) {
         if self.lists.player_bans.remove(player).is_some() {
-            self.list_revision += 1;
+            self.list_revisions.player_bans += 1;
         }
     }
 
@@ -414,7 +452,7 @@ impl AdminState {
     /// `IpBanList.remove` (PardonIpCommand.java:40).
     pub fn remove_ip_ban(&mut self, address: &str) {
         if self.lists.ip_bans.remove(address).is_some() {
-            self.list_revision += 1;
+            self.list_revisions.ip_bans += 1;
         }
     }
 
@@ -542,8 +580,15 @@ impl AdminState {
     ) -> AdminOutcome {
         // `StoredUserList.get` prunes expired entries before every read
         // (StoredUserList.java:61-63), so the answer never names a lapsed ban.
+        let player_bans_before = self.lists.player_bans.len();
+        let ip_bans_before = self.lists.ip_bans.len();
         if self.lists.remove_expired(envelope.now) {
-            self.list_revision += 1;
+            if self.lists.player_bans.len() != player_bans_before {
+                self.list_revisions.player_bans += 1;
+            }
+            if self.lists.ip_bans.len() != ip_bans_before {
+                self.list_revisions.ip_bans += 1;
+            }
         }
         self.processed_operations += 1;
         let result = world_query.unwrap_or_else(|| self.dispatch(envelope, request, view, effects));
@@ -664,7 +709,7 @@ impl AdminState {
             AdminRequest::AllowlistClear => {
                 if !self.lists.allowlist.is_empty() {
                     self.lists.allowlist.clear();
-                    self.list_revision += 1;
+                    self.list_revisions.allowlist += 1;
                 }
                 AdminResult::Allowlist(self.allowlist_refs())
             }
@@ -709,7 +754,7 @@ impl AdminState {
                 let directory = self.directory_users(view);
                 for user in resolve_all(&directory, players) {
                     if self.lists.player_bans.remove(&user.id).is_some() {
-                        self.list_revision += 1;
+                        self.list_revisions.player_bans += 1;
                     }
                 }
                 AdminResult::Bans(self.ban_reports())
@@ -717,7 +762,7 @@ impl AdminState {
             AdminRequest::BansClear => {
                 if !self.lists.player_bans.is_empty() {
                     self.lists.player_bans.clear();
-                    self.list_revision += 1;
+                    self.list_revisions.player_bans += 1;
                 }
                 AdminResult::Bans(self.ban_reports())
             }
@@ -742,7 +787,7 @@ impl AdminState {
                     .collect::<Vec<_>>();
                 for id in removed {
                     self.lists.player_bans.remove(&id);
-                    self.list_revision += 1;
+                    self.list_revisions.player_bans += 1;
                 }
                 for (user, request) in target {
                     let already = self
@@ -777,7 +822,7 @@ impl AdminState {
             AdminRequest::IpBansRemove(addresses) => {
                 for address in addresses {
                     if self.lists.ip_bans.remove(address).is_some() {
-                        self.list_revision += 1;
+                        self.list_revisions.ip_bans += 1;
                     }
                 }
                 AdminResult::IpBans(self.ip_ban_reports())
@@ -785,7 +830,7 @@ impl AdminState {
             AdminRequest::IpBansClear => {
                 if !self.lists.ip_bans.is_empty() {
                     self.lists.ip_bans.clear();
-                    self.list_revision += 1;
+                    self.list_revisions.ip_bans += 1;
                 }
                 AdminResult::IpBans(self.ip_ban_reports())
             }
@@ -811,7 +856,7 @@ impl AdminState {
                     .collect::<Vec<_>>();
                 for ip in removed {
                     self.lists.ip_bans.remove(&ip);
-                    self.list_revision += 1;
+                    self.list_revisions.ip_bans += 1;
                 }
                 for (ip, record) in target {
                     let already = self
@@ -1021,12 +1066,12 @@ impl AdminState {
             return;
         }
         self.lists.allowlist.insert(user.id, user);
-        self.list_revision += 1;
+        self.list_revisions.allowlist += 1;
     }
 
     fn allowlist_remove(&mut self, id: &Uuid) {
         if self.lists.allowlist.remove(id).is_some() {
-            self.list_revision += 1;
+            self.list_revisions.allowlist += 1;
         }
     }
 
@@ -1050,12 +1095,12 @@ impl AdminState {
         self.lists
             .player_bans
             .insert(user.id, PlayerBanEntry { user, ban });
-        self.list_revision += 1;
+        self.list_revisions.player_bans += 1;
     }
 
     fn ip_ban_add(&mut self, ip: String, record: BanRecord) {
         self.lists.ip_bans.insert(ip, record);
-        self.list_revision += 1;
+        self.list_revisions.ip_bans += 1;
     }
 
     /// `IpBanlistService.banIp` (IpBanlistService.java:40-53): a literal
@@ -1117,7 +1162,7 @@ impl AdminState {
             return;
         }
         self.lists.operators.insert(user.id, entry);
-        self.list_revision += 1;
+        self.list_revisions.operators += 1;
         if view.online.iter().any(|player| player.id() == user.id) {
             effects.push(AdminEffect::PermissionLevelChanged {
                 player: user.id,
@@ -1131,7 +1176,7 @@ impl AdminState {
         if self.lists.operators.remove(id).is_none() {
             return;
         }
-        self.list_revision += 1;
+        self.list_revisions.operators += 1;
         if view.online.iter().any(|player| player.id() == *id) {
             effects.push(AdminEffect::PermissionLevelChanged {
                 player: *id,
@@ -1407,7 +1452,7 @@ impl std::fmt::Debug for AdminState {
             .field("lists", &self.lists)
             .field("settings", &self.settings)
             .field("game_rules", &self.game_rules.len())
-            .field("list_revision", &self.list_revision)
+            .field("list_revisions", &self.list_revisions)
             .field("processed_operations", &self.processed_operations)
             .finish()
     }

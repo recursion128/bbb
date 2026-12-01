@@ -12,15 +12,18 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
     time::{Duration, Instant},
 };
 
-use bbb_server_core::admin::{AdmissionSnapshot, PersistedSettings};
+use bbb_server_core::admin::{
+    AdminListRevisions, AdmissionSnapshot, PersistedSettings, ALLOWLIST_FILE, IP_BANS_FILE,
+    OPERATORS_FILE, PLAYER_BANS_FILE,
+};
 use bbb_server_core::mailbox::{CommandEnvelope, WorldCommandReceiver, WorldCommandSender};
 use bbb_server_core::world::{
-    ReloadedDatapacks, SaveTrigger, ServerWorld, WorldCommand, WorldEvent,
+    ReloadedDatapacks, SaveTrigger, ServerWorld, WorldCommand, WorldEvent, WorldRuntimeHooks,
 };
 use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_net::ServerConnectionConfig;
@@ -28,11 +31,61 @@ use tokio::{runtime::Handle, sync::watch};
 use uuid::Uuid;
 
 use super::{
-    connection_config, datapack_startup_options, save_io::SaveIo, write_admin_lists,
-    write_persisted_settings, AsyncRouteDispatcher, ConnectionStartup, Routes, ServerRuntimeError,
-    StatusView, TickRequests, OUTBOUND_ROUTE_DRAIN_TIMEOUT,
+    connection_config, datapack_startup_options, load_allowlist_for_reload, save_io::SaveIo,
+    write_admin_files, write_persisted_settings, AsyncRouteDispatcher, ConnectionStartup, Routes,
+    ServerRuntimeError, StatusView, TickRequests, OUTBOUND_ROUTE_DRAIN_TIMEOUT,
 };
 use crate::{management::RuntimeGateway, panic_report, ServerOptions};
+
+/// Persistence handle and last-written per-file admin revisions shared between
+/// `WorldThread` and its synchronous `WorldRuntimeHooks` on `bbb-world`.
+pub(super) struct RuntimeIoState {
+    persistence: Option<SaveIo>,
+    initial_list_revisions: AdminListRevisions,
+    written_list_revisions: AdminListRevisions,
+}
+
+impl RuntimeIoState {
+    pub(super) fn shared(
+        persistence: Option<SaveIo>,
+        initial_list_revisions: AdminListRevisions,
+    ) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            persistence,
+            initial_list_revisions,
+            written_list_revisions: initial_list_revisions,
+        }))
+    }
+}
+
+fn dirty_admin_files(
+    world: &ServerWorld,
+    written: &mut AdminListRevisions,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let current = world.admin_list_revisions();
+    if current == *written {
+        return Vec::new();
+    }
+    let documents = world.admin_documents();
+    let mut dirty = Vec::new();
+    if current.allowlist != written.allowlist {
+        written.allowlist = current.allowlist;
+        dirty.push((ALLOWLIST_FILE, documents.allowlist));
+    }
+    if current.operators != written.operators {
+        written.operators = current.operators;
+        dirty.push((OPERATORS_FILE, documents.operators));
+    }
+    if current.player_bans != written.player_bans {
+        written.player_bans = current.player_bans;
+        dirty.push((PLAYER_BANS_FILE, documents.player_bans));
+    }
+    if current.ip_bans != written.ip_bans {
+        written.ip_bans = current.ip_bans;
+        dirty.push((IP_BANS_FILE, documents.ip_bans));
+    }
+    dirty
+}
 
 pub(super) struct WorldThread {
     pub(super) world: ServerWorld,
@@ -43,7 +96,7 @@ pub(super) struct WorldThread {
     pub(super) routes: Arc<Routes>,
     pub(super) route_dispatcher: AsyncRouteDispatcher,
     pub(super) gateway: Arc<RuntimeGateway>,
-    pub(super) persistence: Option<SaveIo>,
+    pub(super) runtime_io: Arc<Mutex<RuntimeIoState>>,
     pub(super) options: ServerOptions,
     pub(super) status: watch::Sender<Arc<ServerConnectionConfig>>,
     /// What `status` was last built from.
@@ -52,7 +105,7 @@ pub(super) struct WorldThread {
     /// The login check the connections read, republished when what it reads
     /// changes: the lists, the allowlist switch, the capacity or the count.
     pub(super) admission: watch::Sender<Arc<AdmissionSnapshot>>,
-    pub(super) admission_key: Option<(u64, bool, i32, usize)>,
+    pub(super) admission_key: Option<(u64, u64, bool, i32, usize)>,
     /// The runtime's stop: a value or a dropped sender both end the loop.
     pub(super) stop: Receiver<()>,
     pub(super) network: Handle,
@@ -68,7 +121,6 @@ struct TickLoopState {
     next_tick_time_nanos: i64,
     last_overload_warning_nanos: i64,
     tick_health: TickHealth,
-    list_revision: u64,
     settings_revision: (u64, i32),
     persisted: PersistedSettings,
     settings_changed: bool,
@@ -82,7 +134,50 @@ enum TickOutcome {
 }
 
 impl WorldThread {
+    fn install_runtime_hooks(&mut self) {
+        let save_io = Arc::clone(&self.runtime_io);
+        let reload_io = Arc::clone(&self.runtime_io);
+        let admin_dir = self.options.admin_dir.clone();
+        self.world.install_runtime_hooks(WorldRuntimeHooks::new(
+            move |world, flush| {
+                let mut guard = save_io.lock().unwrap_or_else(PoisonError::into_inner);
+                match guard.persistence.as_mut() {
+                    Some(io) if io.has_world_storage() => {
+                        io.save(world, SaveTrigger::Management, flush).is_ok()
+                    }
+                    _ => {
+                        tracing::warn!(
+                            event = "admin.save_skipped",
+                            trigger = SaveTrigger::Management.as_str(),
+                            reason = "ephemeral_world",
+                        );
+                        false
+                    }
+                }
+            },
+            move |world| {
+                let directory = admin_dir.as_deref()?;
+                {
+                    let mut guard = reload_io.lock().unwrap_or_else(PoisonError::into_inner);
+                    let current = world.admin_list_revisions();
+                    if current.allowlist != guard.written_list_revisions.allowlist {
+                        guard.written_list_revisions.allowlist = current.allowlist;
+                        let allowlist = world.admin_documents().allowlist;
+                        if let Some(io) = guard.persistence.as_ref() {
+                            io.write_admin_files_async(vec![(ALLOWLIST_FILE, allowlist)]);
+                        }
+                    }
+                    if let Some(io) = guard.persistence.as_ref() {
+                        io.flush_admin_writes();
+                    }
+                }
+                load_allowlist_for_reload(directory)
+            },
+        ));
+    }
+
     pub(super) fn run(mut self) -> Result<(), ServerRuntimeError> {
+        self.install_runtime_hooks();
         // `MinecraftServer.runServer` (MinecraftServer.java:722-752) does not
         // pace on a fixed period: each iteration takes the current
         // `nanosecondsPerTick` from the tick-rate manager, so `/tick rate`
@@ -95,7 +190,6 @@ impl WorldThread {
             next_tick_time_nanos: 0,
             last_overload_warning_nanos: 0,
             tick_health: TickHealth::default(),
-            list_revision: self.world.admin_list_revision(),
             settings_revision: self.world.admin_settings_revision(),
             persisted: self.world.persisted_settings(),
             settings_changed: false,
@@ -159,16 +253,42 @@ impl WorldThread {
             state.persisted = final_settings;
             state.settings_changed = true;
         }
+        // Release the hook clones before draining and closing `SaveIo`.
+        self.world.clear_runtime_hooks();
         // Flush the final shutdown save and admin files before waiting on slow
         // client sockets so a stalled connection cannot block or delay persistence.
-        if let Some(mut io) = self.persistence.take() {
+        let mut shutdown_save_error = None;
+        let persistence = self
+            .runtime_io
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .persistence
+            .take();
+        if let Some(mut io) = persistence {
             if io.has_world_storage() {
-                io.save(&mut self.world, SaveTrigger::Shutdown, true);
+                if let Err(error) = io.save(&mut self.world, SaveTrigger::Shutdown, true) {
+                    shutdown_save_error = Some(error);
+                }
             }
             io.close(&mut self.world);
         }
         if let Some(directory) = &self.options.admin_dir {
-            write_admin_lists(directory, &self.world.admin_documents());
+            let dirty = {
+                let mut guard = self
+                    .runtime_io
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                // Re-write every list mutated during this run so any transient
+                // async write error is retried on shutdown, without touching
+                // files that were never modified in-process.
+                let mut baseline = guard.initial_list_revisions;
+                let files = dirty_admin_files(&self.world, &mut baseline);
+                guard.written_list_revisions = baseline;
+                files
+            };
+            if !dirty.is_empty() {
+                write_admin_files(directory, &dirty);
+            }
             if state.settings_changed {
                 write_persisted_settings(directory, &state.persisted);
             }
@@ -189,9 +309,10 @@ impl WorldThread {
             tracing::error!(event = "world.stopping_on_unsupported_data", %message);
             Some(message)
         });
-        match refusal {
-            Some(message) => Err(ServerRuntimeError::UnsupportedData(message)),
-            None => Ok(()),
+        match (refusal, shutdown_save_error) {
+            (Some(message), _) => Err(ServerRuntimeError::UnsupportedData(message)),
+            (None, Some(error)) => Err(ServerRuntimeError::Persistence(error)),
+            (None, None) => Ok(()),
         }
     }
 
@@ -233,24 +354,36 @@ impl WorldThread {
             this_tick_nanos
         };
         state.next_tick_time_nanos += this_tick_nanos;
-        if let Some(io) = &mut self.persistence {
-            io.complete_reads(&mut self.world);
+        {
+            let mut guard = self
+                .runtime_io
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(io) = guard.persistence.as_mut() {
+                io.complete_reads(&mut self.world);
+            }
         }
         let requests = self.tick()?;
-        if let Some(io) = &mut self.persistence {
-            io.pump_reads(&mut self.world);
-            if io.has_world_storage() {
-                io.pump_autosave(&mut self.world);
-                io.pump_pending_player_save(&mut self.world);
-                // An unload save waits for the next tick while an autosave
-                // snapshot or earlier detached save is still active.
-                if !self.world.has_pending_autosave_snapshot()
-                    && io.idle(&mut self.world)
-                    && self.world.needs_runtime_unload_save()
-                    && (started.elapsed() < UNLOAD_TICK_BUDGET
-                        || self.world.runtime_unload_backlog() > UNLOAD_BACKLOG)
-                {
-                    io.save_unload_batch(&mut self.world, UNLOAD_BATCH);
+        {
+            let mut guard = self
+                .runtime_io
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(io) = guard.persistence.as_mut() {
+                io.pump_reads(&mut self.world);
+                if io.has_world_storage() {
+                    io.pump_autosave(&mut self.world);
+                    io.pump_pending_player_save(&mut self.world);
+                    // An unload save waits for the next tick while an autosave
+                    // snapshot or earlier detached save is still active.
+                    if !self.world.has_pending_autosave_snapshot()
+                        && io.idle(&mut self.world)
+                        && self.world.needs_runtime_unload_save()
+                        && (started.elapsed() < UNLOAD_TICK_BUDGET
+                            || self.world.runtime_unload_backlog() > UNLOAD_BACKLOG)
+                    {
+                        io.save_unload_batch(&mut self.world, UNLOAD_BATCH);
+                    }
                 }
             }
         }
@@ -296,16 +429,6 @@ impl WorldThread {
         }
         state.tick_health.report(requests.tick, routes);
         self.gateway.observe_tick(requests.tick);
-        // The stored user lists are persisted off the world thread via
-        // `bbb-save-io` so admin list changes never stall a tick.
-        if self.world.admin_list_revision() != state.list_revision {
-            state.list_revision = self.world.admin_list_revision();
-            if self.options.admin_dir.is_some() {
-                if let Some(io) = &self.persistence {
-                    io.write_admin_lists_async(self.world.admin_documents());
-                }
-            }
-        }
         // `DedicatedServerSettings.update` (`DedicatedServerSettings.java:23-26`):
         // a runtime change of a property is saved asynchronously for the next start.
         let settings_revision = self.world.admin_settings_revision();
@@ -314,7 +437,11 @@ impl WorldThread {
             let settings = self.world.persisted_settings();
             if settings != state.persisted {
                 if self.options.admin_dir.is_some() {
-                    if let Some(io) = &self.persistence {
+                    let guard = self
+                        .runtime_io
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if let Some(io) = guard.persistence.as_ref() {
                         io.write_persisted_settings_async(settings.clone());
                     }
                 }
@@ -322,18 +449,21 @@ impl WorldThread {
                 state.settings_changed = true;
             }
         }
-        // `ServerStateService.save` runs on the server thread between
-        // ticks; only the unattended autosave amortizes snapshot building
-        // across ticks and finishes writing off-thread.
+        // Explicit management saves run synchronously via `WorldRuntimeHooks`;
+        // unattended autosaves and disconnect saves run here between ticks.
         if let Some((flush, trigger)) = requests.save {
-            match &mut self.persistence {
+            let mut guard = self
+                .runtime_io
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match guard.persistence.as_mut() {
                 Some(io) if io.has_world_storage() => {
                     if matches!(trigger, SaveTrigger::Autosave) && !flush {
                         io.start_autosave(&mut self.world);
                     } else if matches!(trigger, SaveTrigger::PlayerAutosave) && !flush {
                         io.request_player_autosave(&mut self.world);
                     } else {
-                        io.save(&mut self.world, trigger, flush);
+                        let _ = io.save(&mut self.world, trigger, flush);
                     }
                 }
                 _ => tracing::warn!(
@@ -344,7 +474,11 @@ impl WorldThread {
             }
         }
         if requests.player_disconnect_save {
-            if let Some(io) = &mut self.persistence {
+            let mut guard = self
+                .runtime_io
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(io) = guard.persistence.as_mut() {
                 if io.has_world_storage() {
                     io.request_departed_player_save(&mut self.world);
                 }
@@ -403,7 +537,14 @@ impl WorldThread {
                 message = panic_report::panic_message(secondary.as_ref()),
             );
         }
-        if let Some(mut io) = self.persistence.take() {
+        self.world.clear_runtime_hooks();
+        let persistence = self
+            .runtime_io
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .persistence
+            .take();
+        if let Some(mut io) = persistence {
             if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(test)]
                 if let Some(hook) = self.test_panic_hook.as_ref() {
@@ -416,7 +557,7 @@ impl WorldThread {
                 }
                 if io.has_world_storage() {
                     tracing::warn!(event = "world.emergency_save_started");
-                    io.save(&mut self.world, SaveTrigger::Shutdown, true);
+                    let _ = io.save(&mut self.world, SaveTrigger::Shutdown, true);
                 }
                 io.close(&mut self.world);
             })) {
@@ -433,7 +574,19 @@ impl WorldThread {
                 *settings_changed = true;
             }
             if let Some(directory) = &self.options.admin_dir {
-                write_admin_lists(directory, &self.world.admin_documents());
+                let dirty = {
+                    let mut guard = self
+                        .runtime_io
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let mut baseline = guard.initial_list_revisions;
+                    let files = dirty_admin_files(&self.world, &mut baseline);
+                    guard.written_list_revisions = baseline;
+                    files
+                };
+                if !dirty.is_empty() {
+                    write_admin_files(directory, &dirty);
+                }
                 if *settings_changed {
                     write_persisted_settings(directory, persisted);
                 }
@@ -472,6 +625,21 @@ impl WorldThread {
             processed_commands,
             ..TickRequests::default()
         };
+        // Queue modified admin list files onto `bbb-save-write` before
+        // publishing command/MCP outcomes so the write is ordered ahead of any
+        // subsequent external follow-up without stalling the world thread.
+        if self.options.admin_dir.is_some() {
+            let mut guard = self
+                .runtime_io
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let dirty = dirty_admin_files(&self.world, &mut guard.written_list_revisions);
+            if !dirty.is_empty() {
+                if let Some(io) = guard.persistence.as_ref() {
+                    io.write_admin_files_async(dirty);
+                }
+            }
+        }
         self.publish_status(result.online_players, online_players);
         self.route_dispatcher.dispatch(
             events,
@@ -502,6 +670,7 @@ impl WorldThread {
         let settings = self.world.admin_settings();
         let admission_key = Some((
             self.world.admin_list_revision(),
+            self.world.allowlist_reload_revision(),
             settings.use_allowlist,
             settings.max_players,
             online_count,
@@ -583,13 +752,20 @@ impl WorldThread {
             return;
         };
         tracing::info!(event = "world.datapack_reload_requested");
-        let startup_options = datapack_startup_options(
-            &self.options,
-            self.persistence
-                .as_ref()
-                .and_then(SaveIo::candidate)
-                .map(|candidate| &candidate.level),
-        );
+        let startup_options = {
+            let guard = self
+                .runtime_io
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            datapack_startup_options(
+                &self.options,
+                guard
+                    .persistence
+                    .as_ref()
+                    .and_then(SaveIo::candidate)
+                    .map(|candidate| &candidate.level),
+            )
+        };
         let previous = self
             .world
             .datapacks_shared()

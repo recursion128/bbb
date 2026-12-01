@@ -648,16 +648,14 @@ fn game_rule_ids(rule: &str) -> (String, String) {
     }
 }
 
-/// `SaveAllCommand.saveAll` (SaveAllCommand.java:23-33). The save itself is the
-/// world's work, so — as with `/reload` — the command reports the accepted save
-/// rather than a finished one, and `commands.save.failed` belongs to whoever
-/// runs it.
-pub(super) fn save_all(run: &mut CommandRun, cx: &mut CommandCx<'_>, flush: bool) -> i32 {
+/// `SaveAllCommand.saveAll` (SaveAllCommand.java:23-33).
+pub(super) fn save_all(run: &mut CommandRun, cx: &mut CommandCx<'_>, flush: bool) -> Outcome {
     run.succeed(translatable("commands.save.saving", Vec::new()), false);
-    cx.world
-        .apply_admin_effect(AdminEffect::Save { flush }, cx.events);
+    if !cx.world.perform_explicit_save(flush, cx.events) {
+        return Err(translatable("commands.save.failed", Vec::new()));
+    }
     run.succeed(translatable("commands.save.success", Vec::new()), true);
-    1
+    Ok(1)
 }
 
 /// `SaveOnCommand` (SaveOnCommand.java:13-22) and `SaveOffCommand`

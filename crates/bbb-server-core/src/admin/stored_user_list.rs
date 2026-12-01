@@ -161,6 +161,73 @@ impl StoredUserLists {
         }
     }
 
+    /// `UserWhiteList` half of `StoredUserList.load` (StoredUserList.java:140-158)
+    /// for startup validation (fails closed on malformed entries).
+    pub fn parse_allowlist(bytes: &[u8]) -> Result<BTreeMap<Uuid, NameAndId>, StoredUserListError> {
+        parse_entries(ALLOWLIST_FILE, bytes, |file, object, name, _, _| {
+            let user = user(file, object, name)?;
+            Ok((user.id, user))
+        })
+    }
+
+    /// `UserWhiteList` reload parser (`StoredUserList.java:140-158`,
+    /// `NameAndId.java:25-40`): rejects malformed JSON or non-object array
+    /// elements, while skipping individual entries with missing/unparseable
+    /// `uuid` or `name` so valid entries still load.
+    pub fn parse_allowlist_for_reload(
+        bytes: &[u8],
+    ) -> Result<(BTreeMap<Uuid, NameAndId>, usize), StoredUserListError> {
+        if bytes.is_empty() {
+            return Ok((BTreeMap::new(), 0));
+        }
+        let document: &RawValue = serde_json::from_slice(bytes)
+            .map_err(|error| invalid(ALLOWLIST_FILE, format!("document is not JSON: {error}")))?;
+        if document.get() == "null" {
+            return Ok((BTreeMap::new(), 0));
+        }
+        let array: Vec<&RawValue> = serde_json::from_str(document.get())
+            .map_err(|_| invalid(ALLOWLIST_FILE, "document must be a JSON array"))?;
+        if array.len() > MAX_LIST_ENTRIES {
+            return Err(invalid(
+                ALLOWLIST_FILE,
+                format!(
+                    "document holds {} entries, maximum is {MAX_LIST_ENTRIES}",
+                    array.len()
+                ),
+            ));
+        }
+        let mut entries = BTreeMap::new();
+        let mut skipped = 0usize;
+        for element in array {
+            let mut raw: BTreeMap<String, &RawValue> = serde_json::from_str(element.get())
+                .map_err(|_| invalid(ALLOWLIST_FILE, "every entry must be a JSON object"))?;
+            let name = match raw.remove("name") {
+                None => None,
+                Some(value) if value.get() == "null" => None,
+                Some(value) => JavaString::from_json_string(value.get()).ok(),
+            };
+            let object = raw
+                .into_iter()
+                .map(|(key, value)| {
+                    serde_json::from_str(value.get())
+                        .map(|value| (key, value))
+                        .map_err(|error| {
+                            invalid(ALLOWLIST_FILE, format!("document is not JSON: {error}"))
+                        })
+                })
+                .collect::<Result<Map<String, Value>, _>>()?;
+            match user_from_java_uuid(&object, name) {
+                Some(entry) => {
+                    entries.insert(entry.id, entry);
+                }
+                None => {
+                    skipped += 1;
+                }
+            }
+        }
+        Ok((entries, skipped))
+    }
+
     /// `StoredUserList.load` for all four lists (StoredUserList.java:137-152),
     /// with a missing file read as the empty list the constructor starts with.
     ///
@@ -169,14 +236,7 @@ impl StoredUserLists {
     /// ban expiry is the same class of failure the save pipeline already
     /// refuses to accept.
     pub fn parse(documents: &StoredUserListDocuments) -> Result<Self, StoredUserListError> {
-        let allowlist = parse_entries(
-            ALLOWLIST_FILE,
-            &documents.allowlist,
-            |file, object, name, _, _| {
-                let user = user(file, object, name)?;
-                Ok((user.id, user))
-            },
-        )?;
+        let allowlist = Self::parse_allowlist(&documents.allowlist)?;
         let operators = parse_entries(
             OPERATORS_FILE,
             &documents.operators,
@@ -399,6 +459,15 @@ fn user(
     let id = Uuid::parse_str(uuid).map_err(|_| invalid(file, format!("{uuid} is not a UUID")))?;
 
     Ok(NameAndId { id, name })
+}
+
+/// `NameAndId.fromJson` (`NameAndId.java:25-40`) using Java's `UUID.fromString`
+/// syntax (requiring hyphens, rejecting bare 32-digit hex strings).
+fn user_from_java_uuid(object: &Map<String, Value>, name: Option<JavaString>) -> Option<NameAndId> {
+    let uuid = object.get("uuid").and_then(Value::as_str)?;
+    let name = name?;
+    let id = bbb_protocol::parse_command_java_uuid(uuid).map(Uuid::from_u128)?;
+    Some(NameAndId { id, name })
 }
 
 fn ban_record(

@@ -1105,8 +1105,8 @@ fn dispatch(
         ["reload"] => Ok(reload(run, cx)),
         ["msg", "targets", "message"] => message_players(run, parse, source, cx),
         ["whitelist", "reload"] => Ok(reload_whitelist(run, cx)),
-        ["save-all"] => Ok(save_all(run, cx, false)),
-        ["save-all", "flush"] => Ok(save_all(run, cx, true)),
+        ["save-all"] => save_all(run, cx, false),
+        ["save-all", "flush"] => save_all(run, cx, true),
         ["stop"] => Ok(stop(run, cx)),
         _ => {
             let result = dispatch_rest(run, parse, source, cx, &path);

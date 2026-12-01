@@ -614,6 +614,7 @@ impl ServerRuntime {
         );
         let (stop_world, world_stop) = std::sync::mpsc::sync_channel(1);
         let (world_done_tx, mut world_done) = oneshot::channel();
+        let initial_list_revisions = world.admin_list_revisions();
         let world_thread = WorldThread {
             world,
             receiver: world_receiver,
@@ -622,7 +623,7 @@ impl ServerRuntime {
             routes: Arc::clone(&routes),
             route_dispatcher: AsyncRouteDispatcher::default(),
             gateway: Arc::clone(&gateway),
-            persistence,
+            runtime_io: world_thread::RuntimeIoState::shared(persistence, initial_list_revisions),
             options: self.options.clone(),
             status: status_tx,
             published,
@@ -1048,6 +1049,47 @@ fn load_admin_lists(directory: &Path) -> Result<StoredUserLists, ServerRuntimeEr
     Ok(lists)
 }
 
+/// Reads `whitelist.json` for `/whitelist reload` (`DedicatedPlayerList.java:84-90`,
+/// `StoredUserList.java:140-158`). Missing files leave the current allowlist
+/// unchanged; malformed JSON clears the live allowlist (`this.map.clear()`
+/// before parsing in Vanilla) and logs a warning; individual entries with
+/// missing/unparseable UUIDs are skipped while valid entries load.
+fn load_allowlist_for_reload(directory: &Path) -> Option<BTreeMap<uuid::Uuid, NameAndId>> {
+    let path = directory.join(ALLOWLIST_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(
+                event = "admin.whitelist_reload_failed",
+                file = ALLOWLIST_FILE,
+                %error,
+            );
+            return None;
+        }
+    };
+    match StoredUserLists::parse_allowlist_for_reload(&bytes) {
+        Ok((allowlist, skipped)) => {
+            if skipped > 0 {
+                tracing::warn!(
+                    event = "admin.whitelist_reload_skipped_entries",
+                    file = ALLOWLIST_FILE,
+                    skipped,
+                );
+            }
+            Some(allowlist)
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "admin.whitelist_reload_failed",
+                file = error.file,
+                detail = %error.detail,
+            );
+            Some(BTreeMap::new())
+        }
+    }
+}
+
 /// Reads `server-settings.json`; a malformed one aborts startup like a list.
 fn load_persisted_settings(directory: &Path) -> Result<PersistedSettings, ServerRuntimeError> {
     let bytes = match std::fs::read(directory.join(PERSISTED_SETTINGS_FILE)) {
@@ -1072,11 +1114,11 @@ fn write_persisted_settings(directory: &Path, settings: &PersistedSettings) {
     }
 }
 
-/// Writes the four documents, each through a temporary file and a rename, so a
-/// reader never sees a half-written list. A failure is logged and the server
-/// keeps running: the lists in memory are still authoritative for this process.
-fn write_admin_lists(directory: &Path, documents: &StoredUserListDocuments) {
-    for (file, bytes) in documents.files() {
+/// Writes the requested admin list documents, each through a temporary file and
+/// a rename, so a reader never sees a half-written list and untouched lists
+/// (such as an externally edited `whitelist.json`) are never overwritten.
+fn write_admin_files(directory: &Path, files: &[(&'static str, Vec<u8>)]) {
+    for (file, bytes) in files {
         let target = directory.join(file);
         if let Err(error) = write_atomic(&target, None, bytes) {
             tracing::error!(event = "admin.lists_write_failed", file, %error);

@@ -310,6 +310,136 @@ fn save_and_stop_reach_the_runtime_as_lifecycle_events() {
         }
     )));
 
+    // With synchronous runtime hooks installed, a failed save returns
+    // `Saving(false)` immediately and records that outcome for replays,
+    // while `/save-all` fails in-order before subsequent commands in the tick.
+    let mut hooked = ServerWorld::new(ServerWorldConfig::default()).unwrap();
+    let bob = NameAndId {
+        id: Uuid::from_u128(202),
+        name: "bob".into(),
+    };
+    let bob_for_hook = bob.clone();
+    hooked.install_runtime_hooks(crate::world::WorldRuntimeHooks::new(
+        |_world, _flush| false,
+        move |_world| {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert(bob_for_hook.id, bob_for_hook.clone());
+            Some(map)
+        },
+    ));
+    enqueue(
+        &sender,
+        WorldCommand::Admin {
+            envelope: admin_envelope(10, "failed-save", AdminScope::Manage),
+            request: AdminRequest::Save { flush: true },
+        },
+    )
+    .unwrap();
+    let tick = hooked.tick(receiver.drain());
+    assert!(tick.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::Admin(outcome) if outcome.result == Ok(AdminResult::Saving(false))
+    )));
+    enqueue(
+        &sender,
+        WorldCommand::Admin {
+            envelope: admin_envelope(11, "failed-save", AdminScope::Manage),
+            request: AdminRequest::Save { flush: true },
+        },
+    )
+    .unwrap();
+    let replay = hooked.tick(receiver.drain());
+    assert!(replay.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::Admin(outcome)
+            if outcome.replayed && outcome.result == Ok(AdminResult::Saving(false))
+    )));
+
+    // Same-tick `execute store result ... run save-all` followed by
+    // `scoreboard players set` preserves command order (final score is 7).
+    for (id, key, cmd) in [
+        (12, "sb-add", "scoreboard objectives add save_ok dummy"),
+        (
+            13,
+            "sb-save",
+            "execute store result score #save save_ok run save-all",
+        ),
+        (14, "sb-set", "scoreboard players set #save save_ok 7"),
+        (15, "sb-get", "scoreboard players get #save save_ok"),
+    ] {
+        enqueue(
+            &sender,
+            WorldCommand::Admin {
+                envelope: admin_envelope(id, key, AdminScope::Command),
+                request: AdminRequest::ExecuteCommand {
+                    command: cmd.into(),
+                },
+            },
+        )
+        .unwrap();
+    }
+    let sb_tick = hooked.tick(receiver.drain());
+    assert!(sb_tick.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::Admin(outcome)
+            if outcome.operation_id == 15
+                && matches!(&outcome.result, Ok(AdminResult::Command(report)) if report.result == Some(7))
+    )));
+
+    // Same-tick `op carol` -> `whitelist reload` -> `whitelist add alice` ->
+    // `whitelist remove bob` sees the reloaded list immediately and keeps
+    // per-file revisions separate (`op` never dirties `allowlist`).
+    let alice = NameAndId {
+        id: bbb_protocol::codec::offline_player_uuid("alice"),
+        name: "alice".into(),
+    };
+    let mut wl_config = ServerWorldConfig::default();
+    wl_config.admin_lists.allowlist.insert(alice.id, alice.clone());
+    let mut wl_world = ServerWorld::new(wl_config).unwrap();
+    let bob_for_reload = bob.clone();
+    wl_world.install_runtime_hooks(crate::world::WorldRuntimeHooks::new(
+        |_world, _flush| true,
+        move |world| {
+            // `op carol` must not have dirtied the allowlist revision.
+            assert_eq!(world.admin_list_revisions().allowlist, 0);
+            let mut map = std::collections::BTreeMap::new();
+            map.insert(bob_for_reload.id, bob_for_reload.clone());
+            Some(map)
+        },
+    ));
+    for (id, key, cmd) in [
+        (16, "op-carol", "op carol"),
+        (17, "wl-reload", "whitelist reload"),
+        (18, "wl-add-alice", "whitelist add alice"),
+        (19, "wl-rm-bob", "whitelist remove bob"),
+    ] {
+        enqueue(
+            &sender,
+            WorldCommand::Admin {
+                envelope: admin_envelope(id, key, AdminScope::Command),
+                request: AdminRequest::ExecuteCommand {
+                    command: cmd.into(),
+                },
+            },
+        )
+        .unwrap();
+    }
+    let wl_tick = wl_world.tick(receiver.drain());
+    assert!(wl_tick.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::Admin(outcome)
+            if outcome.operation_id == 18
+                && matches!(&outcome.result, Ok(AdminResult::Command(report)) if report.result == Some(1))
+    )));
+    assert!(wl_tick.events.iter().any(|event| matches!(
+        event,
+        WorldEvent::Admin(outcome)
+            if outcome.operation_id == 19
+                && matches!(&outcome.result, Ok(AdminResult::Command(report)) if report.result == Some(1))
+    )));
+    assert!(wl_world.admin_lists().allowlist.contains_key(&alice.id));
+    assert!(!wl_world.admin_lists().allowlist.contains_key(&bob.id));
+
     enqueue(
         &sender,
         WorldCommand::Admin {
