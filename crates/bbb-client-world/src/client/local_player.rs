@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::local_player_collision::local_player_inside_nether_portal;
-use super::local_player_fluid::{local_player_eye_in_water, local_player_fluid_contact};
+use super::local_player_fluid::{
+    local_player_eye_in_water, local_player_fluid_contact_without_current,
+};
 use super::local_player_movement::{
     advance_local_player_auto_spin_attack_after_move, apply_local_player_input_look,
     integrate_local_player_input_pose_with_world_effects, local_player_can_start_sprinting,
@@ -75,6 +77,13 @@ pub struct LocalPlayerState {
     pub(crate) auto_jump: LocalPlayerAutoJumpState,
     #[serde(skip)]
     pub(crate) movement_sound: LocalPlayerMovementSoundState,
+    /// Vanilla `Entity.pistonDeltas` and `Entity.pistonDeltasGameTime`
+    /// (`Entity.java:1035-1066`): per-axis 0.51 block piston-push budget within
+    /// a single game tick.
+    #[serde(skip)]
+    pub(crate) piston_deltas: [f64; 3],
+    #[serde(skip)]
+    pub(crate) piston_deltas_game_time: Option<i64>,
     #[serde(default)]
     pub last_look_at: Option<LocalPlayerLookAtState>,
     #[serde(default)]
@@ -101,6 +110,8 @@ impl Default for LocalPlayerState {
             shift_key_down: false,
             auto_jump: LocalPlayerAutoJumpState::default(),
             movement_sound: LocalPlayerMovementSoundState::default(),
+            piston_deltas: [0.0; 3],
+            piston_deltas_game_time: None,
             last_look_at: None,
             interaction: LocalPlayerInteractionState::default(),
         }
@@ -644,10 +655,17 @@ impl WorldStore {
             let current = current_pose.position_state();
             let mut state = packet.apply_to_state(current);
             sanitize_local_player_position_state(&mut state, current);
+            // Vanilla `ClientPacketListener.setValuesFromPositionPacket`
+            // (`ClientPacketListener.java:818-825`) updates position, velocity,
+            // rotation, and interpolation state in place, preserving local
+            // ground, collision, fall-distance, and jump-lockout physics state.
             let pose = LocalPlayerPoseState {
-                sneaking: current_pose.sneaking,
-                swimming: current_pose.swimming,
-                ..LocalPlayerPoseState::from_position_state(state, packet.id)
+                position: state.position,
+                delta_movement: state.delta_movement,
+                y_rot: state.y_rot,
+                x_rot: state.x_rot,
+                last_teleport_id: packet.id,
+                ..current_pose
             };
             if let Some(old) = &mut self.local_player_old_pose {
                 let mut corrected = packet.apply_to_state(old.position_state());

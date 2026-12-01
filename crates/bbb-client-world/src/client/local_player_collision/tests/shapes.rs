@@ -463,3 +463,72 @@ fn connected_fence_to_aabbs_removes_post_arm_overlap() {
         ]
     );
 }
+
+#[test]
+fn light_block_contextual_outline_requires_holding_light_item() {
+    let mut world = empty_world();
+    let pos = BlockPos { x: 0, y: 0, z: 0 };
+    set_block(
+        &mut world,
+        pos,
+        vanilla_block_state_id(
+            "minecraft:light",
+            [("level", "15"), ("waterlogged", "false")],
+        ),
+    );
+    let light = world.block_view(pos).expect("light probe");
+    assert!(world
+        .local_player_contextual_outline_shape_boxes(&light)
+        .is_none());
+
+    world.apply_set_player_inventory(bbb_protocol::packets::SetPlayerInventory {
+        slot: 0,
+        item: bbb_protocol::packets::ItemStackSummary {
+            item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_LIGHT_ID),
+            count: 1,
+            component_patch: Default::default(),
+        },
+    });
+    assert_eq!(
+        world.local_player_contextual_outline_shape_boxes(&light),
+        Some(vec![([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])])
+    );
+}
+
+#[test]
+fn piston_push_clips_local_player_against_solid_wall_and_limits_per_tick_delta() {
+    let mut world = empty_world();
+    let base = BlockPos { x: 0, y: 5, z: 5 };
+    set_block(
+        &mut world,
+        base,
+        vanilla_block_state_id("minecraft:piston", [("extended", "false"), ("facing", "east")]),
+    );
+    // Full-height wall at x = 2 blocks the player from being pushed past x = 1.7 (AABB max = 2.0).
+    let stone = vanilla_block_state_id("minecraft:stone", []);
+    set_block(&mut world, BlockPos { x: 2, y: 5, z: 5 }, stone);
+    set_block(&mut world, BlockPos { x: 2, y: 6, z: 5 }, stone);
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: bbb_protocol::packets::Vec3d {
+            x: 1.5,
+            y: 5.0,
+            z: 5.5,
+        },
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+
+    assert!(world.apply_block_event(bbb_protocol::packets::BlockEvent {
+        pos: bbb_protocol::packets::BlockPos { x: 0, y: 5, z: 5 },
+        b0: 0,
+        b1: 5,
+        block_id: bbb_protocol::block_types::VANILLA_BLOCK_PISTON_ID,
+    }));
+    world.advance_moving_piston_ticks(1);
+    let pose = world.local_player_pose().expect("player pose");
+    assert!(
+        (pose.position.x - 1.7).abs() < 1.0e-9,
+        "player must stop at the wall face x=1.7, got {}",
+        pose.position.x
+    );
+}

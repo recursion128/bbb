@@ -215,6 +215,25 @@ impl WorldStore {
         descending: bool,
         entity_collision_targets: &[crate::EntityPickTargetState],
     ) -> [f64; 3] {
+        self.clip_local_player_collision_movement_with_piston_noclip(
+            pose,
+            movement,
+            max_up_step,
+            descending,
+            entity_collision_targets,
+            None,
+        )
+    }
+
+    pub(super) fn clip_local_player_collision_movement_with_piston_noclip(
+        &self,
+        pose: LocalPlayerPoseState,
+        movement: [f64; 3],
+        max_up_step: f32,
+        descending: bool,
+        entity_collision_targets: &[crate::EntityPickTargetState],
+        piston_noclip: Option<PistonDirection>,
+    ) -> [f64; 3] {
         let position = [pose.position.x, pose.position.y, pose.position.z];
         if !particle_collision_input_is_finite(position, movement)
             || self.local_player_is_spectator()
@@ -222,7 +241,8 @@ impl WorldStore {
             return movement;
         }
         let bounds = self.local_player_bounds(pose);
-        let block_context = LocalPlayerCollisionContext::for_pose(self, pose, descending);
+        let block_context = LocalPlayerCollisionContext::for_pose(self, pose, descending)
+            .with_piston_noclip(piston_noclip);
         let query = EntityCollisionQuery {
             source_entity_id: self.local_player_id,
             source_entity_type_id: VANILLA_ENTITY_TYPE_PLAYER_ID,

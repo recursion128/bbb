@@ -34,12 +34,14 @@ impl WorldStore {
         }
         self.local_player.portal_effect_intensity =
             (self.local_player.portal_effect_intensity + step).clamp(0.0, 1.0);
-        // Vanilla `Entity.setAsInsidePortal` / `processPortalCooldown`: staying
-        // inside a portal while on cooldown keeps resetting the 300-tick player
-        // cooldown; leaving lets it tick down.
+        // Vanilla `Entity.setPortalCooldown` / `Entity.processPortalCooldown`
+        // (`Entity.java:580-600`) with `Player.getDimensionChangingDelay()`
+        // (`Player.java:392-394`): staying inside a portal while on cooldown
+        // resets the player cooldown to 10 ticks; leaving decrements it once
+        // per tick.
         if on_cooldown {
             if inside {
-                self.local_player.portal_cooldown = 300;
+                self.local_player.portal_cooldown = 10;
             } else {
                 self.local_player.portal_cooldown -= 1;
             }
@@ -128,9 +130,40 @@ impl WorldStore {
                 .entities
                 .is_fall_flying(local_player_id)
                 .unwrap_or(false)
-            && !local_player_fluid_contact(self, pose).in_water()
+            && !local_player_fluid_contact_without_current(self, pose).in_water()
             && !local_player_is_on_climbable(self, pose)
             && self.local_player_has_usable_glider()
+    }
+
+    /// Vanilla `Player.tryToStartFallFlying` / `Player.startFallFlying`
+    /// (`Player.java:1440-1451`, `LocalPlayer.java:850-852`): accepts an
+    /// eligible jump press and sets shared flag 7 locally before sending
+    /// `START_FALL_FLYING` so glide physics apply without waiting for server
+    /// metadata. Server entity-data updates remain authoritative and reconcile
+    /// the flag on arrival.
+    pub fn try_start_local_player_fall_flying(&mut self) -> bool {
+        if !self.local_player_can_start_fall_flying() {
+            return false;
+        }
+        let Some(local_player_id) = self.local_player_id else {
+            return false;
+        };
+        if let Some(accessors) = crate::entities::vanilla_entity_metadata_entity_accessors() {
+            let current = self
+                .entities
+                .metadata_byte_for_entity(
+                    local_player_id,
+                    accessors.shared_flags_data_id,
+                    accessors.shared_flags_default,
+                )
+                .unwrap_or(accessors.shared_flags_default);
+            let _ = self.entities.set_local_metadata_byte(
+                local_player_id,
+                accessors.shared_flags_data_id,
+                current | accessors.fall_flying_mask,
+            );
+        }
+        true
     }
 
     /// Vanilla `LivingEntity.getArmorValue()` =

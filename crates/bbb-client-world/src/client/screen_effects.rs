@@ -3,7 +3,6 @@
 //! local-player sleeping-pose gate that suppresses first-person screen
 //! effects, and the item-activation (totem) animation countdown.
 
-use bbb_protocol::block_state_types::vanilla_block_state_support_facts;
 use bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_DEATH_PROTECTION_TYPE_ID;
 use bbb_protocol::item_types::VANILLA_ITEM_TOTEM_OF_UNDYING_ID;
 use bbb_protocol::packets::{
@@ -86,9 +85,10 @@ impl WorldStore {
             {
                 continue;
             }
-            if vanilla_block_state_support_facts(probe.block_state_id)
-                .is_some_and(|facts| facts.view_blocking())
-            {
+            if super::local_player_collision::block_state_is_view_blocking(
+                self,
+                probe.block_state_id,
+            ) {
                 return Some(probe.block_state_id);
             }
         }
@@ -435,5 +435,52 @@ mod tests {
         totem_event(&mut world, 42);
         world.clear_client_level();
         assert!(world.item_activation().is_none());
+    }
+
+    #[test]
+    fn custom_full_cube_triggers_suffocation_push_out_and_view_blocking_overlay() {
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+        use std::sync::Arc;
+
+        let mut world = world_with_air_chunk();
+        let mut builder = ContentRegistryBuilder::new();
+        builder.register_block(ModBlockRegistration {
+            resource_id: "example:opaque_cube".to_string(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let custom_registry = Arc::new(builder.freeze_for_session().expect("valid custom registry"));
+        let custom_state_id = custom_registry
+            .block_by_resource_id("example:opaque_cube")
+            .unwrap()
+            .first_state_id;
+        world.set_content_registry(custom_registry);
+        world.apply_block_update(BlockUpdate {
+            pos: ProtocolBlockPos { x: 1, y: 1, z: 1 },
+            block_state_id: custom_state_id,
+        });
+        world.apply_block_update(BlockUpdate {
+            pos: ProtocolBlockPos { x: 1, y: 2, z: 1 },
+            block_state_id: custom_state_id,
+        });
+        let pose = LocalPlayerPoseState {
+            position: Vec3d {
+                x: 1.5,
+                y: 1.0,
+                z: 1.5,
+            },
+            ..LocalPlayerPoseState::default()
+        };
+        world.set_local_player_pose(pose);
+
+        assert!(world.local_player_suffocates_at(
+            pose,
+            crate::BlockPos { x: 1, y: 1, z: 1 },
+            false,
+        ));
+        assert_eq!(world.local_player_view_blocking_state(), Some(custom_state_id));
     }
 }

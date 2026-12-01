@@ -2078,3 +2078,133 @@ fn local_player_climbable_honors_synchronized_minecraft_climbable_block_tag() {
     });
     assert!(crate::client::local_player_is_on_climbable(&world, pose));
 }
+
+#[test]
+fn local_player_low_ceiling_crouch_without_shift_still_slows_on_slime_block() {
+    let slime_state_id = crate::registries::BlockStateRegistry::vanilla_26_1()
+        .find_by_name_and_properties("minecraft:slime_block", &BTreeMap::new())
+        .unwrap()
+        .id;
+    let mut world = flat_collision_world();
+    attach_local_player_entity(&mut world, 123);
+    for x in 0..=2 {
+        for z in 0..=2 {
+            set_test_block(&mut world, x, 0, z, slime_state_id);
+        }
+    }
+    // Ceiling at y = 2.6 leaves a 1.6-block passage: forces crouching pose without Shift.
+    let top_slab = crate::registries::BlockStateRegistry::vanilla_26_1()
+        .find_by_name_and_properties(
+            "minecraft:oak_slab",
+            &BTreeMap::from([
+                ("type".to_string(), "top".to_string()),
+                ("waterlogged".to_string(), "false".to_string()),
+            ]),
+        )
+        .unwrap()
+        .id;
+    for x in 0..=2 {
+        for z in 0..=2 {
+            set_test_block(&mut world, x, 2, z, top_slab);
+        }
+    }
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(1.5, 1.0, 1.5),
+        delta_movement: vec3(0.0, 0.0, 0.2),
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+    let _ = world.entities.with_supporting_block_mut(123, |support| {
+        support.main = Some(BlockPos { x: 1, y: 0, z: 1 });
+    });
+
+    let forced_crouch = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                sneak: false,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert!(forced_crouch.sneaking);
+
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(1.5, 1.0, 1.5),
+        delta_movement: vec3(0.0, 0.0, 0.2),
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+    let shift_sneak = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                sneak: true,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert!(shift_sneak.sneaking);
+    // Forced crouch without Shift runs `SlimeBlock.stepOn` (*0.4), whereas Shift skips it.
+    assert!(
+        forced_crouch.delta_movement.z < shift_sneak.delta_movement.z * 0.5,
+        "forced crouch z={} should be slower than Shift sneak z={}",
+        forced_crouch.delta_movement.z,
+        shift_sneak.delta_movement.z
+    );
+}
+
+#[test]
+fn local_player_ledge_edge_samples_supporting_block_for_friction_speed_and_jump() {
+    let air = crate::vanilla_air_block_state_id();
+    let ice = crate::registries::BlockStateRegistry::vanilla_26_1()
+        .find_by_name_and_properties("minecraft:ice", &BTreeMap::new())
+        .unwrap()
+        .id;
+    let honey = crate::registries::BlockStateRegistry::vanilla_26_1()
+        .find_by_name_and_properties("minecraft:honey_block", &BTreeMap::new())
+        .unwrap()
+        .id;
+
+    let mut world = flat_collision_world();
+    for x in 0..=3 {
+        for z in 0..=3 {
+            set_test_block(&mut world, x, 0, z, air);
+        }
+    }
+    set_test_block(&mut world, 1, 0, 1, ice);
+    // Center X = 2.15 is over air (column 2), while player AABB [1.85, 2.45] is still
+    // supported by the ice block at column 1.
+    let pose = LocalPlayerPoseState {
+        position: vec3(2.15, 1.0, 1.5),
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    };
+    let pos_below = local_player_block_pos_below_affecting_movement(&world, pose);
+    assert_eq!(pos_below, BlockPos { x: 1, y: 0, z: 1 });
+    assert_f64_near(
+        local_player_ground_block_friction_at(&world, pos_below),
+        0.98,
+        1.0e-5,
+    );
+
+    set_test_block(&mut world, 1, 0, 1, honey);
+    // Honey block collision top is 15/16 (0.9375) and X spans [1.0625, 1.9375].
+    let honey_pose = LocalPlayerPoseState {
+        position: vec3(2.15, 0.9375, 1.5),
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    };
+    assert_f64_near(
+        local_player_block_speed_factor(&world, honey_pose),
+        0.4,
+        1.0e-5,
+    );
+    assert_f64_near(
+        local_player_block_jump_factor(&world, honey_pose),
+        0.5,
+        1.0e-5,
+    );
+}

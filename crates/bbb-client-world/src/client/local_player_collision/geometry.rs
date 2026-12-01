@@ -98,6 +98,7 @@ pub(in crate::client) struct LocalPlayerCollisionContext {
     pub(super) can_walk_on_powder_snow: bool,
     pub(super) can_stand_on_lava: bool,
     pub(super) is_falling_block: bool,
+    pub(super) piston_noclip: Option<PistonDirection>,
 }
 
 impl LocalPlayerCollisionContext {
@@ -109,6 +110,7 @@ impl LocalPlayerCollisionContext {
             can_walk_on_powder_snow: false,
             can_stand_on_lava: false,
             is_falling_block: false,
+            piston_noclip: None,
         }
     }
 
@@ -124,6 +126,7 @@ impl LocalPlayerCollisionContext {
             can_walk_on_powder_snow: world.local_player_can_walk_on_powder_snow(),
             can_stand_on_lava: false,
             is_falling_block: false,
+            piston_noclip: None,
         }
     }
 
@@ -140,11 +143,17 @@ impl LocalPlayerCollisionContext {
             can_walk_on_powder_snow,
             can_stand_on_lava: false,
             is_falling_block,
+            piston_noclip: None,
         }
     }
 
     pub(super) fn with_can_stand_on_lava(mut self, can_stand_on_lava: bool) -> Self {
         self.can_stand_on_lava = can_stand_on_lava;
+        self
+    }
+
+    pub(super) fn with_piston_noclip(mut self, piston_noclip: Option<PistonDirection>) -> Self {
+        self.piston_noclip = piston_noclip;
         self
     }
 

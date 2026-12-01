@@ -341,6 +341,17 @@ pub(super) fn moving_piston_collision_shape(
         }
     }
 
+    // Vanilla `PistonMovingBlockEntity.getCollisionShape`
+    // (`PistonMovingBlockEntity.java:371-374`): while `NOCLIP` matches this
+    // moving piston's travel direction before completion, return only the
+    // retracted base shape (empty for extending or non-source blocks).
+    if !collision_related_only
+        && moving.progress < 1.0
+        && context.piston_noclip == Some(moving.movement_direction())
+    {
+        return (shape.next_index > 0).then(|| shape.build());
+    }
+
     let state_id = if !collision_related_only && moving.is_source {
         moving_piston_source_head_state_id(world, moving)?
     } else {
@@ -691,10 +702,77 @@ pub(super) fn move_piston_entity(
                 }
             }
         });
-    } else if let Some(pose) = world.local_player.pose.as_mut() {
-        pose.position.x += f64::from(dx) * delta;
-        pose.position.y += f64::from(dy) * delta;
-        pose.position.z += f64::from(dz) * delta;
+    } else if let Some(mut pose) = world.local_player.pose {
+        let mut requested = [
+            f64::from(dx) * delta,
+            f64::from(dy) * delta,
+            f64::from(dz) * delta,
+        ];
+        if world.local_player_is_spectator() {
+            pose.position.x += requested[0];
+            pose.position.y += requested[1];
+            pose.position.z += requested[2];
+        } else {
+            // Vanilla `PistonMovingBlockEntity.moveEntityByPiston`
+            // (`PistonMovingBlockEntity.java:192-199`) routes the push through
+            // `Entity.move(MoverType.PISTON, ...)` (`Entity.java:714-735`,
+            // `Entity.java:1035-1066`) with the pushing direction excluded from
+            // moving-piston collision.
+            requested = limit_local_player_piston_movement(world, requested);
+            if requested != [0.0; 3] {
+                if let Some(id) = world.local_player_id {
+                    if world
+                        .entities
+                        .consume_block_effect_stuck_speed_multiplier(id)
+                        .is_some()
+                    {
+                        pose.delta_movement = bbb_protocol::packets::Vec3d::default();
+                    }
+                }
+                let margin = requested[0]
+                    .abs()
+                    .max(requested[1].abs())
+                    .max(requested[2].abs())
+                    + 2.0;
+                let entity_collision_targets = world
+                    .entities
+                    .client_movement_entity_collision_targets_in_aabb(
+                        [
+                            pose.position.x - margin,
+                            pose.position.y - margin,
+                            pose.position.z - margin,
+                        ],
+                        [
+                            pose.position.x + margin,
+                            pose.position.y + margin,
+                            pose.position.z + margin,
+                        ],
+                    );
+                let step_height =
+                    super::super::local_player_movement::local_player_step_height(world);
+                let clipped = world.clip_local_player_collision_movement_with_piston_noclip(
+                    pose,
+                    requested,
+                    step_height as f32,
+                    world.local_player.shift_key_down,
+                    &entity_collision_targets,
+                    Some(movement),
+                );
+                let requested_len_sq = requested[0] * requested[0]
+                    + requested[1] * requested[1]
+                    + requested[2] * requested[2];
+                let clipped_len_sq =
+                    clipped[0] * clipped[0] + clipped[1] * clipped[1] + clipped[2] * clipped[2];
+                if clipped_len_sq > 1.0e-7 || requested_len_sq - clipped_len_sq < 1.0e-7 {
+                    pose.position.x += clipped[0];
+                    pose.position.y += clipped[1];
+                    pose.position.z += clipped[2];
+                }
+                if requested[1] != 0.0 {
+                    pose.on_ground = clipped[1] != requested[1] && requested[1] < 0.0;
+                }
+            }
+        }
         if cause_bounce {
             if dx != 0 {
                 pose.delta_movement.x = f64::from(dx);
@@ -704,5 +782,36 @@ pub(super) fn move_piston_entity(
                 pose.delta_movement.z = f64::from(dz);
             }
         }
+        world.local_player.pose = Some(pose);
     }
+}
+
+/// Vanilla `Entity.limitPistonMovement` (`Entity.java:1035-1066`).
+fn limit_local_player_piston_movement(world: &mut WorldStore, requested: [f64; 3]) -> [f64; 3] {
+    let len_sq =
+        requested[0] * requested[0] + requested[1] * requested[1] + requested[2] * requested[2];
+    if len_sq <= 1.0e-7 {
+        return requested;
+    }
+    let current_game_time = world.world_time().map_or(0, |time| time.game_time);
+    if world.local_player.piston_deltas_game_time != Some(current_game_time) {
+        world.local_player.piston_deltas = [0.0; 3];
+        world.local_player.piston_deltas_game_time = Some(current_game_time);
+    }
+    let threshold = f64::from(1.0e-5_f32);
+    for axis in 0..3 {
+        if requested[axis] != 0.0 {
+            let current = world.local_player.piston_deltas[axis];
+            let clamped = (requested[axis] + current).clamp(-0.51, 0.51);
+            let applied = clamped - current;
+            world.local_player.piston_deltas[axis] = clamped;
+            if applied.abs() <= threshold {
+                return [0.0; 3];
+            }
+            let mut out = [0.0; 3];
+            out[axis] = applied;
+            return out;
+        }
+    }
+    [0.0; 3]
 }

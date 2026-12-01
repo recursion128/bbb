@@ -370,6 +370,81 @@ impl WorldStore {
         })
     }
 
+    /// Checks synchronized `#minecraft:<tag>` block membership, falling back to
+    /// the generated Vanilla predicate only when the server has not sent that tag.
+    pub(crate) fn block_view_is_in_tag(
+        &self,
+        block: &BlockView,
+        tag: &str,
+        fallback: fn(&str) -> bool,
+    ) -> bool {
+        self.block_state_id_is_in_tag(block.block_state_id, block.block_name, tag, fallback)
+    }
+
+    pub(crate) fn block_state_id_is_in_tag(
+        &self,
+        block_state_id: i32,
+        block_name: Option<&str>,
+        tag: &str,
+        fallback: fn(&str) -> bool,
+    ) -> bool {
+        if self
+            .registries()
+            .holder_ids_for_tag("minecraft:block", tag)
+            .is_some()
+        {
+            let block_id = bbb_protocol::block_state_types::vanilla_block_state_block_type_id(
+                block_state_id,
+            )
+            .or_else(|| {
+                self.content_registry()
+                    .block_by_state_id(block_state_id)
+                    .map(|(spec, _)| spec.block_id)
+            });
+            return block_id.is_some_and(|id| {
+                self.registries()
+                    .holder_is_in_tag("minecraft:block", tag, id)
+            });
+        }
+        block_name.is_some_and(fallback)
+    }
+
+    /// Mirrors `Entity.getOnPos(float offset)` (`Entity.java:996-1013`),
+    /// preserving the supporting column's X/Z and applying Vanilla's fence
+    /// (`offset <= 0.5`), wall, and fence-gate Y preservation rules.
+    pub(crate) fn on_pos_with_offset(
+        &self,
+        supporting_pos: Option<BlockPos>,
+        position: crate::EntityVec3,
+        offset: f32,
+    ) -> BlockPos {
+        let offset_f64 = f64::from(offset);
+        let Some(supporting_pos) = supporting_pos else {
+            return BlockPos {
+                x: block_floor(position.x),
+                y: block_floor(position.y - offset_f64),
+                z: block_floor(position.z),
+            };
+        };
+        if !(offset > 1.0e-5_f32) {
+            return supporting_pos;
+        }
+        let keeps_support_y = self.block_view(supporting_pos).is_some_and(|block| {
+            (offset <= 0.5_f32
+                && self.block_view_is_in_tag(&block, "minecraft:fences", is_fence_block_name))
+                || self.block_view_is_in_tag(&block, "minecraft:walls", is_wall_block_name)
+                || block.block_name.is_some_and(is_fence_gate_block_name)
+        });
+        if keeps_support_y {
+            supporting_pos
+        } else {
+            BlockPos {
+                y: block_floor(position.y - offset_f64),
+                ..supporting_pos
+            }
+        }
+    }
+
     /// Mirrors `Entity.getOnPos(0.2F)`, including the main-supporting-block
     /// override and the fence/wall/gate Y exception used by entity effects.
     pub(crate) fn legacy_on_pos(
@@ -377,29 +452,7 @@ impl WorldStore {
         supporting_pos: Option<BlockPos>,
         position: crate::EntityVec3,
     ) -> BlockPos {
-        let Some(supporting_pos) = supporting_pos else {
-            return BlockPos {
-                x: block_floor(position.x),
-                y: block_floor(position.y - 0.2),
-                z: block_floor(position.z),
-            };
-        };
-        let keeps_support_y = self
-            .block_view(supporting_pos)
-            .and_then(|block| block.block_name)
-            .is_some_and(|name| {
-                is_fence_block_name(name)
-                    || is_wall_block_name(name)
-                    || is_fence_gate_block_name(name)
-            });
-        if keeps_support_y {
-            supporting_pos
-        } else {
-            BlockPos {
-                y: block_floor(position.y - 0.2),
-                ..supporting_pos
-            }
-        }
+        self.on_pos_with_offset(supporting_pos, position, 0.2_f32)
     }
 
     pub(super) fn debug_supporting_block_highlight(

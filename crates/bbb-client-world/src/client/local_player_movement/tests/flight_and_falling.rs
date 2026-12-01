@@ -1271,3 +1271,111 @@ fn local_player_fall_flying_landing_zeroes_vertical_and_keeps_server_flag() {
     assert_f64_near(pose.delta_movement.y, 0.0, 0.000001);
     assert_eq!(world.entities.is_fall_flying(123), Some(true));
 }
+
+#[test]
+fn local_player_fall_flying_glides_through_can_glide_through_tag_blocks() {
+    use bbb_protocol::packets::{RegistryTags, TagNetworkPayload, UpdateTags};
+
+    let vine_state_id = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+        bbb_protocol::block_types::VANILLA_BLOCK_VINE_ID,
+    )
+    .unwrap();
+    let vine_block_id = bbb_protocol::block_types::VANILLA_BLOCK_VINE_ID;
+
+    let mut world = flat_collision_world();
+    set_test_block(&mut world, 0, 4, 0, vine_state_id);
+    attach_local_player_entity(&mut world, 123);
+    assert!(apply_fall_flying(&mut world, 123));
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(0.5, 4.1, 0.5),
+        delta_movement: vec3(0.0, 0.0, 0.4),
+        on_ground: false,
+        ..LocalPlayerPoseState::default()
+    });
+
+    // Vanilla `BlockTags.CAN_GLIDE_THROUGH` keeps fall flight active inside vines.
+    let pose = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert_eq!(world.entities.is_fall_flying(123), Some(true));
+    assert!(pose.position.z > 0.5 + 0.3);
+
+    // Emptying `#minecraft:can_glide_through` makes vines cancel fall flight.
+    world.apply_update_tags(UpdateTags {
+        registries: vec![RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![
+                TagNetworkPayload {
+                    tag: "minecraft:climbable".to_string(),
+                    entries: vec![vine_block_id],
+                },
+                TagNetworkPayload {
+                    tag: "minecraft:can_glide_through".to_string(),
+                    entries: vec![],
+                },
+            ],
+        }],
+    });
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(0.5, 4.1, 0.5),
+        delta_movement: vec3(0.0, 0.0, 0.4),
+        on_ground: false,
+        ..LocalPlayerPoseState::default()
+    });
+    let _ = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert_eq!(world.entities.is_fall_flying(123), Some(false));
+}
+
+#[test]
+fn local_player_fall_flying_wall_collision_does_not_queue_client_fall_sound() {
+    let mut world = flat_collision_world();
+    set_test_block(&mut world, 0, 4, 1, GRASS_BLOCK_STATE_ID);
+    set_test_block(&mut world, 0, 5, 1, GRASS_BLOCK_STATE_ID);
+    attach_local_player_entity(&mut world, 123);
+    assert!(apply_fall_flying(&mut world, 123));
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(0.5, 4.2, 0.65),
+        delta_movement: vec3(0.0, 0.0, 1.5),
+        on_ground: false,
+        ..LocalPlayerPoseState::default()
+    });
+
+    let pose = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert!(pose.horizontal_collision);
+    assert_f64_near(pose.delta_movement.z, 0.0, 1.0e-9);
+    let fall_sounds = world
+        .drain_entity_client_movement_effect_states()
+        .filter(|effect| {
+            matches!(
+                effect,
+                EntityClientMovementEffectState::Sound(EntityClientMovementSoundState {
+                    kind: EntityClientMovementSoundKind::PlayerFall { .. },
+                    ..
+                })
+            )
+        })
+        .count();
+    assert_eq!(fall_sounds, 0);
+}

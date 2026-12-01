@@ -599,15 +599,6 @@ impl WorldStore {
 
         self.advance_hotbar_pop_times(ticks);
 
-        if self.local_player.portal_cooldown > 0 {
-            let ticks = i32::try_from(ticks).unwrap_or(i32::MAX);
-            self.local_player.portal_cooldown = self
-                .local_player
-                .portal_cooldown
-                .saturating_sub(ticks)
-                .max(0);
-        }
-
         let default_clock_id = self.current_default_clock_id();
         let Some(time) = self.world_time.as_mut() else {
             return;

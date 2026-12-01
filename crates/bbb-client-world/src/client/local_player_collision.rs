@@ -176,14 +176,6 @@ impl ParticleBlockFluidSurfaceSample {
     }
 }
 
-pub(super) fn local_player_collides(world: &WorldStore, bounds: WorldCollisionBox) -> bool {
-    local_player_collides_with_context(
-        world,
-        bounds,
-        LocalPlayerCollisionContext::for_bounds(bounds),
-    )
-}
-
 pub(super) fn local_player_collides_with_context(
     world: &WorldStore,
     bounds: WorldCollisionBox,
@@ -213,6 +205,28 @@ pub(super) fn local_player_collides_with_context(
     collides
 }
 
+pub(super) fn block_state_is_suffocating(world: &WorldStore, block_state_id: i32) -> bool {
+    if let Some(facts) = vanilla_block_state_support_facts(block_state_id) {
+        return facts.suffocating();
+    }
+    !world.content_registry().is_vanilla_only()
+        && world
+            .content_registry()
+            .block_by_state_id(block_state_id)
+            .is_some_and(|(spec, _)| spec.full_cube_collision)
+}
+
+pub(super) fn block_state_is_view_blocking(world: &WorldStore, block_state_id: i32) -> bool {
+    if let Some(facts) = vanilla_block_state_support_facts(block_state_id) {
+        return facts.view_blocking();
+    }
+    !world.content_registry().is_vanilla_only()
+        && world
+            .content_registry()
+            .block_by_state_id(block_state_id)
+            .is_some_and(|(spec, _)| spec.full_cube_collision)
+}
+
 fn local_player_collides_with_suffocating_block(
     world: &WorldStore,
     bounds: WorldCollisionBox,
@@ -232,9 +246,7 @@ fn local_player_collides_with_suffocating_block(
         let Some(block) = world.block_view(pos) else {
             return;
         };
-        if !vanilla_block_state_support_facts(block.block_state_id)
-            .is_some_and(|facts| facts.suffocating())
-        {
+        if !block_state_is_suffocating(world, block.block_state_id) {
             return;
         }
         if block_collision_shape_with_context(world, &block, pos, context)
@@ -566,6 +578,20 @@ impl WorldStore {
         block: &BlockView,
     ) -> Option<Vec<([f64; 3], [f64; 3])>> {
         let shape = match block.block_name {
+            Some("minecraft:light") => {
+                // `LightBlock.getShape` (`LightBlock.java:66-68`) / `EntityCollisionContext.isHoldingItem`
+                // return a full cube while holding `Items.LIGHT` in the main hand.
+                let holding_light = self
+                    .local_item_in_hand(bbb_protocol::packets::InteractionHand::MainHand)
+                    .is_some_and(|stack| {
+                        stack.item_id == Some(bbb_protocol::item_types::VANILLA_ITEM_LIGHT_ID)
+                    });
+                if holding_light {
+                    BlockCollisionShape::single(WorldCollisionBox::FULL)
+                } else {
+                    return None;
+                }
+            }
             Some("minecraft:scaffolding") => {
                 // ScaffoldingBlock.getShape / EntityCollisionContext.isHoldingItem use the main hand.
                 let holding_scaffolding = self

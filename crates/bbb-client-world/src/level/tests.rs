@@ -137,6 +137,20 @@ fn play_login_updates_world_dimension_and_level_info() {
     );
     assert!(store.local_player_has_reduced_debug_info());
     store.advance_client_time(3);
+    assert_eq!(store.local_player().portal_cooldown, 7);
+    // Loading screen pauses portal cooldown ticks (`LocalPlayer.java:768-771`).
+    for _ in 0..3 {
+        store.advance_local_player_portal_transition_effect();
+    }
+    assert_eq!(store.local_player().portal_cooldown, 7);
+    store.apply_game_event(bbb_protocol::packets::GameEvent {
+        event_id: bbb_protocol::game_event_types::VANILLA_CLIENT_GAME_EVENT_LEVEL_CHUNKS_LOAD_START_ID,
+        param: 0.0,
+    });
+    assert!(store.complete_client_level_load(false));
+    for _ in 0..3 {
+        store.advance_local_player_portal_transition_effect();
+    }
     assert_eq!(store.local_player().portal_cooldown, 4);
 }
 

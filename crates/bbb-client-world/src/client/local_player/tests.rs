@@ -1542,3 +1542,82 @@ fn set_local_player_look_angles_updates_interpolated_pose_immediately() {
     assert_eq!(partial.y_rot, 135.0);
     assert_eq!(partial.x_rot, -25.0);
 }
+
+#[test]
+fn apply_player_position_preserves_ground_and_jump_state() {
+    let mut store = WorldStore::new();
+    store.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(0.5, 1.0, 0.5),
+        on_ground: true,
+        horizontal_collision: true,
+        fall_distance: 2.25,
+        sneaking: true,
+        no_jump_delay_ticks: 3,
+        ..LocalPlayerPoseState::default()
+    });
+
+    let pose = store
+        .apply_player_position(ProtocolPlayerPositionUpdate {
+            id: 42,
+            position: vec3(1.5, 1.0, 2.5),
+            delta_movement: vec3(0.1, 0.0, -0.1),
+            y_rot: 90.0,
+            x_rot: 15.0,
+            relatives_mask: 0,
+        })
+        .expect("applied pose");
+
+    assert_eq!(pose.position, vec3(1.5, 1.0, 2.5));
+    assert_eq!(pose.delta_movement, vec3(0.1, 0.0, -0.1));
+    assert_eq!(pose.last_teleport_id, 42);
+    assert!(pose.on_ground);
+    assert!(pose.horizontal_collision);
+    assert_eq!(pose.fall_distance, 2.25);
+    assert!(pose.sneaking);
+    assert_eq!(pose.no_jump_delay_ticks, 3);
+}
+
+#[test]
+fn try_start_local_player_fall_flying_sets_local_flag_before_server_metadata() {
+    let mut world = spawned_player_world();
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(0.5, 10.0, 0.5),
+        on_ground: false,
+        ..LocalPlayerPoseState::default()
+    });
+    world.set_default_item_component_codec_values(BTreeMap::from([(
+        42,
+        BTreeMap::from([(
+            bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_GLIDER_TYPE_ID,
+            serde_json::json!({}),
+        )]),
+    )]));
+    world.set_test_equippable_defaults([(
+        42,
+        crate::item_profiles::test_equippable(bbb_protocol::equipment_slots::EquipmentSlot::Chest),
+    )]);
+    world.apply_set_player_inventory(bbb_protocol::packets::SetPlayerInventory {
+        slot: bbb_protocol::equipment_slots::VANILLA_PLAYER_INVENTORY_CHEST_SLOT,
+        item: ProtocolItemStackSummary {
+            item_id: Some(42),
+            count: 1,
+            component_patch: DataComponentPatchSummary::default().into(),
+        },
+    });
+
+    assert_eq!(world.entities.is_fall_flying(7), Some(false));
+    assert!(world.try_start_local_player_fall_flying());
+    assert_eq!(world.entities.is_fall_flying(7), Some(true));
+    assert!(!world.try_start_local_player_fall_flying());
+
+    // Server metadata reconciles the shared flag authoritatively.
+    let accessors = entity_metadata_accessors();
+    assert!(set_entity_data(
+        &mut world,
+        7,
+        accessors.shared_flags_data_id,
+        bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+        bbb_protocol::packets::EntityDataValueKind::Byte(0),
+    ));
+    assert_eq!(world.entities.is_fall_flying(7), Some(false));
+}

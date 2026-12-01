@@ -960,6 +960,100 @@ fn local_player_portal_transition_effect_tracks_vanilla_intensity_curve() {
     );
 }
 
+#[test]
+fn local_player_portal_cooldown_resets_to_ten_and_decrements_once_per_tick() {
+    let mut world = flat_collision_world();
+    world.set_local_player_pose(LocalPlayerPoseState {
+        position: vec3(0.5, 1.0, 0.5),
+        on_ground: true,
+        ..LocalPlayerPoseState::default()
+    });
+    set_test_block(&mut world, 0, 1, 0, NETHER_PORTAL_X_BLOCK_STATE_ID);
+    world.local_player.portal_cooldown = 3;
+
+    // Staying inside a portal while on cooldown resets to Player's 10-tick delay.
+    world.advance_local_player_portal_transition_effect();
+    assert_eq!(world.local_player().portal_cooldown, 10);
+
+    // Leaving the portal decrements once per normal tick (not twice).
+    set_test_block(&mut world, 0, 1, 0, GRASS_BLOCK_STATE_ID);
+    let _ = world.advance_client_level_entity_ticks_with_observation(1);
+    assert_eq!(world.local_player().portal_cooldown, 9);
+}
+
+#[test]
+fn local_player_fluid_exit_boost_uses_fixed_clearance_and_blocks_on_entity_or_border() {
+    let water_source = crate::registries::BlockStateRegistry::vanilla_26_1()
+        .find_by_name_and_properties(
+            "minecraft:water",
+            &BTreeMap::from([("level".to_string(), "0".to_string())]),
+        )
+        .unwrap()
+        .id;
+    let mut world = flat_collision_world();
+    attach_local_player_entity(&mut world, 123);
+    set_test_block(&mut world, 0, 1, 0, water_source);
+    set_test_block(&mut world, 0, 1, 1, GRASS_BLOCK_STATE_ID);
+    // Raise step_height attribute far above 0.6F; Vanilla `jumpOutOfFluid` must
+    // still check the fixed `0.6F` clearance offset, not step_height.
+    world.apply_update_attributes(bbb_protocol::packets::UpdateAttributes {
+        entity_id: 123,
+        attributes: vec![bbb_protocol::packets::AttributeSnapshot {
+            attribute_id: VANILLA_ATTRIBUTE_STEP_HEIGHT_ID,
+            base: 2.0,
+            modifiers: Vec::new(),
+        }],
+    });
+    // Low ceiling at y = 3 blocks +2.0 clearance, while +0.6F clearance is open.
+    set_test_block(&mut world, 0, 3, 1, GRASS_BLOCK_STATE_ID);
+
+    let pose = LocalPlayerPoseState {
+        position: vec3(0.5, 1.45, 0.7),
+        delta_movement: vec3(0.0, 0.0, 0.1),
+        on_ground: false,
+        ..LocalPlayerPoseState::default()
+    };
+    world.set_local_player_pose(pose);
+    let boosted = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                forward: true,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert!(boosted.horizontal_collision);
+    assert_f64_near(boosted.delta_movement.y, f64::from(0.3_f32), 1.0e-6);
+
+    // Placing a collidable boat in the exit space suppresses the boost.
+    world.apply_add_entity(ProtocolAddEntity {
+        id: 200,
+        uuid: Uuid::from_u128(200),
+        entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_OAK_BOAT_ID,
+        position: vec3(0.5, 2.0, 1.3),
+        delta_movement: ProtocolVec3d::default(),
+        x_rot: 0.0,
+        y_rot: 0.0,
+        y_head_rot: 0.0,
+        data: 0,
+    });
+    world.set_local_player_pose(pose);
+    let blocked_by_boat = world
+        .advance_local_player_input(
+            LocalPlayerInputState {
+                focused: true,
+                forward: true,
+                ..LocalPlayerInputState::default()
+            },
+            LOCAL_PHYSICS_TICK_SECONDS,
+        )
+        .unwrap();
+    assert!(blocked_by_boat.horizontal_collision);
+    assert!(blocked_by_boat.delta_movement.y < f64::from(0.3_f32) - 0.1);
+}
+
 fn assert_f32_near(actual: f32, expected: f32) {
     assert!(
         (actual - expected).abs() <= 1.0e-6,

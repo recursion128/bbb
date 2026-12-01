@@ -99,8 +99,9 @@ fn dynamic_outline_shape(
         Some(BlockOutlineShape::single(shape_box))
     };
     match block_type_id {
-        // MovingPistonBlock answers its block entity's shape; the outline
-        // owner has none, so a moving piston is not targetable.
+        // `MovingPistonBlock.getShape` (`MovingPistonBlock.java:100-103`)
+        // unconditionally returns `Shapes.empty()`; only `getCollisionShape`
+        // consults the moving-piston block entity.
         VANILLA_BLOCK_MOVING_PISTON_ID => None,
         // BambooStalkBlock.java:62-65.
         VANILLA_BLOCK_BAMBOO_ID => {

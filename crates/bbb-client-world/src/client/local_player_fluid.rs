@@ -38,7 +38,17 @@ pub(super) fn local_player_fluid_contact(
     pose: LocalPlayerPoseState,
 ) -> EntityFluidContactState {
     let (bounds, eye) = local_fluid_bounds_and_eye(world, pose);
-    fluid_contact_in_bounds(world, bounds, pose.position.y, eye)
+    fluid_contact_in_bounds(world, bounds, pose.position.y, eye, true)
+}
+
+/// Samples local-player fluid height and eye submersion without computing
+/// per-block flow vectors (`EntityFluidInteraction.update(..., ignoreCurrent = true)`).
+pub(super) fn local_player_fluid_contact_without_current(
+    world: &WorldStore,
+    pose: LocalPlayerPoseState,
+) -> EntityFluidContactState {
+    let (bounds, eye) = local_fluid_bounds_and_eye(world, pose);
+    fluid_contact_in_bounds(world, bounds, pose.position.y, eye, false)
 }
 
 fn local_fluid_bounds_and_eye(
@@ -72,7 +82,7 @@ pub(crate) fn entity_fluid_contact(
         max: aabb_max,
     }
     .deflated(FLUID_INTERACTION_BOX_DEFLATE);
-    let mut contact = fluid_contact_in_bounds(world, bounds, entity_y, eye_position);
+    let mut contact = fluid_contact_in_bounds(world, bounds, entity_y, eye_position, true);
     let block_pos = BlockPos {
         x: block_floor(eye_position[0]),
         y: block_floor(entity_y),
@@ -253,12 +263,13 @@ fn fluid_contact_in_bounds(
     bounds: WorldCollisionBox,
     entity_y: f64,
     eye: [f64; 3],
+    compute_currents: bool,
 ) -> EntityFluidContactState {
     let scan = bbb_facts::fluid::scan_fluid_contact(
         bounds,
         entity_y,
         eye,
-        false,
+        !compute_currents,
         |[x, y, z]| {
             let pos = BlockPos { x, y, z };
             let Some((fluid, height)) = world.fluid_state_and_height_at(pos) else {

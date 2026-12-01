@@ -12,7 +12,12 @@ pub(super) fn advance_local_player_fluid_physics_step(
     stuck_multiplier: Option<EntityVec3>,
     entity_collision_targets: &[crate::EntityPickTargetState],
 ) -> (LocalPlayerPoseState, EntityBlockEffectMovement) {
-    let input = local_player_effective_movement_input(world, input);
+    let input = local_player_effective_movement_input_with_contact(
+        world,
+        input,
+        pose,
+        initial_fluid_contact,
+    );
     let step_ticks = step_seconds / LOCAL_PHYSICS_TICK_SECONDS;
     let old_y = pose.position.y;
     pose.delta_movement = local_player_velocity_with_fluid_current(
@@ -155,7 +160,7 @@ pub(super) fn advance_local_player_fluid_physics_step(
         pose.on_ground && local_player_supported(world, pose, collision_context)
     };
     pose.on_ground = on_ground;
-    let fluid_contact = local_player_fluid_contact(world, pose);
+    let fluid_contact = local_player_fluid_contact_without_current(world, pose);
     let landing_fall_distance = on_ground.then_some(
         pose.fall_distance
             + if movement[1] < 0.0 && !fluid_contact.in_water() {
@@ -232,6 +237,8 @@ pub(super) fn advance_local_player_fluid_physics_step(
         old_y,
         pose.delta_movement,
         horizontal_collision,
+        input.sneak,
+        entity_collision_targets,
     );
     pose.horizontal_collision = horizontal_collision;
     pose.minor_horizontal_collision = minor_horizontal_collision;
@@ -310,14 +317,25 @@ fn local_player_jump_out_of_fluid_velocity(
     old_y: f64,
     velocity: ProtocolVec3d,
     horizontal_collision: bool,
+    descending: bool,
+    entity_collision_targets: &[crate::EntityPickTargetState],
 ) -> ProtocolVec3d {
-    let jump_clearance_y = velocity.y + local_player_step_height(world) - pose.position.y + old_y;
+    // Vanilla `LivingEntity.jumpOutOfFluid` (`LivingEntity.java:2505-2510`) and
+    // `Entity.isFree` (`Entity.java:653-659`): fixed `0.6F` clearance offset
+    // tested against blocks, entities, world border (`CollisionGetter.java:47-53`),
+    // and liquids.
+    let jump_clearance_y = velocity.y + f64::from(0.6_f32) - pose.position.y + old_y;
     let clear_bounds =
         world
             .local_player_bounds(pose)
             .moved(velocity.x, jump_clearance_y, velocity.z);
     if horizontal_collision
-        && !local_player_collides(world, clear_bounds)
+        && world.local_player_collision_bounds_are_free(
+            pose,
+            clear_bounds,
+            descending,
+            entity_collision_targets,
+        )
         && !local_player_bounds_contains_any_fluid(world, clear_bounds)
     {
         ProtocolVec3d {

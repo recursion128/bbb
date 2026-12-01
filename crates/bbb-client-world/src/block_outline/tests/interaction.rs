@@ -584,3 +584,39 @@ fn hopper_and_cauldron_outline_clip_apply_interaction_face_override() {
     assert_eq!(cauldron_rim_hit.face, ProtocolDirection::East);
     assert!(cauldron_rim_hit.inside);
 }
+
+#[test]
+fn scaffolding_outline_clip_overrides_inner_face_with_closer_interaction_face() {
+    use bbb_facts::block_state_types::{
+        vanilla_block_default_state_id, vanilla_block_state_with_property,
+    };
+    use bbb_facts::block_types::VANILLA_BLOCK_SCAFFOLDING_ID;
+
+    let world = WorldStore::new();
+    let pos = BlockPos { x: 0, y: 0, z: 0 };
+    let base_id = vanilla_block_default_state_id(VANILLA_BLOCK_SCAFFOLDING_ID).unwrap();
+
+    // Ray enters the west side of the scaffold at (0.0, 0.725, 0.5) and hits
+    // the underside of its top plate at (0.3, 0.875, 0.5). Vanilla's full-cube
+    // `ScaffoldingBlock.getInteractionShape` overrides the hit face to `West`
+    // while keeping the outline hit distance to the underside of the top plate.
+    let eye: [f64; 3] = [-0.2, 0.625, 0.5];
+    let raw_dir = [0.5_f64, 0.25, 0.0];
+    let len = (raw_dir[0] * raw_dir[0] + raw_dir[1] * raw_dir[1]).sqrt();
+    let dir = [raw_dir[0] / len, raw_dir[1] / len, 0.0];
+    let expected_distance = ((0.3_f64 - eye[0]).powi(2) + (0.875_f64 - eye[1]).powi(2)).sqrt();
+
+    for bottom_value in ["false", "true"] {
+        let state_id = vanilla_block_state_with_property(base_id, "bottom", bottom_value).unwrap();
+        let block = BlockView::of_state(pos, state_id);
+        let hit = BlockOutlineTarget::from_world_view(&world, &block)
+            .clip(eye, dir, 4.5, pos)
+            .unwrap();
+        assert_eq!(hit.face, ProtocolDirection::West, "bottom={bottom_value}");
+        assert!(
+            (hit.distance - expected_distance).abs() < 1e-12,
+            "bottom={bottom_value}"
+        );
+        assert!(!hit.inside, "bottom={bottom_value}");
+    }
+}

@@ -15,11 +15,13 @@ use bbb_protocol::packets::Vec3d as ProtocolVec3d;
 
 use super::local_player::{LocalPlayerAbilitiesState, LocalPlayerInputState, LocalPlayerPoseState};
 use super::local_player_collision::{
-    local_player_collides, local_player_collides_with_context,
-    world_collision_box_intersects_segment_bounds, LocalPlayerCollisionContext, WorldCollisionBox,
-    COLLISION_EPSILON,
+    local_player_collides_with_context, world_collision_box_intersects_segment_bounds,
+    LocalPlayerCollisionContext, WorldCollisionBox, COLLISION_EPSILON,
 };
-use super::local_player_fluid::local_player_fluid_contact;
+use super::local_player_fluid::{
+    local_player_fluid_contact, local_player_fluid_contact_without_current,
+    EntityFluidContactState,
+};
 use crate::entities::{
     vanilla_living_entity_type, EntityBlockEffectMovement, EntityClientMovementEffectState,
     EntityClientMovementSoundKind, EntityClientMovementSoundState, LocalPlayerBlockEffectStep,
@@ -194,7 +196,9 @@ pub(super) fn integrate_local_player_input_pose_with_world_effects(
             &entity_collision_targets,
         );
         advance_local_player_movement_sounds(world, pose, step_move);
-        world.apply_local_player_block_effects(&mut pose, step_move);
+        let stepping_carefully =
+            step_input.focused && step_input.sneak && world.local_player.camera.follows_player;
+        world.apply_local_player_block_effects(&mut pose, step_move, stepping_carefully);
         remaining_seconds -= step_seconds;
     }
 
@@ -643,7 +647,13 @@ fn advance_local_player_physics_step(
             EntityBlockEffectMovement::clipped(origin, origin, EntityVec3::default()),
         );
     }
-    let input = local_player_effective_movement_input(world, input);
+    let pre_move_fluid_contact = local_player_fluid_contact_without_current(world, pose);
+    let input = local_player_effective_movement_input_with_contact(
+        world,
+        input,
+        pose,
+        pre_move_fluid_contact,
+    );
     // Vanilla `LivingEntity.aiStep` decrements `noJumpDelay` at the top of
     // every tick and clears it outright while the jump input is released.
     if pose.no_jump_delay_ticks > 0 {
@@ -669,7 +679,9 @@ fn advance_local_player_physics_step(
         // requested vector and clears its collision flags.
         pose.on_ground = false;
     }
-    world.local_player.swimming = local_player_should_swim(world, pose, input);
+    world.local_player.swimming =
+        local_player_should_swim_with_contact(world, pose, input, pre_move_fluid_contact);
+    let pose_before_body_update = pose;
     pose = local_player_update_body_pose(world, pose, input, flying, entity_collision_targets);
     if !world.local_player_is_spectator() {
         move_local_player_out_of_suffocating_blocks(world, &mut pose, input.sneak);
@@ -681,18 +693,32 @@ fn advance_local_player_physics_step(
     {
         pose.fall_distance = 0.0;
     }
-    let initial_fluid_contact = local_player_fluid_contact(world, pose);
-    if flying.is_none() && (initial_fluid_contact.in_water() || initial_fluid_contact.in_lava()) {
-        return advance_local_player_fluid_physics_step(
-            world,
-            pose,
-            input,
-            step_seconds,
-            initial_fluid_contact,
-            stuck_multiplier,
-            entity_collision_targets,
-        );
-    }
+    let body_pose_changed = pose.sneaking != pose_before_body_update.sneaking
+        || pose.swimming != pose_before_body_update.swimming;
+    let in_water_before_travel = if flying.is_none() {
+        if body_pose_changed
+            || pre_move_fluid_contact.in_water()
+            || pre_move_fluid_contact.in_lava()
+        {
+            let initial_fluid_contact = local_player_fluid_contact(world, pose);
+            if initial_fluid_contact.in_water() || initial_fluid_contact.in_lava() {
+                return advance_local_player_fluid_physics_step(
+                    world,
+                    pose,
+                    input,
+                    step_seconds,
+                    initial_fluid_contact,
+                    stuck_multiplier,
+                    entity_collision_targets,
+                );
+            }
+        }
+        false
+    } else if body_pose_changed {
+        local_player_fluid_contact_without_current(world, pose).in_water()
+    } else {
+        pre_move_fluid_contact.in_water()
+    };
     let step_ticks = step_seconds / LOCAL_PHYSICS_TICK_SECONDS;
     if let Some(abilities) = flying {
         // Vanilla `Player.aiStep` resets the fall distance on every flying
@@ -767,7 +793,7 @@ fn advance_local_player_physics_step(
     // Vanilla `LivingEntity.travelInAir`: the block friction below the feet
     // only applies while grounded, and `moveRelative` accumulates the scaled
     // input into the carried delta instead of producing a displacement.
-    let pos_below = local_player_block_pos_below_affecting_movement(pose);
+    let pos_below = local_player_block_pos_below_affecting_movement(world, pose);
     let block_friction = if pose.on_ground {
         local_player_ground_block_friction_at(world, pos_below)
     } else {
@@ -786,7 +812,7 @@ fn advance_local_player_physics_step(
         LOCAL_PLAYER_AIR_ACCELERATION
     };
     let (input_x, input_z) =
-        local_player_modified_input(world, pose, input, initial_fluid_contact.in_water());
+        local_player_modified_input(world, pose, input, in_water_before_travel);
     let (acceleration_x, acceleration_z) =
         local_player_input_acceleration(pose, input_x, input_z, acceleration);
     pose.delta_movement.x += acceleration_x * step_ticks;
@@ -871,7 +897,7 @@ fn advance_local_player_physics_step(
     };
     pose.on_ground = on_ground;
     let on_climbable_after = flying.is_none() && local_player_climbable_kind(world, pose).is_some();
-    let fluid_contact = local_player_fluid_contact(world, pose);
+    let fluid_contact = local_player_fluid_contact_without_current(world, pose);
     let landing_fall_distance = on_ground.then_some(
         pose.fall_distance
             + if movement[1] < 0.0 && !fluid_contact.in_water() {
@@ -960,10 +986,9 @@ fn advance_local_player_fall_flying_physics_step(
     entity_collision_targets: &[crate::EntityPickTargetState],
 ) -> (LocalPlayerPoseState, EntityBlockEffectMovement) {
     let step_ticks = step_seconds / LOCAL_PHYSICS_TICK_SECONDS;
-    let initial_fluid_contact = local_player_fluid_contact(world, pose);
+    let initial_fluid_contact = local_player_fluid_contact_without_current(world, pose);
     let (input_x, input_z) =
         local_player_modified_input(world, pose, input, initial_fluid_contact.in_water());
-    let pre_glide_horiz_speed = pose.delta_movement.x.hypot(pose.delta_movement.z);
     pose.delta_movement = local_player_fall_flying_updated_movement(world, pose, step_ticks);
 
     let mut requested_x = pose.delta_movement.x * step_ticks;
@@ -1033,7 +1058,7 @@ fn advance_local_player_fall_flying_physics_step(
         pose.on_ground && local_player_supported(world, pose, collision_context)
     };
     pose.on_ground = on_ground;
-    let fluid_contact = local_player_fluid_contact(world, pose);
+    let fluid_contact = local_player_fluid_contact_without_current(world, pose);
     let landing_fall_distance = on_ground.then_some(
         pose.fall_distance
             + if movement[1] < 0.0 && !fluid_contact.in_water() {
@@ -1067,23 +1092,9 @@ fn advance_local_player_fall_flying_physics_step(
     if z_collision {
         pose.delta_movement.z = 0.0;
     }
-    if horizontal_collision
-        && !world.local_player_is_spectator()
-        && !world.local_player_is_creative()
-    {
-        // Vanilla `LivingEntity.handleFallFlyingCollisions` (`LivingEntity.java:2567-2575`).
-        let new_horiz_speed = pose.delta_movement.x.hypot(pose.delta_movement.z);
-        let wall_dmg = ((pre_glide_horiz_speed - new_horiz_speed) * 10.0 - 3.0) as f32;
-        if wall_dmg > 0.0 {
-            append_local_player_movement_sound(
-                world,
-                pose,
-                EntityClientMovementSoundKind::PlayerFall {
-                    big: (wall_dmg as i32) > 4,
-                },
-            );
-        }
-    }
+    // Vanilla `LivingEntity.travelFallFlying` (`LivingEntity.java:2528-2531`)
+    // gates `handleFallFlyingCollisions` (and its fall-damage sound) on the
+    // server side (`!level.isClientSide()`).
     if vertical_collision {
         pose.delta_movement.y =
             local_player_vertical_velocity_after_fall_on(pose.delta_movement.y, bounce);
@@ -1241,13 +1252,24 @@ fn local_player_ground_speed(world: &WorldStore, input: LocalPlayerInputState) -
     speed
 }
 
-/// `Entity.getBlockPosBelowThatAffectsMyMovement` (`Entity.java`).
-fn local_player_block_pos_below_affecting_movement(pose: LocalPlayerPoseState) -> BlockPos {
-    BlockPos {
-        x: local_player_block_floor(pose.position.x),
-        y: local_player_block_floor(pose.position.y - 0.500001),
-        z: local_player_block_floor(pose.position.z),
-    }
+/// `Entity.getBlockPosBelowThatAffectsMyMovement` (`Entity.java:988-1013`).
+fn local_player_block_pos_below_affecting_movement(
+    world: &WorldStore,
+    pose: LocalPlayerPoseState,
+) -> BlockPos {
+    let supporting_pos = pose
+        .on_ground
+        .then(|| world.local_player_supporting_block(pose, world.local_player.shift_key_down))
+        .flatten();
+    world.on_pos_with_offset(
+        supporting_pos,
+        EntityVec3 {
+            x: pose.position.x,
+            y: pose.position.y,
+            z: pose.position.z,
+        },
+        0.500001_f32,
+    )
 }
 
 /// `Entity.getBlockPosBelowThatAffectsMyMovement` friction sample.
@@ -1612,10 +1634,11 @@ fn local_player_desired_body_pose(
     }
 }
 
-fn local_player_should_swim(
+fn local_player_should_swim_with_contact(
     world: &WorldStore,
     pose: LocalPlayerPoseState,
     input: LocalPlayerInputState,
+    fluid_contact: EntityFluidContactState,
 ) -> bool {
     // Vanilla `Player.updateSwimming` (`Player.java:1410-1415`) disables swimming
     // while creative-flying.
@@ -1627,7 +1650,6 @@ fn local_player_should_swim(
         return false;
     }
 
-    let fluid_contact = local_player_fluid_contact(world, pose);
     if !fluid_contact.in_water() {
         return false;
     }
@@ -1679,20 +1701,46 @@ fn local_player_effective_movement_input(
     input
 }
 
-fn local_player_is_sprinting_possible(world: &WorldStore, allowed_in_shallow_water: bool) -> bool {
+fn local_player_effective_movement_input_with_contact(
+    world: &WorldStore,
+    mut input: LocalPlayerInputState,
+    pose: LocalPlayerPoseState,
+    contact: EntityFluidContactState,
+) -> LocalPlayerInputState {
+    if !world.local_player.camera.follows_player {
+        input.forward = false;
+        input.backward = false;
+        input.left = false;
+        input.right = false;
+        input.jump = false;
+        input.sneak = false;
+        input.sprinting = false;
+        return input;
+    }
+    if input.sprinting
+        && local_player_should_stop_sprinting_with_contact(world, input, pose, contact)
+    {
+        input.sprinting = false;
+    }
+    input
+}
+
+fn local_player_is_sprinting_possible_with_contact(
+    world: &WorldStore,
+    allowed_in_shallow_water: bool,
+    contact: EntityFluidContactState,
+) -> bool {
     let sprint_source_is_eligible = if world.local_player_vehicle_id().is_some() {
         world.local_player_sprintable_vehicle_id().is_some()
     } else {
         local_player_has_enough_food_to_sprint(world)
     };
 
-    let in_shallow_water = world.local_player().pose.is_some_and(|pose| {
-        let contact = local_player_fluid_contact(world, pose);
-        contact.in_water() && !contact.eye_in_water
-    });
+    let in_shallow_water =
+        !allowed_in_shallow_water && contact.in_water() && !contact.eye_in_water;
     local_player_effect_amplifier(world, VANILLA_MOB_EFFECT_BLINDNESS_ID).is_none()
         && sprint_source_is_eligible
-        && (allowed_in_shallow_water || !in_shallow_water)
+        && !in_shallow_water
 }
 
 pub(super) fn local_player_can_start_sprinting(
@@ -1702,18 +1750,19 @@ pub(super) fn local_player_can_start_sprinting(
     let Some(pose) = world.local_player().pose else {
         return false;
     };
-    let contact = local_player_fluid_contact(world, pose);
+    let contact = local_player_fluid_contact_without_current(world, pose);
     let under_water = contact.in_water() && contact.eye_in_water;
     let visually_crawling = pose.swimming && !contact.in_water();
     input.focused
         && input.forward
         && !input.backward
-        && local_player_is_sprinting_possible(
+        && local_player_is_sprinting_possible_with_contact(
             world,
             world
                 .local_player()
                 .abilities
                 .is_some_and(|abilities| abilities.flying),
+            contact,
         )
         && !local_player_is_slow_due_to_using_item(world)
         && (!local_player_is_fall_flying(world) || under_water)
@@ -1727,9 +1776,18 @@ pub(super) fn local_player_should_stop_sprinting(
     let Some(pose) = world.local_player().pose else {
         return true;
     };
-    let contact = local_player_fluid_contact(world, pose);
+    let contact = local_player_fluid_contact_without_current(world, pose);
+    local_player_should_stop_sprinting_with_contact(world, input, pose, contact)
+}
+
+fn local_player_should_stop_sprinting_with_contact(
+    world: &WorldStore,
+    input: LocalPlayerInputState,
+    pose: LocalPlayerPoseState,
+    contact: EntityFluidContactState,
+) -> bool {
     if world.local_player.swimming {
-        !local_player_is_sprinting_possible(world, true)
+        !local_player_is_sprinting_possible_with_contact(world, true, contact)
             || !contact.in_water()
             || (!(input.forward && !input.backward) && !pose.on_ground && !input.sneak)
     } else {
@@ -1737,12 +1795,13 @@ pub(super) fn local_player_should_stop_sprinting(
         // (`LocalPlayer.java:917-921`): item use, sneaking, and fall-flying
         // block starting a sprint (`canStartSprinting`), not sustaining an
         // active sprint latch while forward impulse remains active.
-        !local_player_is_sprinting_possible(
+        !local_player_is_sprinting_possible_with_contact(
             world,
             world
                 .local_player()
                 .abilities
                 .is_some_and(|abilities| abilities.flying),
+            contact,
         ) || !input.focused
             || !input.forward
             || input.backward
@@ -1821,10 +1880,7 @@ fn local_player_raw_block_speed_factor(world: &WorldStore, pose: LocalPlayerPose
         return here_factor;
     }
 
-    let below_pos = BlockPos {
-        y: local_player_block_floor(pose.position.y - 0.500001),
-        ..here_pos
-    };
+    let below_pos = local_player_block_pos_below_affecting_movement(world, pose);
     world
         .block_view(below_pos)
         .and_then(|block| {
@@ -1907,6 +1963,7 @@ impl WorldStore {
         &mut self,
         pose: &mut LocalPlayerPoseState,
         movement: EntityBlockEffectMovement,
+        stepping_carefully: bool,
     ) {
         if self.chunks.is_empty() || self.local_player_is_spectator() {
             return;
@@ -1935,7 +1992,10 @@ impl WorldStore {
                 pick_radius: 0.0,
             },
             on_ground: pose.on_ground,
-            stepping_carefully: pose.sneaking,
+            // Vanilla `Entity.isSteppingCarefully` / `LocalPlayer.isShiftKeyDown`
+            // (`Entity.java:2615-2617`, `LocalPlayer.java:674-675`): reads the
+            // actual Shift input rather than the crouching body pose.
+            stepping_carefully,
             extra_freeze_immune: !local_player_can_freeze(self),
             movement,
         };
@@ -2059,10 +2119,7 @@ fn local_player_block_jump_factor(world: &WorldStore, pose: LocalPlayerPoseState
         return here_factor;
     }
 
-    let below_pos = BlockPos {
-        y: local_player_block_floor(pose.position.y - 0.500001),
-        ..here_pos
-    };
+    let below_pos = local_player_block_pos_below_affecting_movement(world, pose);
     world
         .block_view(below_pos)
         .and_then(|block| {
@@ -2083,13 +2140,32 @@ fn local_player_climbable_kind(
     world: &WorldStore,
     pose: LocalPlayerPoseState,
 ) -> Option<LocalPlayerClimbableKind> {
+    if world.local_player_is_spectator() {
+        return None;
+    }
     let pos = BlockPos {
         x: local_player_block_floor(pose.position.x),
         y: local_player_block_floor(pose.position.y),
         z: local_player_block_floor(pose.position.z),
     };
     let block = world.block_view(pos)?;
-    if block_is_in_climbable_tag(world, &block) {
+    // Vanilla `LivingEntity.onClimbable` (`LivingEntity.java:1688-1706`):
+    // blocks in `#minecraft:can_glide_through` never act as climbables during
+    // fall flight.
+    if local_player_is_fall_flying(world)
+        && world.block_view_is_in_tag(
+            &block,
+            "minecraft:can_glide_through",
+            default_vanilla_can_glide_through_block_name,
+        )
+    {
+        return None;
+    }
+    if world.block_view_is_in_tag(
+        &block,
+        "minecraft:climbable",
+        default_vanilla_climbable_block_name,
+    ) {
         if block.block_name == Some("minecraft:scaffolding") {
             return Some(LocalPlayerClimbableKind::Scaffolding);
         }
@@ -2105,30 +2181,17 @@ pub(crate) fn local_player_is_on_climbable(world: &WorldStore, pose: LocalPlayer
     local_player_climbable_kind(world, pose).is_some()
 }
 
-fn block_is_in_climbable_tag(world: &WorldStore, block: &BlockView) -> bool {
-    if world
-        .registries()
-        .holder_ids_for_tag("minecraft:block", "minecraft:climbable")
-        .is_some()
-    {
-        let block_id = bbb_protocol::block_state_types::vanilla_block_state_block_type_id(
-            block.block_state_id,
-        )
-        .or_else(|| {
-            world
-                .content_registry()
-                .block_by_state_id(block.block_state_id)
-                .map(|(spec, _)| spec.block_id)
-        });
-        return block_id.is_some_and(|id| {
-            world
-                .registries()
-                .holder_is_in_tag("minecraft:block", "minecraft:climbable", id)
-        });
-    }
-    block
-        .block_name
-        .is_some_and(default_vanilla_climbable_block_name)
+fn default_vanilla_can_glide_through_block_name(block_name: &str) -> bool {
+    matches!(
+        block_name,
+        "minecraft:vine"
+            | "minecraft:weeping_vines"
+            | "minecraft:weeping_vines_plant"
+            | "minecraft:twisting_vines"
+            | "minecraft:twisting_vines_plant"
+            | "minecraft:cave_vines"
+            | "minecraft:cave_vines_plant"
+    )
 }
 
 fn default_vanilla_climbable_block_name(block_name: &str) -> bool {
@@ -2390,7 +2453,7 @@ fn local_player_is_flying(world: &WorldStore) -> bool {
     local_player_flying_abilities(world).is_some()
 }
 
-fn local_player_step_height(world: &WorldStore) -> f64 {
+pub(super) fn local_player_step_height(world: &WorldStore) -> f64 {
     local_player_attribute_value(world, VANILLA_ATTRIBUTE_STEP_HEIGHT_ID)
         .filter(|value| value.is_finite())
         .map(|value| value.max(0.0))
