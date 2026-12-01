@@ -4,7 +4,7 @@
 use std::{
     collections::HashSet,
     future::Future,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv6Addr},
     time::Duration,
 };
 
@@ -341,48 +341,19 @@ where
 
     if let Some((srv_host, srv_port)) = srv_redirect {
         let srv_addr = format_host_port(&srv_host, srv_port);
-        let explicitly_allowed =
-            resolve_allowed_target(&srv_addr, default_server, allowed_servers).is_some();
-        if !explicitly_allowed && is_forbidden_srv_host(&srv_host) {
+        // Enforce the `/ws` upstream allowlist strictly on the resolved SRV destination
+        // (`docs/wiki/development/security-and-deployment.md`): an approved logical name
+        // must never redirect the gateway to an unallowlisted host or port.
+        let Some((allowed_host, allowed_port)) =
+            resolve_allowed_target(&srv_addr, default_server, allowed_servers)
+        else {
             return Err(UpstreamConnectError::Forbidden(format!(
                 "SRV redirect target '{srv_addr}' for '{logical_host}' is not permitted by this bbb-web-host instance"
             )));
-        }
-        let resolved: Vec<SocketAddr> = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio::net::lookup_host((srv_host.as_str(), srv_port)),
-        )
-        .await
-        {
-            Ok(Ok(addrs)) => addrs.collect(),
-            Ok(Err(err)) => {
-                return Err(UpstreamConnectError::BadGateway(format!(
-                    "Failed to resolve SRV upstream {srv_addr}: {err}"
-                )));
-            }
-            Err(_) => {
-                return Err(UpstreamConnectError::Timeout(format!(
-                    "Timed out resolving SRV upstream {srv_addr}"
-                )));
-            }
         };
-        if resolved.is_empty() {
-            return Err(UpstreamConnectError::BadGateway(format!(
-                "SRV upstream {srv_addr} resolved to no addresses"
-            )));
-        }
-        if !explicitly_allowed
-            && resolved
-                .iter()
-                .any(|addr| is_forbidden_srv_ip(addr.ip()))
-        {
-            return Err(UpstreamConnectError::Forbidden(format!(
-                "SRV redirect target '{srv_addr}' resolved to a forbidden local/link-local address"
-            )));
-        }
         let stream = match tokio::time::timeout(
             CONNECT_TIMEOUT,
-            TcpStream::connect(resolved.as_slice()),
+            TcpStream::connect((allowed_host.as_str(), allowed_port)),
         )
         .await
         {
@@ -442,36 +413,6 @@ fn is_ip_literal(host: &str) -> bool {
 fn is_localhost_name(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     lower == "localhost" || lower.ends_with(".localhost")
-}
-
-fn is_forbidden_srv_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_srv_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_forbidden_srv_ipv4(mapped);
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-                || v6 == Ipv6Addr::LOCALHOST
-        }
-    }
-}
-
-fn is_forbidden_srv_ipv4(v4: Ipv4Addr) -> bool {
-    v4.is_loopback() || v4.is_unspecified() || v4.is_link_local()
-}
-
-fn is_forbidden_srv_host(host: &str) -> bool {
-    if is_localhost_name(host) {
-        return true;
-    }
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    bare.parse::<IpAddr>().is_ok_and(is_forbidden_srv_ip)
 }
 
 fn parse_host_port(addr: &str) -> Option<(String, u16)> {
@@ -709,33 +650,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ws_relay_blocks_unallowlisted_srv_redirect_to_loopback() {
+    async fn ws_relay_blocks_unallowlisted_srv_redirect_targets() {
         let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream_port = upstream_listener.local_addr().unwrap().port();
 
-        let bridge_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let bridge_addr = bridge_listener.local_addr().unwrap();
-        // Only the logical domain is allowlisted — NOT 127.0.0.1:<upstream_port>.
-        let allowed = HashSet::from(["play.example.invalid".to_string()]);
-        let server_task = tokio::spawn(async move {
-            let (stream, _) = bridge_listener.accept().await.unwrap();
-            let req = test_ws_request("/ws?server=play.example.invalid:25565&srv=1");
-            handle_ws_relay_with_srv(
-                req,
-                stream,
-                Vec::new(),
-                "play.example.invalid",
-                &allowed,
-                move |_| async move { Some(("127.0.0.1".to_string(), upstream_port)) },
-            )
-            .await
-            .unwrap();
-        });
+        // Only the logical domain is allowlisted; any unallowlisted SRV redirect target
+        // (loopback, RFC 1918 private, IPv6 ULA, or arbitrary external host) must be rejected.
+        for (srv_host, srv_port) in [
+            ("127.0.0.1", upstream_port),
+            ("10.0.0.5", 25565),
+            ("fd00::1", 25565),
+            ("unlisted.example.invalid", 25577),
+        ] {
+            let bridge_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let bridge_addr = bridge_listener.local_addr().unwrap();
+            let allowed = HashSet::from(["play.example.invalid".to_string()]);
+            let srv_host = srv_host.to_string();
+            let server_task = tokio::spawn(async move {
+                let (stream, _) = bridge_listener.accept().await.unwrap();
+                let req = test_ws_request("/ws?server=play.example.invalid:25565&srv=1");
+                handle_ws_relay_with_srv(
+                    req,
+                    stream,
+                    Vec::new(),
+                    "play.example.invalid",
+                    &allowed,
+                    move |_| async move { Some((srv_host, srv_port)) },
+                )
+                .await
+                .unwrap();
+            });
 
-        let mut client = TcpStream::connect(bridge_addr).await.unwrap();
-        let resp = read_http_response(&mut client).await;
-        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {resp}");
-        server_task.await.unwrap();
+            let mut client = TcpStream::connect(bridge_addr).await.unwrap();
+            let resp = read_http_response(&mut client).await;
+            assert!(
+                resp.starts_with("HTTP/1.1 403 Forbidden"),
+                "expected 403 for unallowlisted SRV target, got: {resp}"
+            );
+            server_task.await.unwrap();
+        }
     }
 
     #[tokio::test]

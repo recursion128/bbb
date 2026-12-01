@@ -948,6 +948,9 @@ impl AsyncDynamicTextureRuntime {
                     };
                     if retry_from_network {
                         self.pending_entries = self.pending_entries.saturating_add(1);
+                        // Explicit cache-eviction signal (empty PNG bytes) processed
+                        // ahead of the retried fetch on the shared network channel.
+                        validated_for_disk_cache.push((key.identity.clone(), Vec::new()));
                         self.outbound_requests.push(DynamicTextureFetchRequest {
                             kind: key.kind,
                             url: key.identity,
@@ -1396,9 +1399,10 @@ mod tests {
         let valid_png = rgba_png(64, 64, |x, y| [x as u8, y as u8, 42, 255]);
 
         assert!(runtime.queue_skin(0x88, url));
-        // Corrupt bytes returned from disk cache (from_network: false) must re-queue once.
+        // Corrupt bytes returned from disk cache (from_network: false) must emit an
+        // explicit eviction signal (empty bytes) and re-queue once.
         let validated = fulfill_requests(&mut runtime, b"corrupt-cache", false);
-        assert!(validated.is_empty());
+        assert_eq!(validated, vec![(url.to_string(), Vec::new())]);
         assert!(runtime.drain_skin_results().is_empty());
         assert_eq!(runtime.observation().pending, 1);
         assert_eq!(runtime.observation().failed, 0);
@@ -1413,7 +1417,10 @@ mod tests {
         // A second failure on the retry must mark failed instead of looping forever.
         let bad_url = "https://textures.minecraft.net/texture/still-corrupt";
         assert!(runtime.queue_skin(0x89, bad_url));
-        assert!(fulfill_requests(&mut runtime, b"corrupt-cache", false).is_empty());
+        assert_eq!(
+            fulfill_requests(&mut runtime, b"corrupt-cache", false),
+            vec![(bad_url.to_string(), Vec::new())]
+        );
         assert_eq!(runtime.observation().pending, 1);
         assert!(fulfill_requests(&mut runtime, b"still-corrupt", false).is_empty());
         assert_eq!(runtime.observation().pending, 0);
@@ -1421,6 +1428,15 @@ mod tests {
         let delivered = runtime.drain_skin_results();
         assert_eq!(delivered.len(), 1);
         assert!(delivered[0].skin.is_none());
+
+        // A valid disk-cache hit emits nothing so valid disk entries stay reusable untouched.
+        let valid_cached_url = "https://textures.minecraft.net/texture/valid-disk-hit";
+        let valid_cached_png = rgba_png(64, 64, |x, y| [x as u8, y as u8, 99, 255]);
+        assert!(runtime.queue_skin(0x8a, valid_cached_url));
+        assert!(fulfill_requests(&mut runtime, &valid_cached_png, false).is_empty());
+        let delivered = runtime.drain_skin_results();
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].skin.is_some());
     }
 
     fn rgba_png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {

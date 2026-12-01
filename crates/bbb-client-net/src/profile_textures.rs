@@ -175,6 +175,7 @@ impl ProfileResolutionCache {
         let entry = self.by_name.get_mut(&key)?;
         if !entry.is_fresh(self.positive_ttl, self.negative_ttl) {
             self.by_name.remove(&key);
+            self.name_order.retain(|existing| existing != &key);
             return None;
         }
         entry.touch_if_positive();
@@ -209,6 +210,7 @@ impl ProfileResolutionCache {
         let entry = self.by_id.get_mut(&id)?;
         if !entry.is_fresh(self.positive_ttl, self.negative_ttl) {
             self.by_id.remove(&id);
+            self.id_order.retain(|existing| *existing != id);
             return None;
         }
         entry.touch_if_positive();
@@ -737,30 +739,35 @@ struct NativeProfileCoordinator {
     cache: ProfileResolutionCache,
     in_flight_profiles: HashMap<ProfileResolutionKey, Vec<ProfileResolutionKey>>,
     in_flight_textures: HashMap<(String, usize), Vec<DynamicTextureFetchRequest>>,
-    /// URLs served from the disk cache whose next request from the renderer
-    /// indicates a PNG decode failure and must evict + refetch from network.
-    served_from_disk_cache: HashSet<String>,
-    served_from_disk_cache_order: VecDeque<String>,
+    /// URLs whose disk-cache bytes failed PNG decode in the renderer and must
+    /// be evicted and refetched from the network on the next request.
+    pending_disk_evictions: HashSet<String>,
+    pending_disk_evictions_order: VecDeque<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl NativeProfileCoordinator {
-    fn record_disk_cache_hit(&mut self, url: String) {
-        if self.served_from_disk_cache.contains(&url) {
+    fn mark_pending_disk_eviction(&mut self, url: String) {
+        if self.pending_disk_evictions.contains(&url) {
             return;
         }
-        while self.served_from_disk_cache.len() >= MAX_PROFILE_CACHE_ENTRIES {
-            let Some(oldest) = self.served_from_disk_cache_order.pop_front() else {
+        while self.pending_disk_evictions.len() >= MAX_PROFILE_CACHE_ENTRIES {
+            let Some(oldest) = self.pending_disk_evictions_order.pop_front() else {
                 break;
             };
-            self.served_from_disk_cache.remove(&oldest);
+            self.pending_disk_evictions.remove(&oldest);
         }
-        self.served_from_disk_cache_order.push_back(url.clone());
-        self.served_from_disk_cache.insert(url);
+        self.pending_disk_evictions_order.push_back(url.clone());
+        self.pending_disk_evictions.insert(url);
     }
 
-    fn take_disk_cache_hit(&mut self, url: &str) -> bool {
-        self.served_from_disk_cache.remove(url)
+    fn take_pending_disk_eviction(&mut self, url: &str) -> bool {
+        let removed = self.pending_disk_evictions.remove(url);
+        if removed {
+            self.pending_disk_evictions_order
+                .retain(|existing| existing != url);
+        }
+        removed
     }
 }
 
@@ -948,7 +955,7 @@ impl ProfileNetworkService {
                                         waiters.push(request);
                                         continue;
                                     }
-                                    let evict = state.take_disk_cache_hit(&dedup_key.0);
+                                    let evict = state.take_pending_disk_eviction(&dedup_key.0);
                                     state
                                         .in_flight_textures
                                         .insert(dedup_key.clone(), vec![request]);
@@ -989,9 +996,6 @@ impl ProfileNetworkService {
                                         let mut state = coordinator_ref
                                             .lock()
                                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                        if png_bytes.is_ok() && !from_network {
-                                            state.record_disk_cache_hit(dedup_key.0.clone());
-                                        }
                                         state
                                             .in_flight_textures
                                             .remove(&dedup_key)
@@ -1009,11 +1013,18 @@ impl ProfileNetworkService {
                                 });
                             }
                             ProfileNetworkCommand::CacheValidatedTexture { url, png_bytes } => {
+                                if png_bytes.is_empty() {
+                                    let mut state = coordinator
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    state.mark_pending_disk_eviction(url);
+                                    continue;
+                                }
                                 {
                                     let mut state = coordinator
                                         .lock()
                                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    state.take_disk_cache_hit(&url);
+                                    state.take_pending_disk_eviction(&url);
                                 }
                                 let cache_dir_ref = Arc::clone(&cache_dir);
                                 tokio::task::spawn_blocking(move || {
@@ -1151,7 +1162,14 @@ impl ProfileNetworkService {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for (url, png_bytes) in validated {
-                state.cache_texture(url, png_bytes);
+                if png_bytes.is_empty() {
+                    if let Some(prev) = state.validated_textures.remove(&url) {
+                        state.texture_bytes = state.texture_bytes.saturating_sub(prev.len());
+                        state.texture_order.retain(|existing| existing != &url);
+                    }
+                } else {
+                    state.cache_texture(url, png_bytes);
+                }
             }
         }
     }
@@ -2234,7 +2252,8 @@ mod tests {
             Some(Some(profile))
         );
 
-        // Staying idle past positive TTL expires both name and UUID entries.
+        // Staying idle past positive TTL expires both name and UUID entries and
+        // prunes their eviction-order queues so stale keys cannot evict refreshed ones.
         thread::sleep(Duration::from_millis(60));
         assert_eq!(
             cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)),
@@ -2244,6 +2263,8 @@ mod tests {
             cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
             None
         );
+        assert!(cache.name_order.is_empty());
+        assert!(cache.id_order.is_empty());
     }
 
     #[tokio::test]
@@ -2329,8 +2350,9 @@ mod tests {
         assert!(first.from_network);
         assert_eq!(first.png_bytes.unwrap(), good_png);
 
-        // 2. Framed-but-undecodable disk entry returns from cache first, then a
-        //    retry request from the renderer evicts the disk file and refetches from CDN.
+        // 2. Framed-but-undecodable disk entry returns from cache first, then an
+        //    explicit eviction signal (empty bytes) + retry from the renderer evicts
+        //    the disk file and refetches from CDN.
         let corrupt_request = DynamicTextureFetchRequest {
             kind: DynamicTextureFetchKind::Skin,
             url: corrupt_url.clone(),
@@ -2348,6 +2370,7 @@ mod tests {
         assert!(!cached_hit.from_network);
         assert_eq!(cached_hit.png_bytes.unwrap(), corrupt_framed);
 
+        service.cache_validated_textures([(corrupt_url.clone(), Vec::new())]);
         service.submit_texture_requests([corrupt_request]);
         let refetched = loop {
             let mut results = service.drain_texture_results();
@@ -2363,6 +2386,34 @@ mod tests {
             !corrupt_path.exists(),
             "corrupt disk cache entry must be evicted before refetch"
         );
+        // 3. Valid disk-cache hits without an eviction signal stay reusable across
+        //    subsequent ordinary requests without ever hitting the network.
+        let reusable_url = format!("{base_url}/texture/never-fetched-over-network");
+        let reusable_path =
+            texture_cache_path_for_client(&temp_dir, &ProfileTextureHttpClient::new_loopback_for_test().unwrap(), &reusable_url)
+                .unwrap();
+        fs::create_dir_all(reusable_path.parent().unwrap()).unwrap();
+        fs::write(&reusable_path, &good_png).unwrap();
+        let reusable_request = DynamicTextureFetchRequest {
+            kind: DynamicTextureFetchKind::Skin,
+            url: reusable_url,
+            handle: 3,
+        };
+        for _ in 0..2 {
+            service.submit_texture_requests([reusable_request.clone()]);
+            let hit = loop {
+                let mut results = service.drain_texture_results();
+                if let Some(res) = results.pop() {
+                    break res;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            };
+            assert!(!hit.from_network);
+            assert_eq!(hit.png_bytes.unwrap(), good_png);
+        }
+        assert!(reusable_path.exists());
+
         // Also confirm atomic publish via write_validated_player_texture_cache leaves no temp files.
         let vanilla_url = "https://textures.minecraft.net/texture/atomic-publish-check";
         write_validated_player_texture_cache(&temp_dir, vanilla_url, &good_png).unwrap();
