@@ -523,6 +523,9 @@ pub(crate) struct ClientInputState {
     debug_wireframe_enabled: bool,
     /// Vanilla `Options.hideGui`, toggled by the default `key.toggleGui` (F1).
     hide_gui: bool,
+    /// Shared row model for the open `StatsScreen`, keyed by stats revision and
+    /// resource generation so simulation and HUD extraction reuse one build.
+    stats_screen_model: Option<std::sync::Arc<crate::runtime::StatsScreenModel>>,
     camera_type: CameraType,
     camera_post_effect_selection: Option<CameraPostEffectSelection>,
     camera_post_effect_id: Option<&'static str>,
@@ -1915,10 +1918,49 @@ impl ClientInputState {
         self.control_left_down || self.control_right_down
     }
 
+    pub(crate) fn stats_screen_model(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::runtime::StatsScreenModel>> {
+        self.stats_screen_model.as_ref()
+    }
+
+    pub(crate) fn sync_stats_screen_model(
+        &mut self,
+        world: &WorldStore,
+        item_runtime: Option<&NativeItemRuntime>,
+    ) -> std::sync::Arc<crate::runtime::StatsScreenModel> {
+        let key = crate::runtime::StatsScreenModel::key_for_world(world, item_runtime);
+        if let Some(model) = self.stats_screen_model.as_ref() {
+            if model.matches_key(key) {
+                return std::sync::Arc::clone(model);
+            }
+        }
+        let model = std::sync::Arc::new(crate::runtime::StatsScreenModel::new(world, item_runtime));
+        self.stats_screen_model = Some(std::sync::Arc::clone(&model));
+        model
+    }
+
     pub(crate) fn command_entry_is_active(&self) -> bool {
         self.screen.chat_entry().is_some()
     }
 
+    /// Synchronizes command suggestion entries and hit-test rect for the
+    /// simulation step without cloning syntax highlights or building a display
+    /// HUD projection.
+    pub(crate) fn sync_command_suggestions(
+        &mut self,
+        world: &WorldStore,
+        measurer: &impl CommandSuggestionTextMeasurer,
+        surface_size: PhysicalSize<u32>,
+    ) {
+        let Some(entry) = self.screen.chat_entry_mut() else {
+            return;
+        };
+        sync_chat_suggestion_list(entry, world);
+        update_chat_suggestion_list_rect(entry, measurer, surface_size);
+    }
+
+    #[cfg(test)]
     pub(crate) fn command_suggestion_hud_state(
         &mut self,
         world: &WorldStore,

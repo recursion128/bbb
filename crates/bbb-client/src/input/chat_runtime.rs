@@ -1814,3 +1814,57 @@ mod batch_4_tests {
         let _ = std::fs::remove_dir_all(&game_dir);
     }
 }
+
+#[cfg(test)]
+mod sync_suggestion_tests {
+    use super::*;
+    use bbb_protocol::packets::{CommandNode, Commands};
+
+    #[test]
+    fn sync_command_suggestions_updates_list_and_rect_for_read_only_hud_projection() {
+        let mut world = WorldStore::new();
+        assert!(world.apply_commands(Commands {
+            root_index: 0,
+            nodes: vec![
+                CommandNode::root().with_children(vec![1, 2]),
+                CommandNode::literal("help").executes(),
+                CommandNode::literal("hello").executes(),
+            ],
+        }));
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        open_chat_entry_with_measurer(
+            &mut input,
+            &mut world,
+            &mut counters,
+            &None,
+            ChatMethod::Command,
+            false,
+            &FallbackTextMeasurer,
+        );
+        let layout = input.chat_input_layout(&FallbackTextMeasurer);
+        insert_chat_entry_text(input.screen.chat_entry_mut().unwrap(), "h", &layout);
+        if let Some(entry) = input.screen.chat_entry_mut() {
+            entry.suggestion_cursor = entry.edit.cursor();
+        }
+        let surface = PhysicalSize::new(640, 360);
+        input.sync_command_suggestions(&world, &FallbackTextMeasurer, surface);
+
+        let entry = input.screen.chat_entry().unwrap();
+        assert!(entry
+            .command_completion
+            .as_ref()
+            .is_some_and(|cached| cached.suggestions_synced));
+        let list = entry
+            .suggestion_list
+            .as_ref()
+            .expect("suggestion list synced");
+        assert!(list.rect.is_some_and(|rect| rect.width > 0 && rect.height > 0));
+
+        let hud = input
+            .command_suggestion_hud_state_ref(&world, &FallbackTextMeasurer, surface)
+            .expect("read-only HUD projection");
+        assert_eq!(hud.entries.len(), 2);
+        assert!(hud.rect.width > 0 && hud.rect.height > 0);
+    }
+}

@@ -358,13 +358,15 @@ pub(crate) fn advance_simulation(
             input_runtime.gui_surface_size(),
         );
     }
-    if let Some(stats) = input.stats_screen_mut() {
-        super::stats_screen::sync_stats_screen_interaction(
-            stats,
-            world,
-            item_runtime.as_ref(),
-            input_runtime.gui_surface_size(),
-        );
+    if input.stats_screen().is_some() {
+        let model = input.sync_stats_screen_model(world, item_runtime.as_ref());
+        if let Some(stats) = input.stats_screen_mut() {
+            super::stats_screen::sync_stats_screen_interaction_with_row_counts(
+                stats,
+                model.row_counts(),
+                input_runtime.gui_surface_size(),
+            );
+        }
     }
     let pump_control_synced_at = Instant::now();
     let profiling_enabled =

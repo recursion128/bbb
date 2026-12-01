@@ -732,7 +732,7 @@ impl SimulationInputRuntime {
         if context.input.command_entry_is_active() {
             sync_command_completion_target(context.world, context.entity_partial_tick);
         }
-        let _ = context.input.command_suggestion_hud_state(
+        context.input.sync_command_suggestions(
             context.world,
             &self.text_measurements,
             self.gui_surface_size(),

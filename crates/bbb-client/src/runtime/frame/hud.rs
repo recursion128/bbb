@@ -274,59 +274,344 @@ pub(super) fn extract_hud_and_screens(
             },
         )
     };
-    let any_screen_open = input.current_screen().is_some();
-    let screen_uses_partial_tick = match input.current_screen() {
-        Some(Screen::Container(_)) => {
-            world.local_inventory_is_open()
-                || world
-                    .inventory()
-                    .open_container
-                    .as_ref()
-                    .is_some_and(|container| container.mount.is_some())
-                || !world.cooldowns().is_empty()
-        }
-        Some(Screen::Creative(state)) => {
-            world
-                .creative_inventory_snapshot()
-                .and_then(|snapshot| state.selected_tab(snapshot))
-                .is_some_and(|tab| {
-                    tab.tab_type == bbb_client_world::CreativeInventoryTabType::Inventory
+    let (hud_screens, actual_pause_menu) = if matches!(
+        input.current_screen(),
+        Some(Screen::Container(_))
+    ) && world.lectern_book_view().is_none()
+        && !basics.level_loading_screen_is_up
+        && !basics.idle_hint_screen_is_up
+    {
+        if let Some(layout) = inventory_screen_layout_for_surface(world, basics.gui_surface_size)
+            .filter(|layout| layout.background != InventoryScreenBackground::Lectern)
+        {
+            let cursor_position = input.inventory_cursor_position();
+            let hovered_slot_id = input.inventory_hovered_slot();
+            let has_carried_item = !item_stack_is_empty(&world.inventory().cursor_item);
+            let recipe_book_open = layout.recipe_book.is_some();
+            let main_offset_x = layout
+                .recipe_book
+                .map_or(0, |recipe_book| recipe_book.main_gui_x_offset);
+            let recipe_book_button_hovered = hud_recipe_book_button_layer(
+                layout.background,
+                main_offset_x,
+                cursor_position,
+            )
+            .is_some_and(|layer| {
+                matches!(
+                    layer.texture,
+                    HudInventoryBackgroundTexture::Sprite("recipe_book/button_highlighted")
+                )
+            });
+            let enchantment_option_area_hovered =
+                layout.background == InventoryScreenBackground::EnchantmentTable
+                    && cursor_position
+                        .is_some_and(|(x, y)| (60..168).contains(&x) && (14..71).contains(&y));
+            let crafter_empty_grid_hovered =
+                layout.background == InventoryScreenBackground::Crafter
+                    && hovered_slot_id.is_some_and(|slot| {
+                        (0..9).contains(&slot) && !open_container_slot_has_item(world, slot)
+                    });
+            let cursor_affects_base_widgets = recipe_book_open
+                || matches!(
+                    layout.background,
+                    InventoryScreenBackground::Stonecutter
+                        | InventoryScreenBackground::Loom
+                        | InventoryScreenBackground::Merchant
+                        | InventoryScreenBackground::Beacon
+                        | InventoryScreenBackground::Smithing
+                )
+                || enchantment_option_area_hovered
+                || crafter_empty_grid_hovered;
+            let has_enchantment_book = layout.background
+                == InventoryScreenBackground::EnchantmentTable
+                && input.enchantment_book_hud_state(0.0).is_some();
+            let has_dynamic_entity_preview = has_enchantment_book
+                || matches!(
+                    layout.background,
+                    InventoryScreenBackground::LocalInventory
+                        | InventoryScreenBackground::Mount { .. }
+                );
+            let stonecutter_recipe_scroll_row = input.stonecutter_recipe_scroll_row();
+            let beacon_effect_selection = input.beacon_effect_selection();
+            let loom_pattern_scroll_row = input.loom_pattern_scroll_row();
+            let loom_selected_pattern_index = input.loom_selected_pattern_index();
+            let anvil_rename_text = input.anvil_rename_text();
+            let anvil_rename_field = input.anvil_rename_field().cloned();
+            let recipe_book_search = input.recipe_book_search_hud_state();
+            let recipe_book_tabs = input.recipe_book_tab_selection_hud_state();
+            let recipe_book_pages = input.recipe_book_page_hud_state();
+            let recipe_book_presentation = input.recipe_book_presentation_hud_state();
+            let recipe_book_overlay = input.recipe_book_overlay_hud_state();
+            let recipe_book_overlay_recipe_ids = input.recipe_book_overlay_recipe_ids().to_vec();
+            let merchant_focused_trade_row = input.merchant_focused_trade_row();
+            let quick_craft_button_num = input.inventory_quick_craft_button_num();
+            let quick_craft_slots = input.inventory_quick_craft_slots().to_vec();
+            let shift_down = input.shift_down();
+            let advanced_item_tooltips = input.debug_advanced_item_tooltips();
+            let item_inspector = context.extensions.item_inspector;
+
+            let base_key = ContainerScreenBaseKey {
+                world_revision: view.world_revision,
+                client_tick_index: view.client_tick_index,
+                level_generation: world.client_level_generation(),
+                resource_generation: basics.resource_generation,
+                resources_loaded: basics.resources_loaded,
+                terrain_textures_epoch: basics.terrain_textures_epoch,
+                gui_surface_size: basics.gui_surface_size,
+                dialog_screen_revision: input.dialog_screen_revision(),
+                background: layout.background,
+                hovered_slot_id,
+                has_carried_item,
+                has_cursor_position: cursor_position.is_some(),
+                recipe_book_open,
+                recipe_book_button_hovered,
+                widget_cursor_position: cursor_affects_base_widgets
+                    .then_some(cursor_position)
+                    .flatten(),
+                base_partial_tick_bits: (recipe_book_open
+                    || layout.background == InventoryScreenBackground::Smithing)
+                    .then(|| basics.entity_partial_tick.to_bits()),
+                stonecutter_recipe_scroll_row,
+                beacon_effect_selection,
+                loom_pattern_scroll_row,
+                loom_selected_pattern_index,
+                anvil_rename_text: anvil_rename_text.clone(),
+                anvil_rename_field: anvil_rename_field.clone(),
+                recipe_book_search: recipe_book_search.clone(),
+                recipe_book_tabs,
+                recipe_book_pages,
+                recipe_book_presentation,
+                recipe_book_overlay,
+                recipe_book_overlay_recipe_ids: recipe_book_overlay_recipe_ids.clone(),
+                merchant_focused_trade_row,
+                quick_craft_button_num,
+                quick_craft_slots: quick_craft_slots.clone(),
+                shift_down,
+                keybind_context: basics.item_model_keybind_context,
+                advanced_item_tooltips,
+                item_inspector,
+            };
+            // Vanilla `EnchantmentScreen.extractBook` (`EnchantmentScreen.java:137-146`)
+            // samples `oOpen`/`open` and `oFlip`/`flip` at the frame partial tick even
+            // when no cooldown is active and the pointer is stationary.
+            let dynamic_key = ContainerScreenDynamicKey {
+                partial_tick_bits: (has_dynamic_entity_preview || !world.cooldowns().is_empty())
+                    .then(|| basics.entity_partial_tick.to_bits()),
+                carried_cursor: has_carried_item.then_some(cursor_position).flatten(),
+                preview_cursor: matches!(
+                    layout.background,
+                    InventoryScreenBackground::LocalInventory
+                        | InventoryScreenBackground::Mount { .. }
+                )
+                .then_some(cursor_position)
+                .flatten(),
+            };
+            let local_state_for_patch = InventoryHudLocalState {
+                cursor_position,
+                quick_craft_button_num,
+                quick_craft_slots: quick_craft_slots.clone(),
+                shift_down,
+                keybind_context: basics.item_model_keybind_context,
+                ..InventoryHudLocalState::default()
+            };
+            context.hud_render_runtime.container_screen_update(
+                base_key,
+                dynamic_key,
+                |build, bundle_tooltip, prev_carried| {
+                    patch_container_screen_dynamic_state(
+                        build,
+                        world,
+                        item_runtime,
+                        &local_state_for_patch,
+                        input.enchantment_book_hud_state(basics.entity_partial_tick),
+                        basics.entity_partial_tick,
+                        prev_carried,
+                        dynamic_key.carried_cursor,
+                    );
+                    if bundle_tooltip.is_some() && !world.cooldowns().is_empty() {
+                        *bundle_tooltip = super::hud_inventory_bundle_tooltip(
+                            world,
+                            item_runtime,
+                            hovered_slot_id,
+                            build.screen.tooltip.as_ref(),
+                            shift_down,
+                            basics.item_model_keybind_context,
+                            basics.entity_partial_tick,
+                        );
+                    }
+                },
+                |hud_render_runtime| {
+                    hud_render_runtime.screen_narrations = ScreenNarrationFrames::default();
+                    let local_state = InventoryHudLocalState {
+                        stonecutter_recipe_scroll_row: Some(stonecutter_recipe_scroll_row),
+                        beacon_effect_selection: Some(beacon_effect_selection),
+                        loom_pattern_scroll_row: Some(loom_pattern_scroll_row),
+                        loom_selected_pattern_index,
+                        anvil_rename_text: Some(anvil_rename_text),
+                        anvil_rename_field,
+                        recipe_book_search,
+                        recipe_book_tabs,
+                        recipe_book_pages,
+                        recipe_book_presentation,
+                        recipe_book_overlay,
+                        recipe_book_overlay_recipe_ids,
+                        cursor_position,
+                        merchant_focused_trade_row,
+                        quick_craft_button_num,
+                        quick_craft_slots,
+                        shift_down,
+                        keybind_context: basics.item_model_keybind_context,
+                        advanced_item_tooltips,
+                        item_inspector,
+                        smithing: hud_render_runtime.smithing_screen.frame(
+                            input.dialog_screen_revision(),
+                            world,
+                            item_runtime,
+                            view.client_tick_index,
+                            basics.entity_partial_tick,
+                        ),
+                    };
+                    let build = hud_inventory_screen_for_surface_cached(
+                        world,
+                        item_runtime,
+                        context.terrain_textures,
+                        basics.terrain_textures_epoch,
+                        hovered_slot_id,
+                        local_state,
+                        basics.gui_surface_size,
+                        context.renderer.hud_font_book_ref(),
+                        Some(context.entity_variant_textures),
+                        input.enchantment_book_hud_state(basics.entity_partial_tick),
+                        basics.entity_partial_tick,
+                        &mut hud_render_runtime.inventory_slot_cache,
+                    )?;
+                    let bundle_tooltip = super::hud_inventory_bundle_tooltip(
+                        world,
+                        item_runtime,
+                        hovered_slot_id,
+                        build.screen.tooltip.as_ref(),
+                        shift_down,
+                        basics.item_model_keybind_context,
+                        basics.entity_partial_tick,
+                    );
+                    if let Some(recipe_book) = recipe_book_narration_frame(
+                        input,
+                        world,
+                        item_runtime,
+                        basics.gui_surface_size,
+                        basics.entity_partial_tick,
+                    ) {
+                        hud_render_runtime
+                            .screen_narrations
+                            .set(ScreenNarrationTarget::RecipeBook, Some(recipe_book));
+                    } else {
+                        hud_render_runtime.screen_narrations.set(
+                            ScreenNarrationTarget::Inventory,
+                            Some(container_inventory_narration_frame(
+                                input,
+                                world,
+                                &build.screen,
+                                item_runtime,
+                            )),
+                        );
+                    }
+                    Some((build, bundle_tooltip))
+                },
+            )
+        } else {
+            context.hud_render_runtime.clear_container_screen_cache();
+            let screens_key = HudScreensCacheKey {
+                step_generation: state.step_generation,
+                world_revision: view.world_revision,
+                client_tick_index: view.client_tick_index,
+                level_generation: world.client_level_generation(),
+                resource_generation: basics.resource_generation,
+                resources_loaded: basics.resources_loaded,
+                terrain_textures_epoch: basics.terrain_textures_epoch,
+                gui_surface_size: basics.gui_surface_size,
+                gui_cursor_bits: context
+                    .gui_cursor_position
+                    .map(|pos| (pos.x.to_bits(), pos.y.to_bits())),
+                hud_cursor_position: None,
+                partial_tick_bits: None,
+                panorama_rotation_bits: None,
+                win_screen_resources_ptr: None,
+            };
+            context
+                .hud_render_runtime
+                .screens_update(screens_key, |hud_render_runtime| {
+                    extract_active_screens(
+                        view,
+                        hud_render_runtime,
+                        context.renderer,
+                        item_runtime,
+                        context.terrain_textures,
+                        context.entity_variant_textures,
+                        context.gui_cursor_position,
+                        context.extensions,
+                        basics,
+                    )
                 })
-                || !world.cooldowns().is_empty()
         }
-        Some(Screen::Stats(_) | Screen::Dialog(_) | Screen::Advancements(_)) => true,
-        _ => false,
-    };
-    let screen_uses_panorama = matches!(input.current_screen(), Some(Screen::Disconnected(_)))
-        || (basics.level_loading_screen_is_up
-            && world.level_load().reason != WorldLevelLoadReason::EndPortal)
-        || basics.idle_hint_screen_is_up;
-    let screens_key = HudScreensCacheKey {
-        step_generation: state.step_generation,
-        world_revision: view.world_revision,
-        client_tick_index: view.client_tick_index,
-        level_generation: world.client_level_generation(),
-        resource_generation: basics.resource_generation,
-        resources_loaded: basics.resources_loaded,
-        terrain_textures_epoch: basics.terrain_textures_epoch,
-        gui_surface_size: basics.gui_surface_size,
-        gui_cursor_bits: any_screen_open
-            .then_some(context.gui_cursor_position)
-            .flatten()
-            .map(|pos| (pos.x.to_bits(), pos.y.to_bits())),
-        hud_cursor_position: matches!(
-            input.current_screen(),
-            Some(Screen::ChatRestrictions(_) | Screen::Social(_))
-        )
-        .then_some(basics.hud_cursor_position)
-        .flatten(),
-        partial_tick_bits: screen_uses_partial_tick.then(|| basics.entity_partial_tick.to_bits()),
-        panorama_rotation_bits: screen_uses_panorama
-            .then(|| basics.panorama_rotation_degrees.to_bits()),
-        win_screen_resources_ptr: matches!(input.current_screen(), Some(Screen::GameEvent(_)))
-            .then(|| Arc::as_ptr(view.win_screen_resources) as usize),
-    };
-    let (hud_screens, actual_pause_menu) =
+    } else {
+        context.hud_render_runtime.clear_container_screen_cache();
+        let any_screen_open = input.current_screen().is_some();
+        let screen_uses_partial_tick = match input.current_screen() {
+            Some(Screen::Container(_)) => {
+                world.local_inventory_is_open()
+                    || world
+                        .inventory()
+                        .open_container
+                        .as_ref()
+                        .is_some_and(|container| container.mount.is_some())
+                    || input.enchantment_book_hud_state(0.0).is_some()
+                    || !world.cooldowns().is_empty()
+            }
+            Some(Screen::Creative(state)) => {
+                world
+                    .creative_inventory_snapshot()
+                    .and_then(|snapshot| state.selected_tab(snapshot))
+                    .is_some_and(|tab| {
+                        tab.tab_type == bbb_client_world::CreativeInventoryTabType::Inventory
+                    })
+                    || !world.cooldowns().is_empty()
+            }
+            Some(Screen::Stats(stats)) => {
+                !stats.loading && stats.tab == 1 && !world.cooldowns().is_empty()
+            }
+            Some(Screen::Dialog(_) | Screen::Advancements(_)) => true,
+            _ => false,
+        };
+        let screen_uses_panorama = matches!(input.current_screen(), Some(Screen::Disconnected(_)))
+            || (basics.level_loading_screen_is_up
+                && world.level_load().reason != WorldLevelLoadReason::EndPortal)
+            || basics.idle_hint_screen_is_up;
+        let screens_key = HudScreensCacheKey {
+            step_generation: state.step_generation,
+            world_revision: view.world_revision,
+            client_tick_index: view.client_tick_index,
+            level_generation: world.client_level_generation(),
+            resource_generation: basics.resource_generation,
+            resources_loaded: basics.resources_loaded,
+            terrain_textures_epoch: basics.terrain_textures_epoch,
+            gui_surface_size: basics.gui_surface_size,
+            gui_cursor_bits: any_screen_open
+                .then_some(context.gui_cursor_position)
+                .flatten()
+                .map(|pos| (pos.x.to_bits(), pos.y.to_bits())),
+            hud_cursor_position: matches!(
+                input.current_screen(),
+                Some(Screen::ChatRestrictions(_) | Screen::Social(_))
+            )
+            .then_some(basics.hud_cursor_position)
+            .flatten(),
+            partial_tick_bits: screen_uses_partial_tick
+                .then(|| basics.entity_partial_tick.to_bits()),
+            panorama_rotation_bits: screen_uses_panorama
+                .then(|| basics.panorama_rotation_degrees.to_bits()),
+            win_screen_resources_ptr: matches!(input.current_screen(), Some(Screen::GameEvent(_)))
+                .then(|| Arc::as_ptr(view.win_screen_resources) as usize),
+        };
         context
             .hud_render_runtime
             .screens_update(screens_key, |hud_render_runtime| {
@@ -341,7 +626,8 @@ pub(super) fn extract_hud_and_screens(
                     context.extensions,
                     basics,
                 )
-            });
+            })
+    };
     let toasts_started_at = basics.profiling_enabled.then(Instant::now);
     let periodic_notification = context
         .hud_render_runtime
@@ -798,7 +1084,7 @@ fn extract_active_screens(
         }
         Some(Screen::Stats(_)) => {
             if let Some(stats) = input.stats_screen() {
-                let screen = super::hud_stats_screen(
+                let screen = super::hud_stats_screen_cached(
                     stats,
                     world,
                     item_runtime,
@@ -806,6 +1092,8 @@ fn extract_active_screens(
                     basics.item_model_keybind_context,
                     basics.entity_partial_tick,
                     basics.gui_surface_size,
+                    input.stats_screen_model(),
+                    &mut hud_render_runtime.stats_screen_cache,
                 );
                 hud_render_runtime.screen_narrations.set(
                     ScreenNarrationTarget::Stats,
@@ -888,10 +1176,11 @@ fn extract_active_screens(
                 );
                 (true, true, false)
             } else {
-                screens.hud_inventory_screen = hud_inventory_screen_for_surface(
+                screens.hud_inventory_screen = hud_inventory_screen_for_surface_cached(
                     world,
                     item_runtime,
                     terrain_textures,
+                    basics.terrain_textures_epoch,
                     input.inventory_hovered_slot(),
                     InventoryHudLocalState {
                         stonecutter_recipe_scroll_row: Some(input.stonecutter_recipe_scroll_row()),
@@ -929,7 +1218,9 @@ fn extract_active_screens(
                     Some(entity_variant_textures),
                     input.enchantment_book_hud_state(basics.entity_partial_tick),
                     basics.entity_partial_tick,
-                );
+                    &mut hud_render_runtime.inventory_slot_cache,
+                )
+                .map(|build| build.screen);
                 if let Some(inventory) = screens.hud_inventory_screen.as_ref() {
                     screens.hud_inventory_bundle_tooltip = super::hud_inventory_bundle_tooltip(
                         world,

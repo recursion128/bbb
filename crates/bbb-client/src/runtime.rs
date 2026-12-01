@@ -102,10 +102,11 @@ mod hud_presentations;
 use hud_presentations::HudAirBubblePopSound;
 pub(crate) use hud_presentations::HudRenderRuntime;
 use hud_presentations::{
-    push_capped_hud_debug_sample, HudHotbarBlockItemModelsCacheKey, HudPlayerListCacheKey,
-    HudScoreboardSidebarCacheKey, HudScreensCacheKey, HudStaticUiCacheKey,
-    HUD_DEBUG_FRAME_TIME_SAMPLE_CAPACITY, HUD_DEBUG_NETWORK_SAMPLE_CAPACITY,
-    HUD_DEBUG_NETWORK_SAMPLE_INTERVAL, HUD_DEBUG_TPS_SAMPLE_CAPACITY,
+    push_capped_hud_debug_sample, ContainerScreenBaseKey, ContainerScreenDynamicKey,
+    HudHotbarBlockItemModelsCacheKey, HudPlayerListCacheKey, HudScoreboardSidebarCacheKey,
+    HudScreensCacheKey, HudStaticUiCacheKey, HUD_DEBUG_FRAME_TIME_SAMPLE_CAPACITY,
+    HUD_DEBUG_NETWORK_SAMPLE_CAPACITY, HUD_DEBUG_NETWORK_SAMPLE_INTERVAL,
+    HUD_DEBUG_TPS_SAMPLE_CAPACITY,
 };
 #[cfg(test)]
 use hud_presentations::{HudFrameDeltaTicks, HudPlayerHealthFrame};
@@ -192,10 +193,12 @@ use hud_overlays::{
 mod stats_screen;
 #[cfg(test)]
 use stats_screen::{
-    format_vanilla_stat_value, stats_screen_first_data_row, stats_screen_first_data_row_offset,
-    stats_screen_projected_row_count, stats_screen_scroller_height, stats_screen_viewport_height,
+    format_vanilla_stat_value, hud_stats_screen, stats_screen_first_data_row,
+    stats_screen_first_data_row_offset, stats_screen_projected_row_count,
+    stats_screen_scroller_height, stats_screen_viewport_height,
 };
-use stats_screen::{hud_stats_screen, stats_screen_narration_frame};
+pub(crate) use stats_screen::StatsScreenModel;
+use stats_screen::{hud_stats_screen_cached, stats_screen_narration_frame};
 mod screen_narration;
 #[cfg(test)]
 use screen_narration::format_localized_string_arguments;
@@ -256,7 +259,9 @@ use inventory_screen::{
     hud_inventory_screen_with_local_state_for_surface, inventory_screen_slot_uses_fake_item,
 };
 use inventory_screen::{
-    hud_inventory_screen_for_surface, update_advancement_hover_fade, InventoryHudLocalState,
+    hud_inventory_screen_for_surface_cached, patch_container_screen_dynamic_state,
+    update_advancement_hover_fade, HudInventoryScreenBuild, InventoryHudLocalState,
+    InventorySlotCache,
 };
 mod recipe_book;
 use recipe_book::{

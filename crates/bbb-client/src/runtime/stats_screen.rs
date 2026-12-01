@@ -1,13 +1,182 @@
 use super::*;
 
-pub(super) fn sync_stats_screen_interaction(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StatsScreenModelKey {
+    level_generation: u64,
+    award_stats_packets: usize,
+    stats_tracked: usize,
+    last_award_stats_entry_count: usize,
+    values_len: usize,
+    identities_len: usize,
+    resource_generation: u64,
+    resources_loaded: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StatsItemRowEntry {
+    item_id: i32,
+    resource_id: String,
+    label: String,
+    raw_values: [Option<i32>; 6],
+    formatted_values: [Option<String>; 6],
+}
+
+/// Cached row model for `StatsScreen` keyed by stats revision and resource
+/// generation. Mirrors Vanilla `StatsScreen.onStatsUpdated` (`StatsScreen.java:100-121`)
+/// building lists on statistics arrival and sorting on column actions
+/// (`StatsScreen.java:315-337`).
+#[derive(Debug)]
+pub(crate) struct StatsScreenModel {
+    key: StatsScreenModelKey,
+    row_counts: [usize; 3],
+    general_rows: Vec<HudStatsRow>,
+    mob_rows: Vec<HudStatsRow>,
+    item_rows_base: Vec<StatsItemRowEntry>,
+}
+
+impl StatsScreenModel {
+    pub(crate) fn key_for_world(
+        world: &WorldStore,
+        item_runtime: Option<&NativeItemRuntime>,
+    ) -> StatsScreenModelKey {
+        let stats = world.client_stats();
+        let counters = world.counters();
+        StatsScreenModelKey {
+            level_generation: world.client_level_generation(),
+            award_stats_packets: counters.award_stats_packets,
+            stats_tracked: counters.stats_tracked,
+            last_award_stats_entry_count: counters.last_award_stats_entry_count,
+            values_len: stats.values.len(),
+            identities_len: stats.identities.len(),
+            resource_generation: item_runtime.map_or(0, NativeItemRuntime::resource_generation),
+            resources_loaded: item_runtime.is_some(),
+        }
+    }
+
+    pub(crate) fn matches_key(&self, key: StatsScreenModelKey) -> bool {
+        self.key == key
+    }
+
+    pub(crate) fn row_counts(&self) -> [usize; 3] {
+        self.row_counts
+    }
+
+    pub(crate) fn new(world: &WorldStore, item_runtime: Option<&NativeItemRuntime>) -> Self {
+        let key = Self::key_for_world(world, item_runtime);
+        let data = StatsScreenData::new(world, item_runtime);
+        let general_rows = build_all_stats_general_rows(&data, item_runtime);
+        let mob_rows = build_all_stats_mob_rows(&data, item_runtime);
+        let item_rows_base = build_all_stats_item_rows(&data, item_runtime);
+        let row_counts = [general_rows.len(), item_rows_base.len(), mob_rows.len()];
+        Self {
+            key,
+            row_counts,
+            general_rows,
+            mob_rows,
+            item_rows_base,
+        }
+    }
+
+    fn sorted_item_indices(&self, effective_sort: Option<(usize, i8)>) -> Vec<usize> {
+        let mut indices: Vec<usize> = (0..self.item_rows_base.len()).collect();
+        if let Some((column, order)) = effective_sort {
+            indices.sort_by(|&left_idx, &right_idx| {
+                let left = &self.item_rows_base[left_idx];
+                let right = &self.item_rows_base[right_idx];
+                let ordering = left.raw_values[column]
+                    .unwrap_or(-1)
+                    .cmp(&right.raw_values[column].unwrap_or(-1))
+                    .then_with(|| left.item_id.cmp(&right.item_id));
+                if order < 0 {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            });
+        }
+        indices
+    }
+}
+
+#[derive(Debug)]
+struct CachedSortedItemOrder {
+    model_ptr: usize,
+    effective_sort: Option<(usize, i8)>,
+    order: Vec<usize>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct StatsScreenHudCache {
+    model: Option<Arc<StatsScreenModel>>,
+    sorted_item_order: Option<CachedSortedItemOrder>,
+    #[cfg(test)]
+    pub(super) model_rebuilds: usize,
+    #[cfg(test)]
+    pub(super) item_sorts: usize,
+}
+
+impl StatsScreenHudCache {
+    fn resolve_model(
+        &mut self,
+        world: &WorldStore,
+        item_runtime: Option<&NativeItemRuntime>,
+        shared_model: Option<&Arc<StatsScreenModel>>,
+    ) -> Arc<StatsScreenModel> {
+        let key = StatsScreenModel::key_for_world(world, item_runtime);
+        if let Some(shared) = shared_model.filter(|model| model.matches_key(key)) {
+            if self
+                .model
+                .as_ref()
+                .is_none_or(|cached| !Arc::ptr_eq(cached, shared))
+            {
+                self.model = Some(Arc::clone(shared));
+                self.sorted_item_order = None;
+            }
+            return Arc::clone(shared);
+        }
+        if let Some(cached) = self.model.as_ref().filter(|model| model.matches_key(key)) {
+            return Arc::clone(cached);
+        }
+        #[cfg(test)]
+        {
+            self.model_rebuilds += 1;
+        }
+        let built = Arc::new(StatsScreenModel::new(world, item_runtime));
+        self.model = Some(Arc::clone(&built));
+        self.sorted_item_order = None;
+        built
+    }
+
+    fn item_order(
+        &mut self,
+        model: &Arc<StatsScreenModel>,
+        effective_sort: Option<(usize, i8)>,
+    ) -> &[usize] {
+        let model_ptr = Arc::as_ptr(model) as usize;
+        let cache_hit = self.sorted_item_order.as_ref().is_some_and(|cached| {
+            cached.model_ptr == model_ptr && cached.effective_sort == effective_sort
+        });
+        if !cache_hit {
+            #[cfg(test)]
+            {
+                self.item_sorts += 1;
+            }
+            let order = model.sorted_item_indices(effective_sort);
+            self.sorted_item_order = Some(CachedSortedItemOrder {
+                model_ptr,
+                effective_sort,
+                order,
+            });
+        }
+        &self.sorted_item_order.as_ref().unwrap().order
+    }
+}
+
+pub(super) fn sync_stats_screen_interaction_with_row_counts(
     stats: &mut StatsScreen,
-    world: &WorldStore,
-    item_runtime: Option<&NativeItemRuntime>,
+    row_counts: [usize; 3],
     surface_size: winit::dpi::PhysicalSize<u32>,
 ) {
-    let data = StatsScreenData::new(world, item_runtime);
-    let row_counts = data.row_counts();
     stats.sync_tab_row_counts(row_counts);
     let layout = StatsScreenLayout::new(stats, row_counts, surface_size);
     if layout.active_tab != stats.tab {
@@ -18,6 +187,18 @@ pub(super) fn sync_stats_screen_interaction(
     stats.keep_focus_visible(layout.viewport_height, layout.row_height);
 }
 
+#[cfg(test)]
+pub(super) fn sync_stats_screen_interaction(
+    stats: &mut StatsScreen,
+    world: &WorldStore,
+    item_runtime: Option<&NativeItemRuntime>,
+    surface_size: winit::dpi::PhysicalSize<u32>,
+) {
+    let model = StatsScreenModel::new(world, item_runtime);
+    sync_stats_screen_interaction_with_row_counts(stats, model.row_counts(), surface_size);
+}
+
+#[cfg(test)]
 pub(super) fn hud_stats_screen(
     stats: &StatsScreen,
     world: &WorldStore,
@@ -27,8 +208,34 @@ pub(super) fn hud_stats_screen(
     partial_tick: f32,
     surface_size: winit::dpi::PhysicalSize<u32>,
 ) -> HudStatsScreen {
-    let data = StatsScreenData::new(world, item_runtime);
-    let row_counts = data.row_counts();
+    let mut cache = StatsScreenHudCache::default();
+    hud_stats_screen_cached(
+        stats,
+        world,
+        item_runtime,
+        terrain_textures,
+        keybind_context,
+        partial_tick,
+        surface_size,
+        None,
+        &mut cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hud_stats_screen_cached(
+    stats: &StatsScreen,
+    world: &WorldStore,
+    item_runtime: Option<&NativeItemRuntime>,
+    terrain_textures: &TerrainTextureState,
+    keybind_context: ItemModelKeybindContext,
+    partial_tick: f32,
+    surface_size: winit::dpi::PhysicalSize<u32>,
+    shared_model: Option<&Arc<StatsScreenModel>>,
+    cache: &mut StatsScreenHudCache,
+) -> HudStatsScreen {
+    let model = cache.resolve_model(world, item_runtime, shared_model);
+    let row_counts = model.row_counts();
     let layout = StatsScreenLayout::new(stats, row_counts, surface_size);
     let StatsScreenLayout {
         active_tab,
@@ -48,25 +255,39 @@ pub(super) fn hud_stats_screen(
         Vec::new()
     } else {
         match active_tab {
-            0 => stats_general_rows(&data, item_runtime, scroll_row, visible_rows),
-            2 => stats_mob_rows(&data, item_runtime, scroll_row, visible_rows),
+            0 => model
+                .general_rows
+                .iter()
+                .skip(scroll_row)
+                .take(visible_rows)
+                .cloned()
+                .collect(),
+            2 => model
+                .mob_rows
+                .iter()
+                .skip(scroll_row)
+                .take(visible_rows)
+                .cloned()
+                .collect(),
             _ => Vec::new(),
         }
     };
-    let item_candidates = if !is_loading && active_tab == 1 {
-        stats_item_rows(stats.item_effective_sort, &data, item_runtime)
+    let item_order: &[usize] = if !is_loading && active_tab == 1 {
+        cache.item_order(&model, stats.item_effective_sort)
     } else {
-        Vec::new()
+        &[]
     };
-    let item_rows = if item_candidates.is_empty() || visible_rows == 0 {
+    let item_rows = if item_order.is_empty() || visible_rows == 0 {
         Vec::new()
     } else {
         let item_models = HudItemModelContext::new(world, item_runtime);
-        item_candidates
+        let team_color = world.local_player_team_color_rgb();
+        item_order
             .iter()
             .skip(scroll_row)
             .take(visible_rows)
-            .map(|candidate| {
+            .map(|&entry_index| {
+                let candidate = &model.item_rows_base[entry_index];
                 let stack = ItemStackSummary {
                     item_id: Some(candidate.item_id),
                     count: 1,
@@ -78,15 +299,13 @@ pub(super) fn hud_stats_screen(
                         keybind: keybind_context,
                         ..HudItemSlotState::default()
                     },
-                    world.local_player_team_color_rgb(),
+                    team_color,
                 );
                 HudStatsItemRow {
                     item_id: candidate.item_id,
-                    resource_id: candidate.resource_id.to_owned(),
-                    label: stats_item_label(item_runtime, candidate.resource_id),
-                    values: candidate
-                        .raw_values
-                        .map(|value| value.map(format_grouped_integer)),
+                    resource_id: candidate.resource_id.clone(),
+                    label: candidate.label.clone(),
+                    values: candidate.formatted_values.clone(),
                     icon: projection
                         .as_ref()
                         .and_then(|projection| projection.icon(partial_tick)),
@@ -110,8 +329,8 @@ pub(super) fn hud_stats_screen(
     let item_tooltip_text = if active_tab == 1 {
         stats
             .hovered_item_row(surface_size, scroll_amount)
-            .and_then(|row| item_candidates.get(row))
-            .map(|row| stats_item_label(item_runtime, row.resource_id))
+            .and_then(|row| item_order.get(row))
+            .map(|&entry_index| model.item_rows_base[entry_index].label.clone())
             .or_else(|| item_hovered_column.map(|column| item_column_labels[column].clone()))
     } else {
         None
@@ -701,21 +920,11 @@ impl<'a> StatsScreenData<'a> {
         }
         resources.into_iter().collect()
     }
-
-    fn row_counts(&self) -> [usize; 3] {
-        [
-            bbb_protocol::stat_types::VANILLA_CUSTOM_STATS.len(),
-            self.items.len(),
-            self.mob_resources().len(),
-        ]
-    }
 }
 
-fn stats_general_rows(
+fn build_all_stats_general_rows(
     data: &StatsScreenData<'_>,
     item_runtime: Option<&NativeItemRuntime>,
-    scroll_row: usize,
-    visible_rows: usize,
 ) -> Vec<HudStatsRow> {
     let mut rows = bbb_protocol::stat_types::VANILLA_CUSTOM_STATS
         .iter()
@@ -729,8 +938,6 @@ fn stats_general_rows(
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.0.cmp(&right.0));
     rows.into_iter()
-        .skip(scroll_row)
-        .take(visible_rows)
         .map(|(label, entry)| HudStatsRow {
             label,
             value: format_vanilla_stat_value(
@@ -742,11 +949,9 @@ fn stats_general_rows(
         .collect()
 }
 
-fn stats_mob_rows(
+fn build_all_stats_mob_rows(
     data: &StatsScreenData<'_>,
     item_runtime: Option<&NativeItemRuntime>,
-    scroll_row: usize,
-    visible_rows: usize,
 ) -> Vec<HudStatsRow> {
     let mut rows = data
         .mob_resources()
@@ -758,8 +963,6 @@ fn stats_mob_rows(
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.0.cmp(&right.0));
     rows.into_iter()
-        .skip(scroll_row)
-        .take(visible_rows)
         .map(|(name, resource)| {
             let kills = data.amount("minecraft:killed", resource);
             let killed_by = data.amount("minecraft:killed_by", resource);
@@ -802,17 +1005,10 @@ fn stats_mob_rows(
         .collect()
 }
 
-struct StatsItemRowCandidate<'a> {
-    item_id: i32,
-    resource_id: &'a str,
-    raw_values: [Option<i32>; 6],
-}
-
-fn stats_item_rows<'a>(
-    effective_sort: Option<(usize, i8)>,
-    data: &StatsScreenData<'a>,
+fn build_all_stats_item_rows(
+    data: &StatsScreenData<'_>,
     item_runtime: Option<&NativeItemRuntime>,
-) -> Vec<StatsItemRowCandidate<'a>> {
+) -> Vec<StatsItemRowEntry> {
     let mut rows = data
         .items
         .iter()
@@ -827,27 +1023,16 @@ fn stats_item_rows<'a>(
                     Some(data.amount(STATS_ITEM_COLUMN_TYPES[column], resource_id))
                 }
             });
-            StatsItemRowCandidate {
+            StatsItemRowEntry {
                 item_id,
-                resource_id,
+                resource_id: resource_id.to_owned(),
+                label: stats_item_label(item_runtime, resource_id),
                 raw_values,
+                formatted_values: raw_values.map(|value| value.map(format_grouped_integer)),
             }
         })
         .collect::<Vec<_>>();
     rows.sort_by_key(|candidate| candidate.item_id);
-    if let Some((column, order)) = effective_sort {
-        rows.sort_by(|left, right| {
-            let ordering = left.raw_values[column]
-                .unwrap_or(-1)
-                .cmp(&right.raw_values[column].unwrap_or(-1))
-                .then_with(|| left.item_id.cmp(&right.item_id));
-            if order < 0 {
-                ordering.reverse()
-            } else {
-                ordering
-            }
-        });
-    }
     rows
 }
 
@@ -997,4 +1182,120 @@ fn format_grouped_integer(value: i32) -> String {
         grouped.push_str(std::str::from_utf8(chunk).expect("decimal digits are valid UTF-8"));
     }
     grouped
+}
+
+#[cfg(test)]
+mod stats_cache_tests {
+    use super::*;
+    use bbb_protocol::item_types::vanilla_item_type_for_resource_id;
+    use bbb_protocol::packets::{AwardStats, StatUpdate};
+    use bbb_protocol::stat_types::VANILLA_STAT_TYPE_ITEM_USED_ID;
+
+    #[test]
+    fn stats_screen_cache_shares_model_and_resorts_only_when_sort_or_stats_change() {
+        let mut world = WorldStore::new();
+        let stone_id = vanilla_item_type_for_resource_id("minecraft:stone")
+            .unwrap()
+            .id;
+        let diamond_id = vanilla_item_type_for_resource_id("minecraft:diamond")
+            .unwrap()
+            .id;
+        world.apply_award_stats(AwardStats {
+            stats: vec![
+                StatUpdate {
+                    stat_type_id: VANILLA_STAT_TYPE_ITEM_USED_ID,
+                    value_id: stone_id,
+                    amount: 5,
+                },
+                StatUpdate {
+                    stat_type_id: VANILLA_STAT_TYPE_ITEM_USED_ID,
+                    value_id: diamond_id,
+                    amount: 20,
+                },
+            ],
+        });
+
+        let shared = Arc::new(StatsScreenModel::new(&world, None));
+        let mut cache = StatsScreenHudCache::default();
+        let terrain = TerrainTextureState::default();
+        let surface = winit::dpi::PhysicalSize::new(640, 360);
+        let mut stats = StatsScreen::default();
+        stats.loading = false;
+        stats.tab = 1;
+        stats.item_effective_sort = Some((3, -1));
+
+        let first = hud_stats_screen_cached(
+            &stats,
+            &world,
+            None,
+            &terrain,
+            ItemModelKeybindContext::default(),
+            0.0,
+            surface,
+            Some(&shared),
+            &mut cache,
+        );
+        assert_eq!(cache.model_rebuilds, 0);
+        assert_eq!(cache.item_sorts, 1);
+        assert_eq!(first.item_rows.len(), 2);
+        assert_eq!(first.item_rows[0].item_id, diamond_id);
+
+        // Moving cursor or advancing partial_tick reuses both the shared model and sorted order.
+        stats.cursor_position = Some((120, 140));
+        let second = hud_stats_screen_cached(
+            &stats,
+            &world,
+            None,
+            &terrain,
+            ItemModelKeybindContext::default(),
+            0.5,
+            surface,
+            Some(&shared),
+            &mut cache,
+        );
+        assert_eq!(cache.model_rebuilds, 0);
+        assert_eq!(cache.item_sorts, 1);
+        assert_eq!(second.item_rows[0].item_id, diamond_id);
+
+        // Changing sort order triggers a single item re-sort without rebuilding the row model.
+        stats.item_effective_sort = Some((3, 1));
+        let ascending = hud_stats_screen_cached(
+            &stats,
+            &world,
+            None,
+            &terrain,
+            ItemModelKeybindContext::default(),
+            0.75,
+            surface,
+            Some(&shared),
+            &mut cache,
+        );
+        assert_eq!(cache.model_rebuilds, 0);
+        assert_eq!(cache.item_sorts, 2);
+        assert_eq!(ascending.item_rows[0].item_id, stone_id);
+
+        // Receiving a new AwardStats packet invalidates the cached model.
+        world.apply_award_stats(AwardStats {
+            stats: vec![StatUpdate {
+                stat_type_id: VANILLA_STAT_TYPE_ITEM_USED_ID,
+                value_id: stone_id,
+                amount: 99,
+            }],
+        });
+        let updated = hud_stats_screen_cached(
+            &stats,
+            &world,
+            None,
+            &terrain,
+            ItemModelKeybindContext::default(),
+            0.0,
+            surface,
+            Some(&shared),
+            &mut cache,
+        );
+        assert_eq!(cache.model_rebuilds, 1);
+        assert_eq!(cache.item_sorts, 3);
+        assert_eq!(updated.item_rows[0].item_id, diamond_id);
+        assert_eq!(updated.item_rows[1].item_id, stone_id);
+    }
 }

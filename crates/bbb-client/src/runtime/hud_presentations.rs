@@ -81,6 +81,13 @@ pub(crate) struct HudRenderRuntime {
     last_bubble_pop_sound_played: i32,
     pub(super) smithing_screen: smithing_screen::SmithingScreenRuntime,
     pub(super) chat_scroll_page: Option<bbb_client_render::HudChatScrollPage>,
+    pub(super) stats_screen_cache: super::stats_screen::StatsScreenHudCache,
+    pub(super) inventory_slot_cache: InventorySlotCache,
+    container_screen_cache: Option<CachedContainerScreenState>,
+    #[cfg(test)]
+    pub(super) container_full_rebuilds: usize,
+    #[cfg(test)]
+    pub(super) container_fast_patches: usize,
 }
 
 #[derive(Debug, Default)]
@@ -141,6 +148,60 @@ pub(super) struct HudStaticUiCacheKey {
     pub(super) resources_loaded: bool,
     pub(super) gui_surface_size: PhysicalSize<u32>,
     pub(super) hud_cursor_position: Option<(i32, i32)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ContainerScreenBaseKey {
+    pub(super) world_revision: u64,
+    pub(super) client_tick_index: u64,
+    pub(super) level_generation: u64,
+    pub(super) resource_generation: u64,
+    pub(super) resources_loaded: bool,
+    pub(super) terrain_textures_epoch: u64,
+    pub(super) gui_surface_size: PhysicalSize<u32>,
+    pub(super) dialog_screen_revision: u64,
+    pub(super) background: InventoryScreenBackground,
+    pub(super) hovered_slot_id: Option<i16>,
+    pub(super) has_carried_item: bool,
+    pub(super) has_cursor_position: bool,
+    pub(super) recipe_book_open: bool,
+    pub(super) recipe_book_button_hovered: bool,
+    pub(super) widget_cursor_position: Option<(i32, i32)>,
+    pub(super) base_partial_tick_bits: Option<u32>,
+    pub(super) stonecutter_recipe_scroll_row: i32,
+    pub(super) beacon_effect_selection: (Option<i32>, Option<i32>),
+    pub(super) loom_pattern_scroll_row: i32,
+    pub(super) loom_selected_pattern_index: Option<i32>,
+    pub(super) anvil_rename_text: String,
+    pub(super) anvil_rename_field: Option<crate::input::TextField>,
+    pub(super) recipe_book_search: RecipeBookSearchHudState,
+    pub(super) recipe_book_tabs: RecipeBookTabSelectionHudState,
+    pub(super) recipe_book_pages: RecipeBookPageHudState,
+    pub(super) recipe_book_presentation: RecipeBookPresentationHudState,
+    pub(super) recipe_book_overlay: Option<RecipeBookOverlayHudState>,
+    pub(super) recipe_book_overlay_recipe_ids: Vec<i32>,
+    pub(super) merchant_focused_trade_row: Option<i32>,
+    pub(super) quick_craft_button_num: Option<i8>,
+    pub(super) quick_craft_slots: Vec<i16>,
+    pub(super) shift_down: bool,
+    pub(super) keybind_context: ItemModelKeybindContext,
+    pub(super) advanced_item_tooltips: bool,
+    pub(super) item_inspector: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ContainerScreenDynamicKey {
+    pub(super) partial_tick_bits: Option<u32>,
+    pub(super) carried_cursor: Option<(i32, i32)>,
+    pub(super) preview_cursor: Option<(i32, i32)>,
+}
+
+#[derive(Debug)]
+struct CachedContainerScreenState {
+    base_key: ContainerScreenBaseKey,
+    dynamic_key: ContainerScreenDynamicKey,
+    build: HudInventoryScreenBuild,
+    bundle_tooltip: Option<bbb_client_render::HudBundleTooltip>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -536,6 +597,94 @@ impl HudRenderRuntime {
         let built = project(self);
         self.static_ui_cache_key = Some(key);
         RendererFrameUpdate::Replace(built)
+    }
+
+    pub(super) fn clear_container_screen_cache(&mut self) {
+        self.container_screen_cache = None;
+    }
+
+    pub(super) fn container_screen_update(
+        &mut self,
+        base_key: ContainerScreenBaseKey,
+        dynamic_key: ContainerScreenDynamicKey,
+        patch_dynamic: impl FnOnce(
+            &mut HudInventoryScreenBuild,
+            &mut Option<bbb_client_render::HudBundleTooltip>,
+            Option<(i32, i32)>,
+        ),
+        build_full: impl FnOnce(
+            &mut Self,
+        ) -> Option<(
+            HudInventoryScreenBuild,
+            Option<bbb_client_render::HudBundleTooltip>,
+        )>,
+    ) -> (
+        RendererFrameUpdate<Box<super::render_extract::HudScreensFrame>>,
+        Option<bool>,
+    ) {
+        self.screens_cache_key = None;
+        self.last_actual_pause_menu = None;
+        if let Some(cached) = self.container_screen_cache.as_mut() {
+            if cached.base_key == base_key {
+                if cached.dynamic_key == dynamic_key {
+                    return (RendererFrameUpdate::Unchanged, None);
+                }
+                let prev_carried = cached.dynamic_key.carried_cursor;
+                patch_dynamic(&mut cached.build, &mut cached.bundle_tooltip, prev_carried);
+                cached.dynamic_key = dynamic_key;
+                let screen = cached.build.screen.clone();
+                let bundle_tooltip = cached.bundle_tooltip.clone();
+                self.last_inventory_screen = Some(screen.clone());
+                #[cfg(test)]
+                {
+                    self.container_fast_patches += 1;
+                }
+                return (
+                    RendererFrameUpdate::Replace(Box::new(super::render_extract::HudScreensFrame {
+                        hud_inventory_screen: Some(screen),
+                        hud_inventory_bundle_tooltip: bundle_tooltip,
+                        hud_screen_present: true,
+                        hud_ingame_ui_present: true,
+                        hud_screen_blur: false,
+                        ..Default::default()
+                    })),
+                    None,
+                );
+            }
+        }
+        #[cfg(test)]
+        {
+            self.container_full_rebuilds += 1;
+        }
+        let Some((build, bundle_tooltip)) = build_full(self) else {
+            self.container_screen_cache = None;
+            self.last_inventory_screen = None;
+            return (
+                RendererFrameUpdate::Replace(Box::new(
+                    super::render_extract::HudScreensFrame::default(),
+                )),
+                None,
+            );
+        };
+        let screen = build.screen.clone();
+        self.last_inventory_screen = Some(screen.clone());
+        self.container_screen_cache = Some(CachedContainerScreenState {
+            base_key,
+            dynamic_key,
+            build,
+            bundle_tooltip: bundle_tooltip.clone(),
+        });
+        (
+            RendererFrameUpdate::Replace(Box::new(super::render_extract::HudScreensFrame {
+                hud_inventory_screen: Some(screen),
+                hud_inventory_bundle_tooltip: bundle_tooltip,
+                hud_screen_present: true,
+                hud_ingame_ui_present: true,
+                hud_screen_blur: false,
+                ..Default::default()
+            })),
+            None,
+        )
     }
 
     pub(super) fn screens_update(
@@ -1164,5 +1313,122 @@ mod tests {
             .unwrap();
         assert_eq!(restyled.highlight_ticks, 40);
         assert_eq!(restyled.runs[0].visual.color, Some(0x55FFFF));
+    }
+
+    #[test]
+    fn container_screen_update_skips_unchanged_and_fast_patches_dynamic_frames() {
+        let mut runtime = HudRenderRuntime::default();
+        let base_key = ContainerScreenBaseKey {
+            world_revision: 1,
+            client_tick_index: 10,
+            level_generation: 1,
+            resource_generation: 0,
+            resources_loaded: false,
+            terrain_textures_epoch: 0,
+            gui_surface_size: PhysicalSize::new(640, 360),
+            dialog_screen_revision: 0,
+            background: InventoryScreenBackground::EnchantmentTable,
+            hovered_slot_id: Some(0),
+            has_carried_item: false,
+            has_cursor_position: true,
+            recipe_book_open: false,
+            recipe_book_button_hovered: false,
+            widget_cursor_position: None,
+            base_partial_tick_bits: None,
+            stonecutter_recipe_scroll_row: 0,
+            beacon_effect_selection: (None, None),
+            loom_pattern_scroll_row: 0,
+            loom_selected_pattern_index: None,
+            anvil_rename_text: String::new(),
+            anvil_rename_field: None,
+            recipe_book_search: RecipeBookSearchHudState::default(),
+            recipe_book_tabs: RecipeBookTabSelectionHudState::default(),
+            recipe_book_pages: RecipeBookPageHudState::default(),
+            recipe_book_presentation: RecipeBookPresentationHudState::default(),
+            recipe_book_overlay: None,
+            recipe_book_overlay_recipe_ids: Vec::new(),
+            merchant_focused_trade_row: None,
+            quick_craft_button_num: None,
+            quick_craft_slots: Vec::new(),
+            shift_down: false,
+            keybind_context: ItemModelKeybindContext::default(),
+            advanced_item_tooltips: false,
+            item_inspector: false,
+        };
+        let dyn_a = ContainerScreenDynamicKey {
+            partial_tick_bits: Some(0.0_f32.to_bits()),
+            carried_cursor: None,
+            preview_cursor: None,
+        };
+        let make_build = || HudInventoryScreenBuild {
+            screen: HudInventoryScreen {
+                width: 176,
+                height: 166,
+                background_layers: Vec::new(),
+                foreground_layers: Vec::new(),
+                fill_layers: Vec::new(),
+                slots: Vec::new(),
+                floating_items: Vec::new(),
+                foreground_items: Vec::new(),
+                ghost_items: Vec::new(),
+                entity_previews: Vec::new(),
+                map_previews: Vec::new(),
+                banner_pattern_previews: Vec::new(),
+                text_labels: Vec::new(),
+                scroll_area: None,
+                preedit_overlay: None,
+                hovered_slot_id: Some(0),
+                tooltip: None,
+            },
+            background: InventoryScreenBackground::EnchantmentTable,
+            main_offset_x: 0,
+            carried_floating_index: None,
+            carried_remainder_label_index: None,
+            had_cooldowns: false,
+        };
+
+        let (first, _) = runtime.container_screen_update(
+            base_key.clone(),
+            dyn_a,
+            |_, _, _| panic!("first frame must build"),
+            |_| Some((make_build(), None)),
+        );
+        assert!(matches!(first, RendererFrameUpdate::Replace(_)));
+        assert_eq!(runtime.container_full_rebuilds, 1);
+        assert_eq!(runtime.container_fast_patches, 0);
+
+        // Identical base + dynamic key returns Unchanged without rebuilding or patching.
+        let (same, _) = runtime.container_screen_update(
+            base_key.clone(),
+            dyn_a,
+            |_, _, _| panic!("unchanged frame must not patch"),
+            |_| panic!("unchanged frame must not rebuild"),
+        );
+        assert!(matches!(same, RendererFrameUpdate::Unchanged));
+        assert_eq!(runtime.container_full_rebuilds, 1);
+        assert_eq!(runtime.container_fast_patches, 0);
+
+        // Between-tick partial_tick change runs fast patch without full rebuild.
+        let dyn_b = ContainerScreenDynamicKey {
+            partial_tick_bits: Some(0.5_f32.to_bits()),
+            carried_cursor: None,
+            preview_cursor: None,
+        };
+        let (patched, _) = runtime.container_screen_update(
+            base_key,
+            dyn_b,
+            |build, _, _| {
+                build.screen.width = 177;
+            },
+            |_| panic!("dynamic-only frame must not full rebuild"),
+        );
+        match patched {
+            RendererFrameUpdate::Replace(frame) => {
+                assert_eq!(frame.hud_inventory_screen.unwrap().width, 177);
+            }
+            RendererFrameUpdate::Unchanged => panic!("expected dynamic replacement"),
+        }
+        assert_eq!(runtime.container_full_rebuilds, 1);
+        assert_eq!(runtime.container_fast_patches, 1);
     }
 }
