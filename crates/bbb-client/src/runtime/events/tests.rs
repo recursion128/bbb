@@ -500,6 +500,7 @@ impl crate::audio_runtime::AudioEventSink for RecordingAudioSink {
         listener: Option<bbb_client_audio::AudioListenerState>,
         entity_position: &dyn Fn(i32) -> Option<[f64; 3]>,
         tickable_sounds: &[bbb_client_world::TickableEntitySoundState],
+        elapsed_ticks: u32,
     ) {
         let entity_ids: std::collections::BTreeSet<_> = self
             .commands
@@ -524,6 +525,7 @@ impl crate::audio_runtime::AudioEventSink for RecordingAudioSink {
                 })
                 .collect(),
             tickable_sounds: Vec::new(),
+            elapsed_ticks,
         };
         let resolver = AudioCommandResolver::with_jukebox_registry(
             &self.catalog,

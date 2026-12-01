@@ -1581,7 +1581,9 @@ impl WebAudioRuntime {
         let ready = self
             .scheduler
             .step_entity_and_delayed_voices(command, |_| Ok(()))?;
-        let ready_directional = self.scheduler.advance_delayed_directional_sounds();
+        let ready_directional = self
+            .scheduler
+            .advance_delayed_directional_sounds(command.elapsed_ticks);
         self.expire_stale_pending_sounds();
         for cmd in ready {
             self.play_positioned_sound_now(&cmd)?;
@@ -2419,6 +2421,7 @@ mod tests {
                     channel_gain: 0.9,
                     playback_rate: 1.5,
                 }],
+                elapsed_ticks: 1,
             })
             .unwrap();
         assert_eq!(runtime.scheduler.playing[1].position, [4.0, 5.0, 6.0]);
@@ -2439,6 +2442,7 @@ mod tests {
                 listener: None,
                 entities: Vec::new(),
                 tickable_sounds: Vec::new(),
+                elapsed_ticks: 1,
             })
             .unwrap();
         assert!(!runtime.scheduler.playing[1].handle.is_active());

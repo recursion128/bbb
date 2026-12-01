@@ -351,14 +351,18 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
 
     pub(crate) fn advance_delayed_directional_sounds(
         &mut self,
+        elapsed_ticks: u32,
     ) -> Vec<crate::PlayDirectionalSoundCommand> {
+        if elapsed_ticks == 0 {
+            return Vec::new();
+        }
         let mut ready = Vec::new();
         let mut pending = Vec::with_capacity(self.delayed_directional.len());
         for mut sound in self.delayed_directional.drain(..) {
-            if sound.remaining_ticks <= 1 {
+            if sound.remaining_ticks <= elapsed_ticks {
                 ready.push(sound.command);
             } else {
-                sound.remaining_ticks -= 1;
+                sound.remaining_ticks -= elapsed_ticks;
                 pending.push(sound);
             }
         }
@@ -461,7 +465,9 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
         command: &TickEntitySoundPositionsCommand,
         mut pre_tick_voice: impl FnMut(&mut H) -> anyhow::Result<()>,
     ) -> anyhow::Result<Vec<PlayPositionedSoundCommand>> {
-        self.tick_count = self.tick_count.saturating_add(1);
+        self.tick_count = self
+            .tick_count
+            .saturating_add(u64::from(command.elapsed_ticks));
         let has_entity_voices = self.playing.iter().any(|sound| sound.entity_id.is_some());
         if has_entity_voices {
             self.scratch_entity_positions.clear();
@@ -517,6 +523,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
         self.retain_active_sounds();
         Ok(advance_delayed_positioned_sounds(
             &mut self.delayed_positioned,
+            command.elapsed_ticks,
         ))
     }
 }
@@ -559,14 +566,18 @@ pub(crate) fn delayed_positioned_sound_for_command(
 
 pub(crate) fn advance_delayed_positioned_sounds(
     delayed: &mut Vec<DelayedPositionedSound>,
+    elapsed_ticks: u32,
 ) -> Vec<PlayPositionedSoundCommand> {
+    if elapsed_ticks == 0 {
+        return Vec::new();
+    }
     let mut ready = Vec::new();
     let mut pending = Vec::with_capacity(delayed.len());
     for mut sound in delayed.drain(..) {
-        if sound.remaining_ticks <= 1 {
+        if sound.remaining_ticks <= elapsed_ticks {
             ready.push(sound.command);
         } else {
-            sound.remaining_ticks -= 1;
+            sound.remaining_ticks -= elapsed_ticks;
             pending.push(sound);
         }
     }
@@ -965,10 +976,11 @@ mod tests {
             command: command.clone(),
             remaining_ticks: 2,
         }];
-        assert!(advance_delayed_positioned_sounds(&mut delayed).is_empty());
+        assert!(advance_delayed_positioned_sounds(&mut delayed, 0).is_empty());
+        assert!(advance_delayed_positioned_sounds(&mut delayed, 1).is_empty());
         assert_eq!(delayed.len(), 1);
         assert_eq!(
-            advance_delayed_positioned_sounds(&mut delayed),
+            advance_delayed_positioned_sounds(&mut delayed, 1),
             vec![command]
         );
         assert!(delayed.is_empty());
@@ -1347,8 +1359,9 @@ mod tests {
         };
         assert!(scheduler.enqueue_if_delayed_directional(&cmd));
 
-        assert!(scheduler.advance_delayed_directional_sounds().is_empty());
-        let due = scheduler.advance_delayed_directional_sounds();
+        assert!(scheduler.advance_delayed_directional_sounds(0).is_empty());
+        assert!(scheduler.advance_delayed_directional_sounds(1).is_empty());
+        let due = scheduler.advance_delayed_directional_sounds(1);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].direction_offset, [3.0, 4.0, -5.0]);
 
@@ -1393,11 +1406,110 @@ mod tests {
                     }),
                     entities: Vec::new(),
                     tickable_sounds: Vec::new(),
+                    elapsed_ticks: 0,
                 },
                 |_| Ok(()),
             )
             .unwrap();
         assert_eq!(scheduler.playing[0].position, [28.0, 74.0, -7.0]);
         assert_eq!(scheduler.playing[0].handle.position, [28.0, 74.0, -7.0]);
+        assert_eq!(scheduler.tick_count, 0);
+    }
+
+    #[test]
+    fn zero_tick_steps_update_entity_positions_without_advancing_delayed_firework_sound() {
+        let mut scheduler =
+            VoiceScheduler::<MockVoiceHandle>::new(AudioChannelLimits::from_mono_sources(256));
+        let command = PlayPositionedSoundCommand {
+            sound: test_resolved_sound("minecraft:entity.firework_rocket.blast"),
+            category: AudioCategory::Ambient,
+            position: [40.0, 0.0, 0.0],
+            packet_volume: 1.0,
+            packet_pitch: 1.0,
+            gain: 1.0,
+            channel_gain: 1.0,
+            playback_rate: 1.0,
+            seed: 7,
+            fixed_range: None,
+            distance_delay: true,
+        };
+        let delayed = delayed_positioned_sound_for_command(&command, [0.0, 0.0, 0.0])
+            .expect("40-block firework must delay by 20 ticks");
+        assert_eq!(delayed.remaining_ticks, 20);
+        scheduler.delayed_positioned.push(delayed);
+        let entity_sound = test_resolved_sound("minecraft:entity.zombie.ambient");
+        scheduler.push_voice(
+            &entity_sound,
+            AudioCategory::Hostile,
+            Some(42),
+            [1.0, 2.0, 3.0],
+            None,
+            MockVoiceHandle {
+                active: true,
+                streaming: false,
+                volume: 1.0,
+                rate: 1.0,
+                position: [1.0, 2.0, 3.0],
+            },
+            false,
+            false,
+            false,
+            1.0,
+            1.0,
+        );
+
+        // 60 zero-tick simulation steps (e.g. mouse movement) still track the entity voice
+        // without advancing tick_count or triggering the 20-tick delayed firework early.
+        for step in 0..60 {
+            let ready = scheduler
+                .step_entity_and_delayed_voices(
+                    &TickEntitySoundPositionsCommand {
+                        listener: None,
+                        entities: vec![EntitySoundPosition {
+                            entity_id: 42,
+                            position: [step as f64, 2.0, 3.0],
+                        }],
+                        tickable_sounds: Vec::new(),
+                        elapsed_ticks: 0,
+                    },
+                    |_| Ok(()),
+                )
+                .unwrap();
+            assert!(ready.is_empty());
+        }
+        assert_eq!(scheduler.tick_count, 0);
+        assert_eq!(scheduler.delayed_positioned[0].remaining_ticks, 20);
+        assert_eq!(scheduler.playing[0].position, [59.0, 2.0, 3.0]);
+
+        // Once the entity becomes silent (omitted from entities), its bound voice stops immediately.
+        let ready = scheduler
+            .step_entity_and_delayed_voices(
+                &TickEntitySoundPositionsCommand {
+                    listener: None,
+                    entities: Vec::new(),
+                    tickable_sounds: Vec::new(),
+                    elapsed_ticks: 19,
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(ready.is_empty());
+        assert!(!scheduler.playing[0].handle.active);
+        assert_eq!(scheduler.delayed_positioned[0].remaining_ticks, 1);
+
+        // The 20th real client tick triggers the firework blast.
+        let ready = scheduler
+            .step_entity_and_delayed_voices(
+                &TickEntitySoundPositionsCommand {
+                    listener: None,
+                    entities: Vec::new(),
+                    tickable_sounds: Vec::new(),
+                    elapsed_ticks: 1,
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(ready, vec![command]);
+        assert_eq!(scheduler.tick_count, 20);
     }
 }

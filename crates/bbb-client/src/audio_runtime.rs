@@ -155,6 +155,7 @@ pub(crate) trait AudioEventSink {
         listener: Option<AudioListenerState>,
         entity_position: &dyn Fn(i32) -> Option<[f64; 3]>,
         tickable_sounds: &[bbb_client_world::TickableEntitySoundState],
+        elapsed_ticks: u32,
     );
 }
 
@@ -744,6 +745,7 @@ impl AudioEventSink for NativeAudioRuntime {
         listener: Option<AudioListenerState>,
         entity_position: &dyn Fn(i32) -> Option<[f64; 3]>,
         tickable_sounds: &[bbb_client_world::TickableEntitySoundState],
+        elapsed_ticks: u32,
     ) {
         self.scratch_next_tickable_sounds.clear();
         self.scratch_tick_updates.clear();
@@ -843,6 +845,7 @@ impl AudioEventSink for NativeAudioRuntime {
             listener,
             entities: std::mem::take(&mut self.scratch_tick_entities),
             tickable_sounds: std::mem::take(&mut self.scratch_tick_updates),
+            elapsed_ticks,
         });
         let _ = self.submit_command(&command);
         if let AudioCommand::TickEntitySoundPositions(mut tick_cmd) = command {

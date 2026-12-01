@@ -101,6 +101,7 @@ impl AudioEventSink for RecordingAudioSink {
         _listener: Option<bbb_client_audio::AudioListenerState>,
         _entity_position: &dyn Fn(i32) -> Option<[f64; 3]>,
         _tickable_sounds: &[bbb_client_world::TickableEntitySoundState],
+        _elapsed_ticks: u32,
     ) {
     }
 }

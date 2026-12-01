@@ -806,6 +806,7 @@ pub(crate) fn advance_simulation(
             ),
             &|entity_id| audio_entity_position_from_world(world, entity_id),
             &world.tickable_entity_sounds(),
+            advanced_ticks,
         );
     }
     sound_profile_duration =

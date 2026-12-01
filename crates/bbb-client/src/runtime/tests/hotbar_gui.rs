@@ -41,6 +41,34 @@ fn audio_scene_tracks_listener_and_selected_entity_positions() {
         Some([1.0, 2.0, 3.0])
     );
 
+    // Vanilla `EntityBoundSoundInstance.canPlaySound` (`EntityBoundSoundInstance.java:24-26`):
+    // once the server marks the entity silent, entity-bound sound updates drop its position so
+    // any active bound voice stops on the next sound tick.
+    let silent_data_id = bbb_client_world::vanilla_entity_metadata_entity_accessors()
+        .expect("vanilla entity accessors")
+        .silent_data_id;
+    assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+        id: 123,
+        values: vec![bbb_protocol::packets::EntityDataValue {
+            data_id: silent_data_id,
+            serializer_id: bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BOOLEAN_ID,
+            value: bbb_protocol::packets::EntityDataValueKind::Boolean(true),
+        }],
+    }));
+    assert!(audio_entity_position_from_world(&world, 123).is_none());
+    assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+        id: 123,
+        values: vec![bbb_protocol::packets::EntityDataValue {
+            data_id: silent_data_id,
+            serializer_id: bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BOOLEAN_ID,
+            value: bbb_protocol::packets::EntityDataValueKind::Boolean(false),
+        }],
+    }));
+    assert_eq!(
+        audio_entity_position_from_world(&world, 123),
+        Some([1.0, 2.0, 3.0])
+    );
+
     let sneaking_pose = LocalPlayerPoseState {
         sneaking: true,
         ..local_player_pose([10.0, 64.0, -5.0], 90.0, -10.0)

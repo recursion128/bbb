@@ -129,6 +129,14 @@ pub struct TickEntitySoundPositionsCommand {
     pub entities: Vec<EntitySoundPosition>,
     #[serde(default)]
     pub tickable_sounds: Vec<TickableEntitySoundUpdate>,
+    /// Client ticks elapsed in this simulation step (`SoundEngine.java:229-230,286-299`).
+    /// Zero-tick steps still update listener/entity positions without advancing delayed sounds.
+    #[serde(default = "default_one")]
+    pub elapsed_ticks: u32,
+}
+
+fn default_one() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1094,6 +1094,11 @@ impl WorldStore {
         self.entities.transform_state(id)
     }
 
+    /// Vanilla `Entity.isSilent` (`EntityBoundSoundInstance.java:24-26`).
+    pub fn entity_is_silent(&self, id: i32) -> Option<bool> {
+        self.entities.is_silent(id)
+    }
+
     /// Vanilla client-owned `Player.sleepCounter` for one exact player entity.
     /// Non-player and absent ids return `None`.
     pub fn player_sleep_counter(&self, id: i32) -> Option<i32> {

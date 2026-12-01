@@ -1298,7 +1298,9 @@ impl NativeAudioRuntime {
         let ready_delayed = self
             .scheduler
             .step_entity_and_delayed_voices(command, |handle| handle.update_stream())?;
-        let ready_directional = self.scheduler.advance_delayed_directional_sounds();
+        let ready_directional = self
+            .scheduler
+            .advance_delayed_directional_sounds(command.elapsed_ticks);
         for delayed_command in ready_delayed {
             self.play_positioned_sound_now(&delayed_command)?;
         }
@@ -1874,6 +1876,7 @@ mod tests {
             listener: None,
             entities: Vec::new(),
             tickable_sounds: Vec::new(),
+            elapsed_ticks: 1,
         };
         for expected_tick in 1..MINIMUM_SOURCE_LIFETIME_TICKS {
             runtime.tick_entity_sound_positions(&empty_tick).unwrap();

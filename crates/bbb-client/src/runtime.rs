@@ -772,7 +772,13 @@ pub(crate) fn monotonic_millis() -> u64 {
     (START.get_or_init(Instant::now).clock_elapsed().as_millis() as u64).saturating_add(1)
 }
 
+/// Vanilla `EntityBoundSoundInstance.canPlaySound` / `SoundEngine.tickInGameSound`
+/// (`EntityBoundSoundInstance.java:24-26`, `SoundEngine.java:234-237`):
+/// active entity-bound voices stop once their entity becomes silent or leaves the level.
 fn audio_entity_position_from_world(world: &WorldStore, entity_id: i32) -> Option<[f64; 3]> {
+    if world.entity_is_silent(entity_id) == Some(true) {
+        return None;
+    }
     world
         .probe_entity_transform(entity_id)
         .map(|entity| [entity.position.x, entity.position.y, entity.position.z])

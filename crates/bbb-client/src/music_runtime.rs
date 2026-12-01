@@ -627,6 +627,7 @@ mod tests {
             _listener: Option<bbb_client_audio::AudioListenerState>,
             _entity_position: &dyn Fn(i32) -> Option<[f64; 3]>,
             _tickable_sounds: &[TickableEntitySoundState],
+            _elapsed_ticks: u32,
         ) {
         }
     }
