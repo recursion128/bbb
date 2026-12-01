@@ -2,8 +2,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
+    ffi::OsStr,
+    fs,
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock,
+    },
 };
 
 use uuid::Uuid;
@@ -37,7 +42,7 @@ use crate::stopwatches_schema::{
     Java26Stopwatches,
 };
 
-use super::atomic_file::write_atomic;
+use super::atomic_file::{io_error, write_atomic};
 use super::random_sequences_schema::{
     java_26_1_random_sequences_document, load_java_26_1_random_sequences,
 };
@@ -55,8 +60,9 @@ use super::world_gen_settings_schema::load_java_26_1_world_gen_settings;
 use super::{
     Java26ChunkContext, Java26ChunkData, Java26CreatedChunk, Java26CreatedSave, Java26DataPacks,
     Java26EntityChunkData, Java26LevelData, Java26LevelSaveState, Java26PlayerData,
-    Java26PlayerSavePatch, Java26PoiChunkData, Java26WorldGenSettings, LevelDatStore,
-    PlayerDataSource, PlayerDataStore, RegionCompression, RegionFileStore, WorldSessionLock,
+    Java26PlayerSavePatch, Java26PoiChunkData, Java26WorldGenSettings, LevelDatSource,
+    LevelDatStore, PlayerDataSource, PlayerDataStore, RegionCompression, RegionFileStore,
+    WorldSessionLock,
 };
 use crate::schema_support::require_java_26_1_root;
 use bbb_server_types::save::{
@@ -157,6 +163,10 @@ pub struct Java26WorldBootstrap {
 impl Java26WorldBootstrap {
     pub fn level(&self) -> &Java26LevelData {
         &self.loaded_level.data
+    }
+
+    pub fn level_source(&self) -> LevelDatSource {
+        self.loaded_level.source
     }
 
     pub fn world_gen_settings(&self) -> &Java26WorldGenSettings {
@@ -550,6 +560,10 @@ pub struct Java26WorldStorage {
     region_io: Arc<RwLock<()>>,
     region_cache: RegionFileCache,
     content_registry: Arc<ContentRegistry>,
+    /// Set when `load_bootstrap` recovered from `level.dat_old` so the first
+    /// subsequent save publishes directly to `level.dat` instead of rotating
+    /// the corrupt primary over the only known-good backup.
+    level_dat_preserve_backup: AtomicBool,
 }
 
 impl Java26WorldStorage {
@@ -575,6 +589,7 @@ impl Java26WorldStorage {
             region_io: Arc::default(),
             region_cache: RegionFileCache::default(),
             content_registry,
+            level_dat_preserve_backup: AtomicBool::new(false),
         })
     }
 
@@ -1318,6 +1333,46 @@ impl Java26WorldStorage {
         self.paths.level_dat().exists() || self.paths.level_dat_old().exists()
     }
 
+    /// Whether this directory already contains managed world-save data
+    /// (`level.dat*`, `data/`, `dimensions/`, `players/`, or legacy
+    /// region/player directories), even when `level.dat` and `level.dat_old`
+    /// are missing.
+    pub fn has_existing_world_data(&self) -> SaveResult<bool> {
+        Ok(self.holds_level_data() || self.existing_world_data_entry()?.is_some())
+    }
+
+    fn existing_world_data_entry(&self) -> SaveResult<Option<PathBuf>> {
+        let entries = match fs::read_dir(self.paths.root()) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(io_error(
+                    "reading world root directory",
+                    self.paths.root(),
+                    source,
+                ))
+            }
+        };
+        let mut found: Option<PathBuf> = None;
+        for entry in entries {
+            let entry = entry.map_err(|source| {
+                io_error(
+                    "reading world root directory entry",
+                    self.paths.root(),
+                    source,
+                )
+            })?;
+            if !is_existing_world_data_entry(&entry.file_name()) {
+                continue;
+            }
+            let path = entry.path();
+            if found.as_ref().is_none_or(|current| path < *current) {
+                found = Some(path);
+            }
+        }
+        Ok(found)
+    }
+
     /// Publishes a first save into a directory that has none.
     ///
     /// The chunks are written the way `save_snapshot` writes them: in place
@@ -1342,6 +1397,12 @@ impl Java26WorldStorage {
             return Err(SaveError::InvalidPath {
                 path: self.paths.level_dat(),
                 detail: "this directory already holds a level and is not this server's to create",
+            });
+        }
+        if let Some(existing) = self.existing_world_data_entry()? {
+            return Err(SaveError::InvalidPath {
+                path: existing,
+                detail: "directory contains existing world data without level.dat; refusing to initialize a new world",
             });
         }
         let settings = super::world_gen_settings_schema::parse_java_26_1_world_gen_settings(
@@ -1520,14 +1581,23 @@ impl Java26WorldStorage {
                     continue;
                 }
             }
-            let backup = (relative_path == std::path::Path::new("level.dat")
-                || relative_path.starts_with("players/data"))
-            .then(|| {
+            let is_level_dat = relative_path == std::path::Path::new("level.dat");
+            let preserve_level_backup =
+                is_level_dat && self.level_dat_preserve_backup.load(Ordering::Acquire);
+            let backup = if preserve_level_backup {
+                super::level_file::corrupted_level_dat_backup_path(&self.paths)
+            } else if is_level_dat || relative_path.starts_with("players/data") {
                 let mut name = path.as_os_str().to_owned();
                 name.push("_old");
-                PathBuf::from(name)
-            });
+                Some(PathBuf::from(name))
+            } else {
+                None
+            };
             write_atomic(&path, backup.as_deref(), &bytes)?;
+            if preserve_level_backup {
+                self.level_dat_preserve_backup
+                    .store(false, Ordering::Release);
+            }
             if let Some((uuid, document)) = player_baseline {
                 let mut cache = self
                     .player_baseline_cache
@@ -1555,6 +1625,12 @@ impl Java26WorldStorage {
         self.require_session_lock("world session lock is no longer valid")?;
         reject_global_managed_symlinks(&self.paths)?;
         let loaded_level = LevelDatStore::new(self.paths.clone(), self.limits)?.load_java_26_1()?;
+        // LevelStorageSource.java:543-555: remember fallback recovery so the
+        // first save does not rotate a corrupt primary over `level.dat_old`.
+        self.level_dat_preserve_backup.store(
+            loaded_level.source == LevelDatSource::Fallback,
+            Ordering::Release,
+        );
         let world_gen_settings = load_java_26_1_world_gen_settings(&self.paths, self.limits)?;
         Ok(Java26WorldBootstrap {
             loaded_level,
@@ -1735,6 +1811,33 @@ impl Drop for Java26WorldStorage {
     fn drop(&mut self) {
         self.region_cache.evict_all();
     }
+}
+
+fn is_existing_world_data_entry(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    const MANAGED_ENTRIES: [&str; 13] = [
+        "level.dat",
+        "level.dat_old",
+        "data",
+        "dimensions",
+        "players",
+        "region",
+        "entities",
+        "poi",
+        "dim-1",
+        "dim1",
+        "playerdata",
+        "stats",
+        "advancements",
+    ];
+    MANAGED_ENTRIES
+        .iter()
+        .any(|entry| name.eq_ignore_ascii_case(entry))
+        || name
+            .get(..10)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("level.dat_"))
 }
 
 struct PreparedWholeFiles {

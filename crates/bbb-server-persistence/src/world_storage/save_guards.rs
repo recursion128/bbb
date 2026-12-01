@@ -17,32 +17,125 @@ pub fn validate_dimension_storage(
     reject_managed_symlinks(paths, level_keys)
 }
 
+/// Rejects level keys that normalize to the same storage directory or place a
+/// level directory directly on top of another level's managed storage file
+/// (`region|entities|poi/r.*.mca|c.*.mcc`, `data/<ns>/*.dat`), while allowing
+/// non-colliding nested dimension IDs such as `example:sky` alongside
+/// `example:sky/islands` or `example:sky/region/islands`
+/// (`DimensionType.java:115-117`).
 fn validate_level_key_roots(
     paths: &WorldSavePaths,
     level_keys: &[Java26LevelKey],
 ) -> SaveResult<()> {
-    let mut roots = BTreeSet::new();
+    let mut normalized_roots: Vec<(PathBuf, Vec<String>)> = Vec::with_capacity(level_keys.len());
+    let mut seen = BTreeSet::new();
     for key in level_keys {
         let relative = key.storage_relative_path();
-        if !roots.insert(relative.clone()) {
+        let segments = normalized_level_segments(key);
+        if !seen.insert(segments.clone()) {
             return Err(SaveError::InvalidPath {
                 path: paths.root().join("dimensions").join(relative),
                 detail: "level keys resolve to the same managed directory",
             });
         }
+        normalized_roots.push((relative, segments));
     }
-    for root in &roots {
-        if roots
-            .iter()
-            .any(|other| other != root && root.starts_with(other))
-        {
-            return Err(SaveError::InvalidPath {
-                path: paths.root().join("dimensions").join(root),
-                detail: "level directory is nested below another managed level directory",
-            });
+
+    for (index, (relative, segments)) in normalized_roots.iter().enumerate() {
+        for (other_index, (_, other_segments)) in normalized_roots.iter().enumerate() {
+            if index == other_index {
+                continue;
+            }
+            if let Some(remainder) = segments.strip_prefix(other_segments.as_slice()) {
+                if collides_with_managed_storage_file(remainder) {
+                    return Err(SaveError::InvalidPath {
+                        path: paths.root().join("dimensions").join(relative),
+                        detail:
+                            "level directory collides with another level's managed storage file",
+                    });
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn normalized_level_segments(key: &Java26LevelKey) -> Vec<String> {
+    let mut segments = Vec::new();
+    segments.push(normalize_storage_segment(key.namespace()));
+    for segment in key.path().split('/') {
+        segments.push(normalize_storage_segment(segment));
+    }
+    segments
+}
+
+fn normalize_storage_segment(segment: &str) -> String {
+    // Windows strips trailing `.` from path segments and compares case-insensitively.
+    segment.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn collides_with_managed_storage_file(remainder: &[String]) -> bool {
+    match remainder {
+        [kind, file, ..]
+            if matches!(kind.as_str(), "region" | "entities" | "poi")
+                && is_managed_region_file_name(file) =>
+        {
+            true
+        }
+        [kind, _namespace, file, ..] if kind == "data" && is_managed_data_file_name(file) => true,
+        _ => false,
+    }
+}
+
+fn is_managed_region_file_name(segment: &str) -> bool {
+    super::region_discovery::parse_region_file_name(segment).is_some()
+        || is_external_chunk_file_name(segment)
+        || is_staged_external_chunk_file_name(segment)
+}
+
+fn is_external_chunk_file_name(segment: &str) -> bool {
+    let Some(body) = segment
+        .strip_prefix("c.")
+        .and_then(|rest| rest.strip_suffix(".mcc"))
+    else {
+        return false;
+    };
+    let Some((x, z)) = body.split_once('.') else {
+        return false;
+    };
+    if z.contains('.') {
+        return false;
+    }
+    x.parse::<i32>().ok().is_some_and(|v| v.to_string() == x)
+        && z.parse::<i32>().ok().is_some_and(|v| v.to_string() == z)
+}
+
+fn is_staged_external_chunk_file_name(segment: &str) -> bool {
+    let Some(body) = segment
+        .strip_prefix(".c.")
+        .and_then(|rest| rest.strip_suffix(".mcc"))
+    else {
+        return false;
+    };
+    let mut parts = body.split('.');
+    let (Some(x), Some(z), Some(sector), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Some(offset) = sector.strip_prefix('s') else {
+        return false;
+    };
+    x.parse::<i32>().ok().is_some_and(|v| v.to_string() == x)
+        && z.parse::<i32>().ok().is_some_and(|v| v.to_string() == z)
+        && offset
+            .parse::<u32>()
+            .ok()
+            .is_some_and(|v| v.to_string() == offset)
+}
+
+fn is_managed_data_file_name(segment: &str) -> bool {
+    segment.ends_with(".dat") || segment.ends_with(".dat_old")
 }
 
 pub fn reject_symlink_root(root: &Path) -> SaveResult<()> {
@@ -113,4 +206,48 @@ fn reject_symlinks(paths: impl IntoIterator<Item = PathBuf>) -> SaveResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_dimension_ids_are_allowed_unless_colliding_with_managed_storage() {
+        let paths = WorldSavePaths::new("world").unwrap();
+        let nested_ok = vec![
+            Java26LevelKey::parse("example:sky").unwrap(),
+            Java26LevelKey::parse("example:sky/islands").unwrap(),
+            Java26LevelKey::parse("example:sky/islands/upper").unwrap(),
+            Java26LevelKey::parse("example:sky/region/islands").unwrap(),
+            Java26LevelKey::parse("example:sky/data/minecraft/islands").unwrap(),
+        ];
+        validate_level_key_roots(&paths, &nested_ok).unwrap();
+
+        for colliding in [
+            "example:sky",
+            "example:sky.",
+            "example:sky/region/r.0.0.mca",
+            "example:sky/region./r.0.0.mca",
+            "example:sky/region/r.0.0.mca.",
+            "example:sky/region/c.0.0.mcc",
+            "example:sky/entities/r.-1.2.mca/nested",
+            "example:sky/poi/.c.0.0.s2.mcc",
+            "example:sky/data/minecraft/world_border.dat",
+            "example:sky/data/minecraft/raids.dat/nested",
+            "example:sky/data./minecraft/chunk_tickets.dat.",
+        ] {
+            let keys = vec![
+                Java26LevelKey::parse("example:sky").unwrap(),
+                Java26LevelKey::parse(colliding).unwrap(),
+            ];
+            assert!(
+                matches!(
+                    validate_level_key_roots(&paths, &keys),
+                    Err(SaveError::InvalidPath { .. })
+                ),
+                "expected collision for {colliding}"
+            );
+        }
+    }
 }

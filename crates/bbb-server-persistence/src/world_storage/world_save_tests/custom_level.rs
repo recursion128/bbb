@@ -173,3 +173,184 @@ fn custom_level_storage_closes_and_reopens_every_owned_tree() {
     storage.close().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn nested_dimension_ids_open_and_save_independently() {
+    let root = std::env::temp_dir().join(format!(
+        "bbb-client-world-storage-nested-levels-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    save_fixture_world(&root);
+    let paths = WorldSavePaths::new(&root).unwrap();
+    let sky = Java26LevelKey::parse("example:sky").unwrap();
+    let islands = Java26LevelKey::parse("example:sky/islands").unwrap();
+    let region_islands = Java26LevelKey::parse("example:sky/region/islands").unwrap();
+
+    let mut sky_chunk = save_fixture_chunk();
+    sky_chunk
+        .entries_mut()
+        .iter_mut()
+        .find(|entry| entry.name == "InhabitedTime")
+        .unwrap()
+        .value = NbtSummaryValue::Long(11);
+    let mut islands_chunk = save_fixture_chunk();
+    islands_chunk
+        .entries_mut()
+        .iter_mut()
+        .find(|entry| entry.name == "InhabitedTime")
+        .unwrap()
+        .value = NbtSummaryValue::Long(22);
+    let mut region_islands_chunk = save_fixture_chunk();
+    region_islands_chunk
+        .entries_mut()
+        .iter_mut()
+        .find(|entry| entry.name == "InhabitedTime")
+        .unwrap()
+        .value = NbtSummaryValue::Long(44);
+
+    write_region_document(&paths.dimension_dir(&sky).join("region"), &sky_chunk);
+    write_region_document(&paths.dimension_dir(&islands).join("region"), &islands_chunk);
+    write_region_document(
+        &paths.dimension_dir(&region_islands).join("region"),
+        &region_islands_chunk,
+    );
+
+    let build_geometries = |settings: &crate::Java26WorldGenSettings| {
+        let mut entries = BTreeMap::new();
+        for (name, stem) in &settings.dimensions {
+            let shape = builtin_dimension_type_shape_facts(&stem.dimension_type).unwrap();
+            entries.insert(
+                name.clone(),
+                Java26DimensionGeometry::new(
+                    stem.dimension_type.clone(),
+                    DimensionSectionGeometry::of(&shape).unwrap(),
+                ),
+            );
+        }
+        let overworld = builtin_dimension_type_shape_facts("minecraft:overworld").unwrap();
+        for key in [&sky, &islands, &region_islands] {
+            entries.insert(
+                key.clone(),
+                Java26DimensionGeometry::new(
+                    "minecraft:overworld",
+                    DimensionSectionGeometry::of(&overworld).unwrap(),
+                ),
+            );
+        }
+        Java26DimensionGeometries::from_entries(entries)
+    };
+
+    let storage = Java26WorldStorage::open(paths.clone(), WorldSaveLimits::default()).unwrap();
+    let bootstrap = storage.load_bootstrap().unwrap();
+    let geometries = build_geometries(bootstrap.world_gen_settings());
+    let candidate = storage
+        .load_candidate_with_geometries(bootstrap, geometries, &test_world_clock_ids())
+        .unwrap();
+    assert_eq!(
+        stored_column(&candidate, &sky, (0, 0))
+            .chunk
+            .unwrap()
+            .data
+            .inhabited_time(),
+        11
+    );
+    assert_eq!(
+        stored_column(&candidate, &islands, (0, 0))
+            .chunk
+            .unwrap()
+            .data
+            .inhabited_time(),
+        22
+    );
+    assert_eq!(
+        stored_column(&candidate, &region_islands, (0, 0))
+            .chunk
+            .unwrap()
+            .data
+            .inhabited_time(),
+        44
+    );
+
+    let mut request = save_patch_request(Vec::new());
+    request.world_borders = candidate.world_borders.clone();
+    request.chunk_tickets = candidate.chunk_tickets.clone();
+    islands_chunk
+        .entries_mut()
+        .iter_mut()
+        .find(|entry| entry.name == "InhabitedTime")
+        .unwrap()
+        .value = NbtSummaryValue::Long(33);
+    region_islands_chunk
+        .entries_mut()
+        .iter_mut()
+        .find(|entry| entry.name == "InhabitedTime")
+        .unwrap()
+        .value = NbtSummaryValue::Long(55);
+    request.chunk_writes.push(Java26CreatedChunk {
+        dimension: islands.clone(),
+        chunk_x: 0,
+        chunk_z: 0,
+        document: islands_chunk,
+    });
+    request.chunk_writes.push(Java26CreatedChunk {
+        dimension: region_islands.clone(),
+        chunk_x: 0,
+        chunk_z: 0,
+        document: region_islands_chunk,
+    });
+    storage.save_snapshot(&candidate, &request).unwrap();
+    storage.close().unwrap();
+
+    let storage = Java26WorldStorage::open(paths.clone(), WorldSaveLimits::default()).unwrap();
+    let bootstrap = storage.load_bootstrap().unwrap();
+    let geometries = build_geometries(bootstrap.world_gen_settings());
+    let reopened = storage
+        .load_candidate_with_geometries(bootstrap, geometries, &test_world_clock_ids())
+        .unwrap();
+    assert_eq!(
+        stored_column(&reopened, &sky, (0, 0))
+            .chunk
+            .unwrap()
+            .data
+            .inhabited_time(),
+        11
+    );
+    assert_eq!(
+        stored_column(&reopened, &islands, (0, 0))
+            .chunk
+            .unwrap()
+            .data
+            .inhabited_time(),
+        33
+    );
+    assert_eq!(
+        stored_column(&reopened, &region_islands, (0, 0))
+            .chunk
+            .unwrap()
+            .data
+            .inhabited_time(),
+        55
+    );
+    storage.close().unwrap();
+
+    // Colliding managed file paths and trailing-dot normalized duplicates are rejected.
+    for colliding in [
+        "example:sky.",
+        "example:sky/region/r.0.0.mca",
+        "example:sky/region./r.0.0.mca",
+        "example:sky/region/c.0.0.mcc",
+        "example:sky/data/minecraft/world_border.dat",
+    ] {
+        let keys = vec![sky.clone(), Java26LevelKey::parse(colliding).unwrap()];
+        assert!(
+            matches!(
+                crate::world_storage::save_guards::validate_dimension_storage(&paths, &keys),
+                Err(SaveError::InvalidPath { .. })
+            ),
+            "expected storage collision for {colliding}"
+        );
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

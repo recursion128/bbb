@@ -1,7 +1,8 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use bbb_protocol::{
@@ -66,10 +67,58 @@ impl LevelDatStore {
     }
 
     pub fn save(&self, document: &NamedCompound) -> SaveResult<()> {
+        self.save_with_source(document, LevelDatSource::Primary)
+    }
+
+    /// Publishes a replacement `level.dat`. When the live level was recovered
+    /// from `level.dat_old`, archives any existing corrupt primary as
+    /// `level.dat_corrupted_<unix_millis>` and leaves the known-good
+    /// `level.dat_old` untouched (`LevelStorageSource.java:543-555`, `:714-718`).
+    pub fn save_with_source(
+        &self,
+        document: &NamedCompound,
+        source: LevelDatSource,
+    ) -> SaveResult<()> {
         let compressed = encode_gzip_compound(&self.paths.level_dat(), document, self.limits)?;
         let staged = StagedFile::write(self.paths.root(), "level", &compressed)?;
-        staged.publish_with_backup(&self.paths.level_dat(), &self.paths.level_dat_old())
+        match source {
+            LevelDatSource::Primary => {
+                staged.publish_with_backup(&self.paths.level_dat(), &self.paths.level_dat_old())
+            }
+            LevelDatSource::Fallback => match corrupted_level_dat_backup_path(&self.paths) {
+                Some(corrupted) => staged.publish_with_backup(&self.paths.level_dat(), &corrupted),
+                None => staged.publish(&self.paths.level_dat()),
+            },
+        }
     }
+}
+
+/// Returns an archive path `level.dat_corrupted_<unix_millis>` when a regular
+/// `level.dat` file is present so fallback recovery preserves the corrupt
+/// primary separately without touching `level.dat_old`
+/// (`LevelStorageSource.java:714-718`).
+pub(crate) fn corrupted_level_dat_backup_path(paths: &WorldSavePaths) -> Option<PathBuf> {
+    let primary = paths.level_dat();
+    if !fs::symlink_metadata(&primary).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let candidate = paths.root().join(format!("level.dat_corrupted_{millis}"));
+    if !candidate.exists() {
+        return Some(candidate);
+    }
+    for suffix in 1_u32..=1024 {
+        let next = paths
+            .root()
+            .join(format!("level.dat_corrupted_{millis}_{suffix}"));
+        if !next.exists() {
+            return Some(next);
+        }
+    }
+    Some(candidate)
 }
 
 /// Encodes a named compound into the gzipped NBT byte form used by
@@ -485,6 +534,33 @@ mod tests {
         assert_eq!(loaded.source, LevelDatSource::Fallback);
         assert_eq!(loaded.document, document(1));
         assert_eq!(fs::read(paths.level_dat()).unwrap(), b"not-gzip");
+
+        // Saving after fallback recovery replaces the corrupt primary without
+        // overwriting the known-good backup in `level.dat_old`.
+        store
+            .save_with_source(&document(3), loaded.source)
+            .unwrap();
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.source, LevelDatSource::Primary);
+        assert_eq!(reloaded.document, document(3));
+        assert_eq!(
+            read_gzip_named_compound(&paths.level_dat_old(), WorldSaveLimits::default())
+                .unwrap()
+                .0,
+            document(1)
+        );
+        let archived: Vec<PathBuf> = fs::read_dir(paths.root())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("level.dat_corrupted_"))
+            })
+            .collect();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(fs::read(&archived[0]).unwrap(), b"not-gzip");
         fs::remove_dir_all(paths.root()).unwrap();
     }
 

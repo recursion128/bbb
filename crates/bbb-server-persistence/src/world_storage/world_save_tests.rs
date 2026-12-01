@@ -2620,3 +2620,183 @@ fn lazy_candidate_defers_reading_offline_playerdata_stats_advancements_and_maps(
     storage.close().unwrap();
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn fallback_recovered_level_dat_preserves_good_backup_across_failed_and_first_save() {
+    let root = std::env::temp_dir().join(format!(
+        "bbb-world-storage-fallback-preserve-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    save_fixture_world(&root);
+    let paths = WorldSavePaths::new(&root).unwrap();
+
+    // Move the valid `level.dat` to `level.dat_old` and corrupt `level.dat`.
+    fs::rename(paths.level_dat(), paths.level_dat_old()).unwrap();
+    let good_backup_bytes = fs::read(paths.level_dat_old()).unwrap();
+    fs::write(paths.level_dat(), b"corrupt-primary-level").unwrap();
+
+    let storage = Java26WorldStorage::open(paths.clone(), WorldSaveLimits::default()).unwrap();
+    let bootstrap = storage.load_bootstrap().unwrap();
+    assert_eq!(bootstrap.level_source(), crate::LevelDatSource::Fallback);
+    assert_eq!(bootstrap.level().game_time(), 42);
+    let geometries = super::dimensions::Java26DimensionGeometries::from_builtin_settings(
+        bootstrap.world_gen_settings(),
+    );
+    let candidate = storage
+        .load_candidate_with_geometries(bootstrap, geometries, &test_world_clock_ids())
+        .unwrap();
+
+    // Simulate a failed publish of `level.dat` (blocking target with a directory):
+    // `level.dat_old` must remain untouched and usable.
+    fs::remove_file(paths.level_dat()).unwrap();
+    fs::create_dir(paths.level_dat()).unwrap();
+    let mut first_request = save_patch_request(Vec::new());
+    first_request.level_state.game_time = 100;
+    assert!(matches!(
+        storage.save_snapshot(&candidate, &first_request),
+        Err(SaveError::AtomicPublish { .. })
+    ));
+    assert_eq!(fs::read(paths.level_dat_old()).unwrap(), good_backup_bytes);
+
+    // Clear the blocker and retry: first successful save publishes `level.dat`,
+    // archives the corrupt primary as `level.dat_corrupted_*`, and keeps the
+    // known-good `level.dat_old` intact.
+    fs::remove_dir(paths.level_dat()).unwrap();
+    fs::write(paths.level_dat(), b"corrupt-primary-level").unwrap();
+    storage.save_snapshot(&candidate, &first_request).unwrap();
+    assert_eq!(fs::read(paths.level_dat_old()).unwrap(), good_backup_bytes);
+    let archived_corrupt: Vec<PathBuf> = fs::read_dir(paths.root())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("level.dat_corrupted_"))
+        })
+        .collect();
+    assert_eq!(archived_corrupt.len(), 1);
+    assert_eq!(
+        fs::read(&archived_corrupt[0]).unwrap(),
+        b"corrupt-primary-level"
+    );
+    let store = LevelDatStore::new(paths.clone(), WorldSaveLimits::default()).unwrap();
+    let after_first = store.load_java_26_1().unwrap();
+    assert_eq!(after_first.source, crate::LevelDatSource::Primary);
+    assert_eq!(after_first.data.game_time(), 100);
+
+    // A second save rotates the now-valid first `level.dat` into `level.dat_old`.
+    let mut second_request = save_patch_request(Vec::new());
+    second_request.level_state.game_time = 200;
+    storage.save_snapshot(&candidate, &second_request).unwrap();
+    let after_second = store.load_java_26_1().unwrap();
+    assert_eq!(after_second.source, crate::LevelDatSource::Primary);
+    assert_eq!(after_second.data.game_time(), 200);
+    let (backup_doc, _) =
+        crate::level_file::read_gzip_compound(&paths.level_dat_old(), WorldSaveLimits::default())
+            .unwrap();
+    let backup_level = crate::Java26LevelData::parse(backup_doc).unwrap();
+    assert_eq!(backup_level.game_time(), 100);
+
+    storage.close().unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn create_world_refuses_populated_world_missing_level_dat_while_allowing_empty_and_datapacks() {
+    let fixture = bbb_server_types::fixture::FlatFixture::new().unwrap();
+    let column = test_flat_column(false, &fixture);
+    let save = test_created_save(
+        &crate::Java26WorldCreation {
+            level_name: "populated-guard".to_string(),
+            game_type: VANILLA_GAME_TYPE_CREATIVE_ID,
+            difficulty: "easy".to_string(),
+            spawn_position: [0, 65, 0],
+            last_played: 1_786_000_000_000,
+        },
+        &fixture,
+        &[(0, 0, &column)],
+    )
+    .unwrap();
+
+    // Existing world whose `level.dat` and `level.dat_old` were deleted must
+    // refuse initialization and keep `world_gen_settings.dat` untouched.
+    let populated = std::env::temp_dir().join(format!(
+        "bbb-world-storage-populated-guard-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&populated);
+    save_fixture_world(&populated);
+    let paths = WorldSavePaths::new(&populated).unwrap();
+    fs::remove_file(paths.level_dat()).unwrap();
+    let _ = fs::remove_file(paths.level_dat_old());
+    let original_gen_settings = fs::read(paths.world_gen_settings_dat()).unwrap();
+
+    let storage = Java26WorldStorage::open(paths.clone(), WorldSaveLimits::default()).unwrap();
+    assert!(!storage.holds_level_data());
+    assert!(storage.has_existing_world_data().unwrap());
+    assert!(matches!(
+        storage.create_world(&save, RegionCompression::Zlib, 1),
+        Err(SaveError::InvalidPath { .. })
+    ));
+    assert!(!paths.level_dat().exists());
+    assert_eq!(
+        fs::read(paths.world_gen_settings_dat()).unwrap(),
+        original_gen_settings
+    );
+    storage.close().unwrap();
+    fs::remove_dir_all(&populated).unwrap();
+
+    // Legacy and differently-cased directories (`region/`, `Data/`, `DIM-1/`,
+    // `playerdata/`, etc.) without `level.dat` are also refused.
+    for dir_name in [
+        "region",
+        "Data",
+        "entities",
+        "poi",
+        "DIM-1",
+        "DIM1",
+        "playerdata",
+    ] {
+        let dir = std::env::temp_dir().join(format!(
+            "bbb-world-storage-legacy-{dir_name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(dir_name)).unwrap();
+        let storage = Java26WorldStorage::open(
+            WorldSavePaths::new(&dir).unwrap(),
+            WorldSaveLimits::default(),
+        )
+        .unwrap();
+        assert!(storage.has_existing_world_data().unwrap());
+        assert!(matches!(
+            storage.create_world(&save, RegionCompression::Zlib, 1),
+            Err(SaveError::InvalidPath { .. })
+        ));
+        storage.close().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A fresh directory with pre-populated `datapacks/` (and `session.lock`
+    // created by `open`) still initializes cleanly.
+    let fresh = std::env::temp_dir().join(format!(
+        "bbb-world-storage-fresh-datapacks-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&fresh);
+    fs::create_dir_all(fresh.join("datapacks/custom")).unwrap();
+    let storage = Java26WorldStorage::open(
+        WorldSavePaths::new(&fresh).unwrap(),
+        WorldSaveLimits::default(),
+    )
+    .unwrap();
+    assert!(!storage.has_existing_world_data().unwrap());
+    storage
+        .create_world(&save, RegionCompression::Zlib, 1)
+        .unwrap();
+    assert!(storage.holds_level_data());
+    storage.close().unwrap();
+    fs::remove_dir_all(&fresh).unwrap();
+}
