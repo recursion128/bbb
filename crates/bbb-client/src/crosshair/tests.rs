@@ -1446,3 +1446,101 @@ fn contextual_shulker_selection_and_raycast_follow_opening_face() {
         assert!((f64::from(outline_face) - 2.0 - open_face).abs() < 1.0e-6);
     }
 }
+
+#[test]
+fn crosshair_target_misses_block_occluded_by_entity_beyond_melee_reach() {
+    let mut world = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    insert_air_chunk(&mut world);
+    assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+        pos: ProtocolBlockPos { x: 0, y: 1, z: 4 },
+        block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
+    }));
+    // Place a pickable entity around 3.5 blocks away, in front of the block at z = 4.0,
+    // outside default survival entity interaction reach (3.0) but within block reach (4.5).
+    world.apply_add_entity(protocol_add_entity(
+        77,
+        VANILLA_ENTITY_TYPE_ZOMBIE_ID,
+        [0.5, 0.8, 3.8],
+    ));
+
+    let pose = camera_pose_at([0.5, 0.0, 0.0], 0.0, 0.0);
+    assert_eq!(crosshair_target_from_camera(&world, Some(pose)), None);
+}
+
+#[test]
+fn crosshair_target_skips_players_own_boat_to_hit_block_underneath() {
+    let mut world = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    world.apply_login(&bbb_protocol::packets::PlayLogin {
+        player_id: 99,
+        hardcore: false,
+        levels: vec!["minecraft:overworld".to_string()],
+        max_players: 20,
+        chunk_radius: 8,
+        simulation_distance: 6,
+        reduced_debug_info: false,
+        show_death_screen: true,
+        do_limited_crafting: false,
+        common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+            dimension_type_id: 0,
+            dimension: "minecraft:overworld".to_string(),
+            seed: 0,
+            game_type: 0,
+            previous_game_type: -1,
+            is_debug: false,
+            is_flat: false,
+            last_death_location: None,
+            portal_cooldown: 0,
+            sea_level: 63,
+        },
+        enforces_secure_chat: false,
+    });
+    let air_section = std::sync::Arc::new(ChunkSection {
+        non_empty_block_count: 0,
+        fluid_count: 0,
+        block_states: single_value_container(
+            PaletteDomain::BlockStates,
+            4096,
+            bbb_client_world::vanilla_air_block_state_id(),
+        ),
+        biomes: single_value_container(PaletteDomain::Biomes, 64, 0),
+    });
+    world.insert_decoded_chunk(ChunkColumn {
+        pos: ChunkPos { x: 0, z: 0 },
+        state: ChunkState::Decoded,
+        heightmaps: Vec::new(),
+        sections: vec![air_section; 24],
+        block_entities: std::sync::Arc::default(),
+        light: LightData::default(),
+    });
+    assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+        pos: ProtocolBlockPos { x: 0, y: 0, z: 0 },
+        block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
+    }));
+    world.apply_add_entity(protocol_add_entity(
+        10,
+        VANILLA_ENTITY_TYPE_OAK_BOAT_ID,
+        [0.5, 1.0, 0.5],
+    ));
+    world.apply_set_passengers(bbb_protocol::packets::SetPassengers {
+        vehicle_id: 10,
+        passenger_ids: vec![99],
+    });
+
+    // Looking straight down from the rider's eye above the boat's hitbox hits the stone block
+    // underneath instead of targeting the player's own boat.
+    let pose = camera_pose_at([0.5, 1.2, 0.5], 0.0, 90.0);
+    let target = crosshair_target_from_camera(&world, Some(pose));
+    assert!(
+        matches!(
+            target,
+            Some(CrosshairTarget::Block(hit)) if hit.pos == BlockPos { x: 0, y: 0, z: 0 }
+        ),
+        "expected block underneath own boat, got {target:?}"
+    );
+}

@@ -23,7 +23,6 @@ const MOVE_COMMAND_POSITION_THRESHOLD_SQUARED: f64 =
     MOVE_COMMAND_POSITION_THRESHOLD * MOVE_COMMAND_POSITION_THRESHOLD;
 const MOVE_COMMAND_POSITION_REMINDER_TICKS: u32 = 20;
 const LOCAL_PLAYER_MOVEMENT_TICK_SECONDS: f64 = 0.05;
-const RIDING_JUMP_TICK_SECONDS: f64 = 0.05;
 
 impl ClientInputState {
     pub(crate) fn local_player_input(&self, world: &WorldStore) -> LocalPlayerInputState {
@@ -43,7 +42,7 @@ impl ClientInputState {
     }
 
     pub(crate) fn riding_jump_scale(&self) -> Option<f32> {
-        self.riding_jump_charge_seconds.map(riding_jump_scale)
+        self.riding_jump_charge_ticks.map(riding_jump_scale_ticks)
     }
 }
 
@@ -131,7 +130,7 @@ pub(crate) fn advance_player_input_for_client_ticks(
                 rotation_command_count,
             );
         }
-        maybe_queue_riding_jump_command(input, world, counters, net_commands, dt_seconds);
+        maybe_queue_riding_jump_command(input, world, counters, net_commands, client_ticks);
         let boat_vehicle = world
             .local_player_first_passenger_root_boat_vehicle_id()
             .is_some();
@@ -164,7 +163,7 @@ pub(crate) fn advance_player_input_for_client_ticks(
         return;
     }
     input.last_vehicle_command_at = None;
-    input.riding_jump_charge_seconds = None;
+    input.riding_jump_charge_ticks = None;
 
     let Some(pose) = advance_unmounted_local_player_input(
         input,
@@ -322,39 +321,42 @@ fn maybe_disable_grounded_flying(
     queue_player_abilities_command(counters, world, net_commands, false)
 }
 
+/// Vanilla `LocalPlayer.aiStep` (`LocalPlayer.java:882-908`): tracks riding
+/// jump charge in whole client ticks and consumes the stored charge on release
+/// without adding the release frame's ticks.
 fn maybe_queue_riding_jump_command(
     input: &mut ClientInputState,
     world: &mut WorldStore,
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
-    dt_seconds: f64,
+    client_ticks: u32,
 ) {
     if world.local_player_rideable_jumping_vehicle_id().is_none()
         || world
             .local_player_rideable_jumping_vehicle_cooldown_ticks()
             .is_none_or(|cooldown| cooldown > 0)
     {
-        input.riding_jump_charge_seconds = None;
+        input.riding_jump_charge_ticks = None;
         return;
     }
 
-    if let Some(charge_seconds) = &mut input.riding_jump_charge_seconds {
-        *charge_seconds += dt_seconds.max(0.0);
-    }
-
-    if input.focused && input.jump {
-        input.riding_jump_charge_seconds.get_or_insert(0.0);
+    if !(input.focused && input.jump) {
+        let Some(charge_ticks) = input.riding_jump_charge_ticks.take() else {
+            return;
+        };
+        queue_released_riding_jump_command(Some(charge_ticks), world, counters, net_commands);
         return;
     }
 
-    let Some(charge_seconds) = input.riding_jump_charge_seconds.take() else {
-        return;
-    };
-    queue_released_riding_jump_command(Some(charge_seconds), world, counters, net_commands);
+    if let Some(charge_ticks) = &mut input.riding_jump_charge_ticks {
+        *charge_ticks = charge_ticks.saturating_add(client_ticks);
+    } else {
+        input.riding_jump_charge_ticks = Some(client_ticks.saturating_sub(1));
+    }
 }
 
 pub(super) fn queue_released_riding_jump_command(
-    charge_seconds: Option<f64>,
+    charge_ticks: Option<u32>,
     world: &mut WorldStore,
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
@@ -366,10 +368,10 @@ pub(super) fn queue_released_riding_jump_command(
     {
         return;
     }
-    let Some(charge_seconds) = charge_seconds else {
+    let Some(charge_ticks) = charge_ticks else {
         return;
     };
-    let jump_data = riding_jump_command_data(charge_seconds);
+    let jump_data = riding_jump_command_data(charge_ticks);
     let _ = world.apply_local_player_riding_jump(jump_data);
     queue_player_command_action(
         counters,
@@ -449,19 +451,18 @@ pub(super) fn paddle_boat_state_from_input(input: &ClientInputState) -> (bool, b
     (left, right)
 }
 
-fn riding_jump_command_data(charge_seconds: f64) -> i32 {
-    (riding_jump_scale(charge_seconds) * 100.0).floor() as i32
+fn riding_jump_command_data(charge_ticks: u32) -> i32 {
+    (riding_jump_scale_ticks(charge_ticks) * 100.0).floor() as i32
 }
 
-fn riding_jump_scale(charge_seconds: f64) -> f32 {
-    let ticks = (charge_seconds.max(0.0) / RIDING_JUMP_TICK_SECONDS).floor() as i32;
-    if ticks <= 0 {
+fn riding_jump_scale_ticks(charge_ticks: u32) -> f32 {
+    if charge_ticks == 0 {
         return 0.0;
     }
-    if ticks < 10 {
-        ticks as f32 * 0.1
+    if charge_ticks < 10 {
+        charge_ticks as f32 * 0.1
     } else {
-        0.8 + 2.0 / (ticks - 9) as f32 * 0.1
+        0.8 + 2.0 / (charge_ticks - 9) as f32 * 0.1
     }
 }
 
@@ -1924,19 +1925,18 @@ mod tests {
                 "expected scale {expected}, got {actual}"
             );
         };
-        assert_eq!(riding_jump_scale(-1.0), 0.0);
-        assert_eq!(riding_jump_scale(0.0), 0.0);
-        assert_scale(riding_jump_scale(0.25), 0.5);
-        assert_scale(riding_jump_scale(0.45), 0.9);
-        assert_scale(riding_jump_scale(0.50), 1.0);
-        assert_scale(riding_jump_scale(0.55), 0.9);
-        assert_eq!(riding_jump_command_data(0.25), 50);
-        assert_eq!(riding_jump_command_data(0.55), 90);
+        assert_eq!(riding_jump_scale_ticks(0), 0.0);
+        assert_scale(riding_jump_scale_ticks(5), 0.5);
+        assert_scale(riding_jump_scale_ticks(9), 0.9);
+        assert_scale(riding_jump_scale_ticks(10), 1.0);
+        assert_scale(riding_jump_scale_ticks(11), 0.9);
+        assert_eq!(riding_jump_command_data(5), 50);
+        assert_eq!(riding_jump_command_data(11), 90);
     }
 
     #[test]
     fn mounted_jumpable_vehicle_release_queues_riding_jump_command() {
-        let (tx, mut rx) = mpsc::channel(4);
+        let (tx, mut rx) = mpsc::channel(8);
         let commands = Some(tx);
         let start = Instant::now();
         let mut input = ClientInputState::new(true);
@@ -1951,7 +1951,6 @@ mod tests {
         ));
         assert!(rx.try_recv().is_err());
 
-        input.jump = false;
         advance_player_input(
             &mut input,
             &mut world,
@@ -1959,11 +1958,18 @@ mod tests {
             &commands,
             start + Duration::from_millis(100),
         );
+        while rx.try_recv().is_ok() {}
+        assert_eq!(input.riding_jump_scale(), Some(0.2));
 
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            NetCommand::MovePlayer(command) if command.force_rotation_only
-        ));
+        input.jump = false;
+        advance_player_input(
+            &mut input,
+            &mut world,
+            &mut counters,
+            &commands,
+            start + Duration::from_millis(150),
+        );
+
         assert!(matches!(
             rx.try_recv().unwrap(),
             NetCommand::MovePlayer(command) if command.force_rotation_only
@@ -1987,7 +1993,7 @@ mod tests {
         let mut world = world_with_local_vehicle(VANILLA_ENTITY_TYPE_HORSE_ID);
         let mut counters = NetCounters::default();
 
-        queue_released_riding_jump_command(Some(0.0), &mut world, &mut counters, &commands);
+        queue_released_riding_jump_command(Some(0), &mut world, &mut counters, &commands);
 
         let command = match rx.try_recv().unwrap() {
             NetCommand::PlayerCommand(command) => command,
@@ -2000,13 +2006,49 @@ mod tests {
     }
 
     #[test]
+    fn riding_jump_release_does_not_add_release_frame_ticks_to_stored_charge() {
+        for release_ticks in [0u32, 1u32] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let commands = Some(tx);
+            let now = Instant::now();
+            let mut input = ClientInputState::new(true);
+            input.riding_jump_charge_ticks = Some(8);
+            assert!((input.riding_jump_scale().unwrap() - 0.8).abs() < 1.0e-6);
+            let mut world = world_with_local_vehicle(VANILLA_ENTITY_TYPE_HORSE_ID);
+            let mut counters = NetCounters::default();
+
+            advance_player_input_for_client_ticks(
+                &mut input,
+                &mut world,
+                &mut counters,
+                &commands,
+                now,
+                release_ticks,
+            );
+
+            let mut found = None;
+            while let Ok(command) = rx.try_recv() {
+                if let NetCommand::PlayerCommand(player_command) = command {
+                    found = Some(player_command);
+                }
+            }
+            let command = found.expect("expected StartRidingJump command");
+            assert_eq!(command.action, PlayerCommandAction::StartRidingJump);
+            assert_eq!(
+                command.data, 80,
+                "release_ticks={release_ticks} must not boost stored 80% charge to 90%"
+            );
+        }
+    }
+
+    #[test]
     fn camel_jump_release_starts_dash_before_vehicle_report() {
         let (tx, mut rx) = mpsc::channel(3);
         let commands = Some(tx);
         let now = Instant::now();
         let mut input = ClientInputState::new(true);
         input.forward = true;
-        input.riding_jump_charge_seconds = Some(0.40);
+        input.riding_jump_charge_ticks = Some(9);
         let mut world = world_with_local_vehicle(VANILLA_ENTITY_TYPE_CAMEL_ID);
         let mut counters = NetCounters::default();
 
@@ -2043,7 +2085,7 @@ mod tests {
         let now = Instant::now();
         let mut input = ClientInputState::new(true);
         input.forward = true;
-        input.riding_jump_charge_seconds = Some(0.40);
+        input.riding_jump_charge_ticks = Some(9);
         let mut world = world_with_local_vehicle(VANILLA_ENTITY_TYPE_NAUTILUS_ID);
         let mut counters = NetCounters::default();
 
@@ -2111,26 +2153,11 @@ mod tests {
 
     #[test]
     fn riding_jump_command_data_matches_vanilla_charge_shape() {
-        assert_eq!(
-            riding_jump_command_data(Duration::from_millis(49).as_secs_f64()),
-            0
-        );
-        assert_eq!(
-            riding_jump_command_data(Duration::from_millis(50).as_secs_f64()),
-            10
-        );
-        assert_eq!(
-            riding_jump_command_data(Duration::from_millis(450).as_secs_f64()),
-            90
-        );
-        assert_eq!(
-            riding_jump_command_data(Duration::from_millis(500).as_secs_f64()),
-            100
-        );
-        assert_eq!(
-            riding_jump_command_data(Duration::from_millis(550).as_secs_f64()),
-            90
-        );
+        assert_eq!(riding_jump_command_data(0), 0);
+        assert_eq!(riding_jump_command_data(1), 10);
+        assert_eq!(riding_jump_command_data(9), 90);
+        assert_eq!(riding_jump_command_data(10), 100);
+        assert_eq!(riding_jump_command_data(11), 90);
     }
 
     #[test]

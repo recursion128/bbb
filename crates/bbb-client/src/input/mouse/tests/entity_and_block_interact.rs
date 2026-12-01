@@ -183,17 +183,21 @@ fn right_mouse_press_on_minecart_success_swings_main_and_stops() {
     let mut random = LevelEventSoundRandomState::default();
     let mut audio_events = None;
 
+    let mut platform = crate::simulation::effects::PlatformEffects::default();
     handle_mouse_input_at_partial_tick_with_effects_and_presentation(
         &mut input,
         &mut first_person_hand_presentation,
         &mut world,
         &mut counters,
         &commands,
+        None,
         MouseButton::Right,
         ElementState::Pressed,
+        &crate::input::FallbackTextMeasurer,
         1.0,
         &mut random,
         &mut audio_events,
+        &mut platform,
     );
 
     assert_eq!(counters.interact_entity_commands_queued, 1);
@@ -265,7 +269,11 @@ fn right_mouse_press_on_empty_item_frame_uses_populated_offhand() {
     let (tx, mut rx) = mpsc::channel(3);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    let mut world = world_with_crosshair_entity_type(123, VANILLA_ENTITY_TYPE_ITEM_FRAME_ID);
+    let mut world = world_with_crosshair_entity_type_at(
+        123,
+        VANILLA_ENTITY_TYPE_ITEM_FRAME_ID,
+        [0.0, 1.0, 2.0],
+    );
     world.apply_set_player_inventory(ProtocolSetPlayerInventory {
         slot: VANILLA_PLAYER_INVENTORY_OFFHAND_SLOT,
         item: item_stack(99, 1),
@@ -1735,7 +1743,7 @@ fn swapping_attack_and_use_mouse_bindings_routes_actions_to_rebound_buttons() {
         MouseButton::Right,
         ElementState::Pressed,
     );
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert!(!input.use_item_held);
     assert!(input.item_model_keybind_context().attack);
     assert!(!input.item_model_keybind_context().use_item);
@@ -1754,7 +1762,7 @@ fn swapping_attack_and_use_mouse_bindings_routes_actions_to_rebound_buttons() {
         MouseButton::Right,
         ElementState::Released,
     );
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert!(matches!(
         rx.try_recv().unwrap(),
         NetCommand::PlayerAction(action) if action.action == PlayerActionKind::AbortDestroyBlock
@@ -1770,7 +1778,7 @@ fn swapping_attack_and_use_mouse_bindings_routes_actions_to_rebound_buttons() {
         ElementState::Pressed,
     );
     assert!(input.use_item_held);
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert!(input.item_model_keybind_context().use_item);
     assert!(!input.item_model_keybind_context().attack);
     assert!(counters.use_item_on_commands_queued >= 1);
@@ -1801,7 +1809,7 @@ fn keyboard_bindings_for_attack_use_and_pick_item_trigger_gameplay_actions() {
         MouseButton::Left,
         ElementState::Pressed,
     );
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert!(rx.try_recv().is_err());
 
     // Keyboard attack (KeyZ) starts and stops block destruction.
@@ -1813,7 +1821,7 @@ fn keyboard_bindings_for_attack_use_and_pick_item_trigger_gameplay_actions() {
         winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyZ),
         ElementState::Pressed,
     );
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert!(input.item_model_keybind_context().attack);
     assert!(matches!(
         rx.try_recv().unwrap(),
@@ -1829,7 +1837,7 @@ fn keyboard_bindings_for_attack_use_and_pick_item_trigger_gameplay_actions() {
         winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyZ),
         ElementState::Released,
     );
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert!(matches!(
         rx.try_recv().unwrap(),
         NetCommand::PlayerAction(action) if action.action == PlayerActionKind::AbortDestroyBlock
@@ -1892,7 +1900,7 @@ fn toggle_attack_latches_destroy_block_across_release_until_second_press() {
         MouseButton::Left,
         ElementState::Pressed,
     );
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert!(input.item_model_keybind_context().attack);
     assert!(matches!(
         rx.try_recv().unwrap(),
@@ -1909,7 +1917,7 @@ fn toggle_attack_latches_destroy_block_across_release_until_second_press() {
         MouseButton::Left,
         ElementState::Released,
     );
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert!(input.item_model_keybind_context().attack);
     assert!(rx.try_recv().is_err());
 
@@ -1922,7 +1930,7 @@ fn toggle_attack_latches_destroy_block_across_release_until_second_press() {
         MouseButton::Left,
         ElementState::Pressed,
     );
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert!(!input.item_model_keybind_context().attack);
     assert!(matches!(
         rx.try_recv().unwrap(),
@@ -2110,4 +2118,50 @@ fn right_mouse_press_with_lead_on_cow_leashed_to_other_player_milks_with_offhand
             .and_then(|stack| stack.item_id),
         Some(bbb_protocol::item_types::VANILLA_ITEM_MILK_BUCKET_ID)
     );
+}
+
+#[test]
+fn spear_attack_range_does_not_extend_right_click_entity_interaction_reach() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let commands = Some(tx);
+    let mut input = ClientInputState::new(true);
+    // Entity at z = 4.2 is beyond default 3.0 entity interaction reach, yet within
+    // a spear's 4.5-block custom attack range.
+    let mut world = world_with_crosshair_entity_type_at(
+        123,
+        VANILLA_ENTITY_TYPE_VILLAGER_ID,
+        [0.0, 0.0, 4.2],
+    );
+    let mut spear = item_stack(42, 1);
+    spear
+        .component_patch
+        .added_type_ids
+        .push(VANILLA_DATA_COMPONENT_ATTACK_RANGE_TYPE_ID);
+    spear.component_patch.attack_range = Some(ItemAttackRange {
+        min_reach: 0.0,
+        max_reach: 4.5,
+        min_creative_reach: 0.0,
+        max_creative_reach: 4.5,
+        hitbox_margin: 0.0,
+        mob_factor: 1.0,
+    });
+    world.apply_set_player_inventory(ProtocolSetPlayerInventory {
+        slot: 0,
+        item: spear,
+    });
+    let mut counters = NetCounters::default();
+
+    handle_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Right,
+        ElementState::Pressed,
+    );
+
+    assert_eq!(counters.interact_entity_commands_queued, 0);
+    assert_eq!(counters.use_item_commands_queued, 1);
+    assert!(matches!(rx.try_recv().unwrap(), NetCommand::UseItem(_)));
+    assert!(rx.try_recv().is_err());
 }

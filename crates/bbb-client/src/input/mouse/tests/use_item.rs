@@ -120,7 +120,7 @@ fn sign_editor_mouse_press_does_not_queue_gameplay_input() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert_eq!(counters.swing_commands_queued, 0);
     assert_eq!(counters.player_action_commands_queued, 0);
     assert_eq!(counters.attack_entity_commands_queued, 0);
@@ -132,7 +132,7 @@ fn left_mouse_release_aborts_destroying_block() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = WorldStore::new();
     world.set_local_destroying_block(BlockPos { x: 2, y: 65, z: -3 });
     let mut counters = NetCounters::default();
@@ -146,7 +146,7 @@ fn left_mouse_release_aborts_destroying_block() {
         ElementState::Released,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.player_action_commands_queued, 1);
     assert_eq!(counters.swing_commands_queued, 0);

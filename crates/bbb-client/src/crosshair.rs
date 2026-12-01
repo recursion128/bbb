@@ -236,18 +236,54 @@ pub(crate) fn crosshair_pick_from_camera(
         .filter(|hit| distance_sq(ray.eye, block_hit_location(*hit)) <= block_range * block_range);
     let local_player_id = world.local_player_id();
     let camera_entity_id = world.camera_entity_id();
+    let except_root_vehicle_id = camera_entity_id
+        .or(local_player_id)
+        .map(|id| root_vehicle_id(world, id));
     let target = crosshair_target_from_ray(
         world,
         ray,
         raw_block_hit,
         block_range,
         entity_range,
+        except_root_vehicle_id,
         |entity_id| {
             local_player_id.is_some_and(|id| id == entity_id)
                 || camera_entity_id.is_some_and(|id| id == entity_id)
         },
     );
     CrosshairPick { block_hit, target }
+}
+
+/// Vanilla `Player.isWithinEntityInteractionRange` (`Player.java:1977-1985`):
+/// checks squared distance from the player's eye position to the entity's
+/// bounding box against `entity_interaction_range()`.
+pub(crate) fn entity_within_interaction_range(
+    world: &WorldStore,
+    player_pose: Option<LocalPlayerPoseState>,
+    hit: CrosshairEntityHit,
+) -> bool {
+    let Some(player_pose) = player_pose else {
+        return false;
+    };
+    let eye = eye_position_from_player_pose(player_pose, world.local_player_eye_height(player_pose));
+    let max_range = entity_interaction_range(world);
+    let max_range_sq = max_range * max_range;
+    if let Some(target) = world
+        .entity_pick_targets()
+        .into_iter()
+        .find(|target| target.entity_id == hit.entity_id)
+    {
+        let (min, max) = entity_target_box(
+            EntityRaycastTarget {
+                target,
+                same_root_vehicle: false,
+            },
+            0.0,
+        );
+        point_to_box_distance_sq(eye, min, max) < max_range_sq
+    } else {
+        distance_sq(eye, [hit.location.x, hit.location.y, hit.location.z]) < max_range_sq
+    }
 }
 
 /// Vanilla `DebugRenderer.getTargetedEntity(cameraEntity, 8)` probe used by
@@ -259,6 +295,9 @@ pub(crate) fn debug_targeted_entity_from_camera(
 ) -> Option<i32> {
     let local_player_id = world.local_player_id();
     let camera_entity_id = world.camera_entity_id();
+    let except_root_vehicle_id = camera_entity_id
+        .or(local_player_id)
+        .map(|id| root_vehicle_id(world, id));
     let mut excluded_entity_id = |entity_id| {
         local_player_id.is_some_and(|id| id == entity_id)
             || camera_entity_id.is_some_and(|id| id == entity_id)
@@ -267,6 +306,7 @@ pub(crate) fn debug_targeted_entity_from_camera(
         world,
         crosshair_ray_from_camera_pose(pose?),
         8.0,
+        except_root_vehicle_id,
         &mut excluded_entity_id,
     )
     .map(|hit| hit.hit.entity_id)
@@ -278,6 +318,7 @@ pub(crate) fn crosshair_target_from_world(
     pose: Option<LocalPlayerPoseState>,
 ) -> Option<CrosshairTarget> {
     let local_player_id = world.local_player_id();
+    let except_root_vehicle_id = local_player_id.map(|id| root_vehicle_id(world, id));
     let pose = pose?;
     let ray = crosshair_ray_from_player_pose(pose, world.local_player_eye_height(pose));
     let block_range = block_interaction_range(world);
@@ -288,6 +329,7 @@ pub(crate) fn crosshair_target_from_world(
         crosshair_block_hit_from_ray(world, ray, block_range.max(entity_range)),
         block_range,
         entity_range,
+        except_root_vehicle_id,
         |entity_id| local_player_id.is_some_and(|id| id == entity_id),
     )
 }
@@ -298,6 +340,7 @@ fn crosshair_target_from_ray<F>(
     raw_block_hit: Option<CrosshairBlockHit>,
     block_range: f64,
     entity_range: f64,
+    except_root_vehicle_id: Option<i32>,
     mut excluded_entity_id: F,
 ) -> Option<CrosshairTarget>
 where
@@ -315,12 +358,22 @@ where
             return Some(target);
         }
     }
+    // Vanilla `LocalPlayer.pick` (`LocalPlayer.java:1258-1288`): search entities
+    // up to `max(block_range, entity_range)` clipped by any block hit, pick the
+    // nearer hit, then apply that hit type's interaction range limit.
     let raw_block_distance_sq = raw_block_hit
         .map(|hit| distance_sq(eye, block_hit_location(hit)))
         .unwrap_or(f64::INFINITY);
-    let entity_max_distance = raw_block_distance_sq.sqrt().min(entity_range);
+    let search_range = block_range.max(entity_range);
+    let entity_max_distance = raw_block_distance_sq.sqrt().min(search_range);
     let entity_hit = if entity_max_distance > 0.0 {
-        crosshair_entity_hit_from_ray(world, ray, entity_max_distance, &mut excluded_entity_id)
+        crosshair_entity_hit_from_ray(
+            world,
+            ray,
+            entity_max_distance,
+            except_root_vehicle_id,
+            &mut excluded_entity_id,
+        )
     } else {
         None
     };
@@ -484,10 +537,33 @@ fn entity_in_interaction_range(entity: RaycastEntityHit, entity_interaction_rang
     entity.distance_sq < entity_interaction_range * entity_interaction_range
 }
 
+fn root_vehicle_id(world: &WorldStore, entity_id: i32) -> i32 {
+    if world.local_player_id() == Some(entity_id) {
+        if let Some(root_vehicle_id) = world.local_player_root_vehicle_id() {
+            return root_vehicle_id;
+        }
+    }
+    let mut current = entity_id;
+    for _ in 0..64 {
+        let Some(vehicle_id) = world
+            .probe_entity(current)
+            .and_then(|entity| entity.vehicle_id)
+        else {
+            break;
+        };
+        if vehicle_id == current {
+            break;
+        }
+        current = vehicle_id;
+    }
+    current
+}
+
 fn crosshair_entity_hit_from_ray<F>(
     world: &WorldStore,
     ray: CrosshairRay,
     max_distance: f64,
+    except_root_vehicle_id: Option<i32>,
     excluded_entity_id: &mut F,
 ) -> Option<RaycastEntityHit>
 where
@@ -500,7 +576,12 @@ where
             if excluded_entity_id(target.entity_id) {
                 None
             } else {
-                Some(EntityRaycastTarget { target })
+                let same_root_vehicle = except_root_vehicle_id
+                    .is_some_and(|root_id| root_vehicle_id(world, target.entity_id) == root_id);
+                Some(EntityRaycastTarget {
+                    target,
+                    same_root_vehicle,
+                })
             }
         });
     raycast_crosshair_entity_hit(ray, max_distance, targets)
@@ -527,7 +608,10 @@ where
             if excluded_entity_id(target.entity_id) {
                 None
             } else {
-                Some(EntityRaycastTarget { target })
+                Some(EntityRaycastTarget {
+                    target,
+                    same_root_vehicle: false,
+                })
             }
         });
     raycast_crosshair_entity_hit_between(
@@ -645,6 +729,7 @@ where
 #[derive(Debug, Clone, Copy)]
 struct EntityRaycastTarget {
     target: EntityPickTargetState,
+    same_root_vehicle: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -671,33 +756,69 @@ where
         return None;
     }
 
+    // Vanilla `ProjectileUtil.getEntityHitResult` (`ProjectileUtil.java:117-145`):
+    // tracks `nearest` squared distance; traces starting inside a hitbox set
+    // `nearest = 0.0`, while positive-distance hits sharing `except`'s root
+    // vehicle are skipped unless `nearest == 0.0`.
+    let mut nearest_dist_sq = max_distance * max_distance;
     let mut nearest: Option<RaycastEntityHit> = None;
     for target in targets {
-        let Some(distance) = raycast_entity_target_distance(eye, direction, max_distance, target)
-        else {
+        let inflate = f64::from(target.target.bounds.pick_radius);
+        let (min, max) = entity_target_box(target, inflate);
+        if contains_point(min, max, eye) {
+            if nearest_dist_sq >= 0.0 {
+                let location = ProtocolVec3d {
+                    x: eye[0],
+                    y: eye[1],
+                    z: eye[2],
+                };
+                nearest = Some(RaycastEntityHit {
+                    hit: CrosshairEntityHit {
+                        entity_id: target.target.entity_id,
+                        location,
+                        relative_location: ProtocolVec3d {
+                            x: location.x - target.target.position.x,
+                            y: location.y - target.target.position.y,
+                            z: location.z - target.target.position.z,
+                        },
+                    },
+                    distance_sq: 0.0,
+                });
+                nearest_dist_sq = 0.0;
+            }
+            continue;
+        }
+        let Some(distance) = ray_box_distance(eye, direction, max_distance, min, max) else {
             continue;
         };
         let distance_sq = distance * distance;
-        if nearest.is_some_and(|hit| hit.distance_sq <= distance_sq) {
-            continue;
-        }
-        let location = ProtocolVec3d {
-            x: eye[0] + direction[0] * distance,
-            y: eye[1] + direction[1] * distance,
-            z: eye[2] + direction[2] * distance,
-        };
-        nearest = Some(RaycastEntityHit {
-            hit: CrosshairEntityHit {
-                entity_id: target.target.entity_id,
-                location,
-                relative_location: ProtocolVec3d {
-                    x: location.x - target.target.position.x,
-                    y: location.y - target.target.position.y,
-                    z: location.z - target.target.position.z,
+        if distance_sq < nearest_dist_sq || nearest_dist_sq == 0.0 {
+            let location = ProtocolVec3d {
+                x: eye[0] + direction[0] * distance,
+                y: eye[1] + direction[1] * distance,
+                z: eye[2] + direction[2] * distance,
+            };
+            let hit = RaycastEntityHit {
+                hit: CrosshairEntityHit {
+                    entity_id: target.target.entity_id,
+                    location,
+                    relative_location: ProtocolVec3d {
+                        x: location.x - target.target.position.x,
+                        y: location.y - target.target.position.y,
+                        z: location.z - target.target.position.z,
+                    },
                 },
-            },
-            distance_sq,
-        });
+                distance_sq,
+            };
+            if target.same_root_vehicle {
+                if nearest_dist_sq == 0.0 {
+                    nearest = Some(hit);
+                }
+            } else {
+                nearest = Some(hit);
+                nearest_dist_sq = distance_sq;
+            }
+        }
     }
     nearest
 }
@@ -765,17 +886,6 @@ where
 struct EntityTargetIntersection {
     location: [f64; 3],
     distance_sq: f64,
-}
-
-fn raycast_entity_target_distance(
-    eye: [f64; 3],
-    direction: [f64; 3],
-    max_distance: f64,
-    target: EntityRaycastTarget,
-) -> Option<f64> {
-    let inflate = f64::from(target.target.bounds.pick_radius);
-    let (min, max) = entity_target_box(target, inflate);
-    ray_box_distance(eye, direction, max_distance, min, max)
 }
 
 fn raycast_entity_target_intersection_between(
@@ -1110,6 +1220,13 @@ fn distance_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+fn point_to_box_distance_sq(point: [f64; 3], min: [f64; 3], max: [f64; 3]) -> f64 {
+    let dx = (min[0] - point[0]).max(0.0).max(point[0] - max[0]);
+    let dy = (min[1] - point[1]).max(0.0).max(point[1] - max[1]);
+    let dz = (min[2] - point[2]).max(0.0).max(point[2] - max[2]);
     dx * dx + dy * dy + dz * dz
 }
 

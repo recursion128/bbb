@@ -318,6 +318,18 @@ pub(super) fn bind_stored_client_options(
     flag!("client_toggle_attack", "toggleAttack", client_toggle_attack);
     flag!("client_toggle_use", "toggleUse", client_toggle_use);
     parsed!(
+        "client_sprint_window",
+        "sprintWindow",
+        Integer,
+        client_sprint_window,
+        parse_client_sprint_window
+    );
+    flag!(
+        "client_operator_items_tab",
+        "operatorItemsTab",
+        client_operator_items_tab
+    );
+    parsed!(
         "client_mouse_wheel_sensitivity",
         "mouseWheelSensitivity",
         Double,
@@ -696,6 +708,19 @@ pub(super) fn apply_graphics_preset(args: &mut Args, stored: &StoredOptions<'_>)
             args.fabulous_texture_filtering = !stored.is_explicit("terrain_texture_filtering");
         }
         GraphicsPresetArg::Custom => unreachable!("handled above"),
+    }
+}
+
+pub(super) fn parse_client_sprint_window(value: &str) -> std::result::Result<u8, String> {
+    // Vanilla `Options.sprintWindow` (`Options.java:580-589`): `IntRange(0, 10)`,
+    // where `0` disables double-tap sprint.
+    let ticks = value
+        .parse::<u8>()
+        .map_err(|_| format!("sprint window must be an integer between 0 and 10: {value}"))?;
+    if ticks <= 10 {
+        Ok(ticks)
+    } else {
+        Err(format!("sprint window must be between 0 and 10, got {ticks}"))
     }
 }
 

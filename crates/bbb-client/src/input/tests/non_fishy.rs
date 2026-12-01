@@ -20,6 +20,14 @@ fn non_fishy_command_suggestion_anchor_uses_chat_input_width_but_popup_stays_ord
     let mut counters = NetCounters::default();
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
+    open_chat_entry(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        ChatMethod::Message,
+        false,
+    );
     handle_text_input(&mut input, &mut counters, &mut world, &commands, "/a");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,

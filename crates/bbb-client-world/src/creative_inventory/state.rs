@@ -21,6 +21,8 @@ pub struct CreativeInventoryState {
     hotbar_pop_times: [u8; PLAYER_HOTBAR_SIZE],
     #[serde(default)]
     generation: u64,
+    #[serde(default)]
+    operator_items_tab: bool,
 }
 
 impl Default for CreativeInventoryState {
@@ -30,11 +32,20 @@ impl Default for CreativeInventoryState {
             last_build_error: None,
             hotbar_pop_times: [0; PLAYER_HOTBAR_SIZE],
             generation: 0,
+            operator_items_tab: false,
         }
     }
 }
 
 impl WorldStore {
+    pub fn set_operator_items_tab(&mut self, enabled: bool) {
+        self.creative_inventory.operator_items_tab = enabled;
+    }
+
+    pub fn operator_items_tab(&self) -> bool {
+        self.creative_inventory.operator_items_tab
+    }
+
     pub fn rebuild_creative_inventory(
         &mut self,
         display_operator_tab: bool,

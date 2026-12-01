@@ -661,9 +661,6 @@ pub(crate) fn enqueue_simulation_window_event(
         }
         WindowEvent::KeyboardInput { event, .. } => {
             update_keyboard_modifiers_for_key(keyboard_modifiers, event.physical_key, event.state);
-            if event.physical_key == PhysicalKey::Code(KeyCode::F9) && event.repeat {
-                return true;
-            }
             let clipboard_text = should_read_clipboard_for_key_event(
                 *keyboard_modifiers,
                 event.physical_key,

@@ -527,16 +527,6 @@ fn run_client(mut args: startup::Args) -> Result<()> {
             application_failures
                 .borrow_mut()
                 .attach_client_options(options.options().dump_for_report());
-            let rebound: Vec<_> = crate::options::key_bindings::rebound_keys(options.options())
-                .into_iter()
-                .filter(|(name, _)| name.starts_with("key.debug."))
-                .collect();
-            if !rebound.is_empty() {
-                tracing::warn!(
-                    bindings = ?rebound,
-                    "options.txt rebinds debug keys this client still reads at their Vanilla defaults"
-                );
-            }
             if let Err(error) = options.save_started_cleanly(true) {
                 tracing::warn!(%error, "failed to mark initial client load complete");
             }

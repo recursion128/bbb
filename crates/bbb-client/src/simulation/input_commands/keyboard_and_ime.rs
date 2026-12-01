@@ -9,8 +9,13 @@ impl SimulationInputRuntime {
         context: &mut SimulationInputContext<'_, '_>,
     ) {
         self.keyboard_events = self.keyboard_events.saturating_add(1);
-        if physical_key == PhysicalKey::Code(KeyCode::F9) {
-            if state == ElementState::Pressed {
+        if physical_key == PhysicalKey::Code(KeyCode::F9)
+            && context.input.f9_recording_shortcut_allowed()
+        {
+            let pressed = state == ElementState::Pressed;
+            let just_pressed = pressed && !context.input.physical_key_down(KeyCode::F9);
+            context.input.set_physical_key_down(KeyCode::F9, pressed);
+            if just_pressed {
                 context.platform.submit(PlatformEffect::ToggleRecording);
             }
             return;

@@ -126,7 +126,14 @@ impl WorldStore {
     }
 
     pub fn open_local_inventory(&mut self) -> bool {
-        match self.open_local_inventory_with_operator_tab(false) {
+        self.open_local_inventory_for_option(self.operator_items_tab())
+    }
+
+    /// Vanilla `InventoryScreen.init` (`InventoryScreen.java:47-55`): passes
+    /// `options.operatorItemsTab().get()` when opening the local Creative
+    /// inventory, falling back to the survival inventory on build error.
+    pub fn open_local_inventory_for_option(&mut self, display_operator_tab: bool) -> bool {
+        match self.open_local_inventory_with_operator_tab(display_operator_tab) {
             Ok(opened) => opened,
             Err(error) => {
                 self.record_apply_error("creative_inventory", error.to_string());

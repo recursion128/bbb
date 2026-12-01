@@ -587,6 +587,22 @@ define_startup_args! {
         action = ArgAction::Set
     )]
     pub(crate) client_toggle_use: bool,
+    /// Double-tap forward sprint activation window in ticks (`0..=10`; `0` disables double-tap sprint).
+    #[arg(
+        long = "sprint-window",
+        help_heading = "Controls & Gameplay",
+        default_value_t = 7,
+        value_parser = parse_client_sprint_window
+    )]
+    pub(crate) client_sprint_window: u8,
+    /// Show the Operator Utilities tab in Creative inventory when permitted.
+    #[arg(
+        long = "operator-items-tab",
+        help_heading = "Controls & Gameplay",
+        default_value_t = false,
+        action = ArgAction::Set
+    )]
+    pub(crate) client_operator_items_tab: bool,
     /// Resolved from every `key_<name>` line at once, so it has no flag of its
     /// own the way the single-valued options above do.
     #[arg(skip)]
@@ -1304,6 +1320,8 @@ impl Args {
             client_toggle_sprint: false,
             client_toggle_attack: false,
             client_toggle_use: false,
+            client_sprint_window: 7,
+            client_operator_items_tab: false,
             client_key_bindings: KeyBindings::default(),
             client_show_subtitles: false,
             client_sound_device: String::new(),

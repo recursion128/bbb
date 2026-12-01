@@ -814,6 +814,14 @@ fn suggestion_list_width_measures_the_resolved_run_list_not_the_raw_string() {
     let mut counters = NetCounters::default();
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
+    open_chat_entry(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        ChatMethod::Message,
+        false,
+    );
     handle_text_input(&mut input, &mut counters, &mut world, &commands, "/a");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,
@@ -835,7 +843,10 @@ fn suggestion_list_width_measures_the_resolved_run_list_not_the_raw_string() {
             bbb_client_render::HudStyledTextRun {
                 shadow_color: None,
                 text: "seed".to_string(),
-                style: Default::default(),
+                style: bbb_client_render::HudTextStyle {
+                    explicit_false_flags: bbb_client_render::HudTextStyle::ALL_EXPLICIT_FALSE,
+                    ..Default::default()
+                },
                 color: Some(0xFF_5555),
             },
             bbb_client_render::HudStyledTextRun::plain("plain"),

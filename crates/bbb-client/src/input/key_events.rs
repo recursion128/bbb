@@ -23,26 +23,54 @@ fn record_key_input(input: &mut ClientInputState, code: KeyCode, pressed: bool) 
     input.set_control_key(code, pressed);
 }
 
-fn handle_player_status_key(
+fn record_physical_binding_input(
+    input: &mut ClientInputState,
+    bound: ResolvedBinding,
+    pressed: bool,
+) {
+    match bound {
+        ResolvedBinding::Key(code) => record_key_input(input, code, pressed),
+        ResolvedBinding::Scancode(code) => input.set_scancode_down(code, pressed),
+        ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => {}
+    }
+}
+
+fn hotbar_slot_for_resolved_binding(bindings: &KeyBindings, bound: ResolvedBinding) -> Option<u8> {
+    if bound == ResolvedBinding::Unbound {
+        return None;
+    }
+    HOTBAR_BINDING_NAMES
+        .iter()
+        .position(|name| bindings.resolved(name) == bound)
+        .map(|slot| slot as u8)
+}
+
+fn handle_player_status_binding(
     input: &ClientInputState,
     counters: &mut NetCounters,
     world: &mut WorldStore,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
-    code: KeyCode,
+    bound: ResolvedBinding,
     pressed: bool,
 ) -> bool {
     if !pressed {
         return false;
     }
     if world.local_player_is_dead() {
-        if matches!(code, KeyCode::Enter | KeyCode::Space) {
+        if matches!(
+            bound,
+            ResolvedBinding::Key(KeyCode::Enter | KeyCode::Space)
+        ) {
             queue_perform_respawn_command(counters, net_commands);
         }
         return true;
     }
 
     if world.local_player_is_sleeping() {
-        if matches!(code, KeyCode::Escape | KeyCode::Enter | KeyCode::Space) {
+        if matches!(
+            bound,
+            ResolvedBinding::Key(KeyCode::Escape | KeyCode::Enter | KeyCode::Space)
+        ) {
             queue_player_command_action(
                 counters,
                 world,
@@ -53,12 +81,32 @@ fn handle_player_status_key(
             return true;
         }
         // Vanilla `InBedChatScreen` allows opening chat/command while sleeping.
-        if input.binding_matches("key.chat", code) || input.binding_matches("key.command", code) {
+        if input.binding_matches_resolved("key.chat", bound)
+            || input.binding_matches_resolved("key.command", bound)
+        {
             return false;
         }
         return true;
     }
     false
+}
+
+fn handle_player_status_key(
+    input: &ClientInputState,
+    counters: &mut NetCounters,
+    world: &mut WorldStore,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    code: KeyCode,
+    pressed: bool,
+) -> bool {
+    handle_player_status_binding(
+        input,
+        counters,
+        world,
+        net_commands,
+        ResolvedBinding::Key(code),
+        pressed,
+    )
 }
 
 /// Vanilla `Minecraft.getQuickActionsDialog` (`Minecraft.java:2036-2045`):
@@ -151,13 +199,104 @@ fn handle_inventory_screen_key(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_gameplay_key(
+pub(super) fn handle_gameplay_mouse_input_with_item_runtime(
     input: &mut ClientInputState,
     counters: &mut NetCounters,
     world: &mut WorldStore,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
     item_runtime: Option<&NativeItemRuntime>,
-    code: KeyCode,
+    button: MouseButton,
+    state: ElementState,
+    text_measurer: &impl CommandSuggestionTextMeasurer,
+    first_person_hand_presentation: &mut crate::item_models::FirstPersonHandPresentation,
+    entity_partial_tick: f32,
+    level_random: &mut bbb_client_world::LevelEventSoundRandomState,
+    audio_events: &mut Option<&mut dyn crate::audio_runtime::AudioEventSink>,
+) {
+    if !input.focused
+        || input.sign_editor_is_open()
+        || input.death_screen().is_some()
+        || input.game_event_screen_runtime().is_some()
+        || input.screen.book().is_some()
+        || input.advancements_screen_is_open()
+        || input.game_rules_screen().is_some()
+    {
+        return;
+    }
+    let pressed = state == ElementState::Pressed;
+    let just_pressed = pressed;
+    input.set_mouse_button_down(button, pressed);
+    let bound = ResolvedBinding::from_mouse_button(button);
+    handle_gameplay_binding(
+        input,
+        counters,
+        world,
+        net_commands,
+        item_runtime,
+        bound,
+        pressed,
+        just_pressed,
+        text_measurer,
+        first_person_hand_presentation,
+        entity_partial_tick,
+        level_random,
+        audio_events,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_gameplay_mouse_input(
+    input: &mut ClientInputState,
+    counters: &mut NetCounters,
+    world: &mut WorldStore,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    item_runtime: Option<&NativeItemRuntime>,
+    button: MouseButton,
+    state: ElementState,
+    text_measurer: &impl CommandSuggestionTextMeasurer,
+    first_person_hand_presentation: &mut crate::item_models::FirstPersonHandPresentation,
+    entity_partial_tick: f32,
+    level_random: &mut bbb_client_world::LevelEventSoundRandomState,
+    audio_events: &mut Option<&mut dyn crate::audio_runtime::AudioEventSink>,
+    platform: &mut PlatformEffects,
+) {
+    let pressed = state == ElementState::Pressed;
+    handle_gameplay_mouse_input_with_item_runtime(
+        input,
+        counters,
+        world,
+        net_commands,
+        item_runtime,
+        button,
+        state,
+        text_measurer,
+        first_person_hand_presentation,
+        entity_partial_tick,
+        level_random,
+        audio_events,
+    );
+    if input.chat_entry_is_active() && pressed {
+        platform.submit(PlatformEffect::ScreenNarrationInput {
+            target: ScreenNarrationTarget::Chat,
+            input: ScreenNarrationInput::MouseAction,
+        });
+    }
+    if input.social_interactions_runtime().is_some() && pressed {
+        platform.submit(PlatformEffect::ScreenNarrationInput {
+            target: ScreenNarrationTarget::SocialInteractions,
+            input: ScreenNarrationInput::MouseAction,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_gameplay_binding(
+    input: &mut ClientInputState,
+    counters: &mut NetCounters,
+    world: &mut WorldStore,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    item_runtime: Option<&NativeItemRuntime>,
+    bound: ResolvedBinding,
     pressed: bool,
     just_pressed: bool,
     text_measurer: &impl CommandSuggestionTextMeasurer,
@@ -166,32 +305,36 @@ fn handle_gameplay_key(
     level_random: &mut bbb_client_world::LevelEventSoundRandomState,
     audio_events: &mut Option<&mut dyn crate::audio_runtime::AudioEventSink>,
 ) {
-    if handle_player_status_key(input, counters, world, net_commands, code, pressed) {
+    if handle_player_status_binding(input, counters, world, net_commands, bound, pressed) {
         return;
     }
 
     if pressed {
-        if just_pressed && matches!(code, KeyCode::Escape) {
-            input.set_key_down(code, false);
-            input.open_debug_pause_screen_with_menu(world, counters, net_commands);
-            return;
+        if let ResolvedBinding::Key(code) = bound {
+            if just_pressed && matches!(code, KeyCode::Escape) {
+                input.set_key_down(code, false);
+                input.open_debug_pause_screen_with_menu(world, counters, net_commands);
+                return;
+            }
+            if just_pressed {
+                input.record_debug_profiler_chart_navigation_key(code);
+            }
         }
-        if just_pressed {
-            input.record_debug_profiler_chart_navigation_key(code);
-        }
-        if just_pressed && input.binding_matches("key.toggleGui", code) {
+        if just_pressed && input.binding_matches_resolved("key.toggleGui", bound) {
             input.hide_gui = !input.hide_gui;
             return;
         }
-        if just_pressed && input.binding_matches("key.toggleSpectatorShaderEffects", code) {
+        if just_pressed
+            && input.binding_matches_resolved("key.toggleSpectatorShaderEffects", bound)
+        {
             input.toggle_camera_post_effect();
             return;
         }
-        if just_pressed && input.binding_matches("key.togglePerspective", code) {
+        if just_pressed && input.binding_matches_resolved("key.togglePerspective", bound) {
             input.cycle_camera_type(current_post_effect_id_from_world(world));
             return;
         }
-        if let Some(slot) = hotbar_slot_for_key(input.key_bindings(), code) {
+        if let Some(slot) = hotbar_slot_for_resolved_binding(input.key_bindings(), bound) {
             if world.local_player_is_spectator() {
                 input.handle_spectator_hotbar_selected(world, counters, net_commands, slot);
                 return;
@@ -202,7 +345,10 @@ fn handle_gameplay_key(
             select_hotbar_slot(counters, world, net_commands, slot);
             return;
         }
-        if just_pressed && input.binding_matches("key.drop", code) {
+        // Vanilla `KeyboardHandler.keyPress` (`KeyboardHandler.java:582-588`) queues
+        // clicks on keyboard repeat as well as initial press, and `Minecraft.handleKeybinds`
+        // (`Minecraft.java:1981-1985`) consumes every queued `keyDrop` click.
+        if input.binding_matches_resolved("key.drop", bound) {
             if world.local_player_is_spectator() {
                 return;
             }
@@ -219,7 +365,7 @@ fn handle_gameplay_key(
             }
             return;
         }
-        if just_pressed && input.binding_matches("key.swapOffhand", code) {
+        if just_pressed && input.binding_matches_resolved("key.swapOffhand", bound) {
             if world.local_player_is_spectator() {
                 return;
             }
@@ -230,7 +376,7 @@ fn handle_gameplay_key(
             );
             return;
         }
-        if just_pressed && input.binding_matches("key.inventory", code) {
+        if just_pressed && input.binding_matches_resolved("key.inventory", bound) {
             if world
                 .local_player_server_controlled_inventory_vehicle_id()
                 .is_some()
@@ -251,48 +397,51 @@ fn handle_gameplay_key(
             }
             return;
         }
-        if just_pressed && input.binding_matches("key.advancements", code) {
+        if just_pressed && input.binding_matches_resolved("key.advancements", bound) {
             input.open_advancements_screen(counters, world, net_commands, false);
             return;
         }
-        if just_pressed && input.binding_matches("key.quickActions", code) {
+        if just_pressed && input.binding_matches_resolved("key.quickActions", bound) {
             if let Some(dialog) = resolve_quick_actions_dialog(world) {
                 input.show_dialog(dialog);
             }
             return;
         }
-        if just_pressed && input.binding_matches("key.socialInteractions", code) {
+        if just_pressed && input.binding_matches_resolved("key.socialInteractions", bound) {
             input.open_social_interactions_screen(world, counters, net_commands);
             return;
         }
-        if just_pressed && input.binding_matches("key.smoothCamera", code) {
+        if just_pressed && input.binding_matches_resolved("key.smoothCamera", bound) {
             // Vanilla `Minecraft.handleKeybinds`: each `key.smoothCamera`
             // click flips the transient `Options.smoothCamera` toggle.
             input.smooth_camera = !input.smooth_camera;
             return;
         }
-        if just_pressed && input.binding_matches("key.chat", code) {
+        let suppress_opening_text =
+            matches!(bound, ResolvedBinding::Key(_) | ResolvedBinding::Scancode(_));
+        if just_pressed && input.binding_matches_resolved("key.chat", bound) {
             open_chat_entry_with_measurer(
                 input,
                 world,
                 counters,
                 net_commands,
                 ChatMethod::Message,
-                true,
+                suppress_opening_text,
                 text_measurer,
             );
             return;
         }
-        if just_pressed && input.binding_matches("key.command", code) {
+        if just_pressed && input.binding_matches_resolved("key.command", bound) {
             open_chat_entry_with_measurer(
                 input,
                 world,
                 counters,
                 net_commands,
                 ChatMethod::Command,
-                true,
+                suppress_opening_text,
                 text_measurer,
             );
+            input.refresh_chat_command_suggestions(counters, world, net_commands);
             return;
         }
     }
@@ -309,7 +458,7 @@ fn handle_gameplay_key(
             world,
             counters,
             net_commands,
-            BoundInput::Key(code),
+            bound,
             state,
             entity_partial_tick,
             level_random,
@@ -317,42 +466,44 @@ fn handle_gameplay_key(
         );
     }
 
+    // Vanilla `KeyboardInput.tick` (`KeyboardInput.java:24-32`) reads only the
+    // configured movement `KeyMapping`s without hardcoded arrow/right-modifier aliases.
     let before = player_input_from_state(input);
-    let matches_binding =
-        |name: &str, alias: KeyCode| input.binding_matches(name, code) || code == alias;
-    let handled = if matches_binding("key.forward", KeyCode::ArrowUp) {
+    let mut handled = false;
+    if input.binding_matches_resolved("key.forward", bound) {
         input.forward = pressed;
         if pressed && !before.forward {
             maybe_apply_forward_sprint_trigger(input, world);
         }
-        true
-    } else if matches_binding("key.back", KeyCode::ArrowDown) {
+        handled = true;
+    }
+    if input.binding_matches_resolved("key.back", bound) {
         input.backward = pressed;
         if pressed {
             input.clear_sprint_trigger();
         }
-        true
-    } else if matches_binding("key.left", KeyCode::ArrowLeft) {
+        handled = true;
+    }
+    if input.binding_matches_resolved("key.left", bound) {
         input.left = pressed;
-        true
-    } else if matches_binding("key.right", KeyCode::ArrowRight) {
+        handled = true;
+    }
+    if input.binding_matches_resolved("key.right", bound) {
         input.right = pressed;
-        true
-    } else if input.binding_matches("key.jump", code) {
+        handled = true;
+    }
+    if input.binding_matches_resolved("key.jump", bound) {
         input.jump = pressed;
-        true
-    } else if matches_binding("key.sneak", KeyCode::ShiftRight) {
-        let down = if matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
-            input.shift_down()
-        } else {
-            pressed
-        };
-        input.sneak = input.toggled_down(input.toggle_crouch, input.sneak, just_pressed, down);
+        handled = true;
+    }
+    if input.binding_matches_resolved("key.sneak", bound) {
+        input.sneak = input.toggled_down(input.toggle_crouch, input.sneak, just_pressed, pressed);
         if input.sneak {
             input.clear_sprint_trigger();
         }
-        true
-    } else if matches_binding("key.sprint", KeyCode::ControlRight) {
+        handled = true;
+    }
+    if input.binding_matches_resolved("key.sprint", bound) {
         input.sprint_key_down = input.toggled_down(
             input.toggle_sprint,
             input.sprint_key_down,
@@ -362,10 +513,8 @@ fn handle_gameplay_key(
         if input.sprint_key_down {
             input.clear_sprint_trigger();
         }
-        true
-    } else {
-        false
-    };
+        handled = true;
+    }
     if handled {
         let after = player_input_from_state(input);
         if after != before {
@@ -420,30 +569,12 @@ fn handle_chat_entry_text(
     text: &str,
     text_measurer: &impl CommandSuggestionTextMeasurer,
 ) {
-    let opened_from_command_text = input.screen.chat_entry().is_none() && text.starts_with('/');
     if input.screen.chat_entry().is_none() {
-        if !text.starts_with('/') {
-            return;
-        }
-        open_chat_entry_with_measurer(
-            input,
-            world,
-            counters,
-            net_commands,
-            ChatMethod::Command,
-            true,
-            text_measurer,
-        );
+        return;
     }
 
-    let text = if opened_from_command_text {
-        text.strip_prefix('/').unwrap_or(text)
-    } else {
-        text
-    };
-
-    let chat_binding = input.key_bindings().input("key.chat");
-    let command_binding = input.key_bindings().input("key.command");
+    let chat_binding = input.key_bindings().resolved("key.chat");
+    let command_binding = input.key_bindings().resolved("key.command");
     let suppress_opening_text = input.screen.chat_entry_mut().is_some_and(|entry| {
         if !entry.suppress_open_key_commit {
             return false;
@@ -452,19 +583,21 @@ fn handle_chat_entry_text(
         match &entry.owner {
             CommandEntryKind::Chat(screen) => match screen.method {
                 ChatMethod::Message => match chat_binding {
-                    BoundInput::Key(code) => {
+                    ResolvedBinding::Scancode(_) => true,
+                    ResolvedBinding::Key(code) => {
                         crate::input::key_code_matches_opening_text(code, text)
                     }
-                    _ => matches!(text, "t" | "T"),
+                    ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => false,
                 },
                 ChatMethod::Command => {
                     text.is_empty()
-                        || text == "/"
-                        || matches!(
-                            command_binding,
-                            BoundInput::Key(code)
-                                if crate::input::key_code_matches_opening_text(code, text)
-                        )
+                        || match command_binding {
+                            ResolvedBinding::Scancode(_) => true,
+                            ResolvedBinding::Key(code) => {
+                                crate::input::key_code_matches_opening_text(code, text)
+                            }
+                            ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => false,
+                        }
                 }
             },
             CommandEntryKind::CommandBlock(_) | CommandEntryKind::MinecartCommandBlock(_) => false,
@@ -545,20 +678,34 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
     audio_events: &mut Option<&mut dyn crate::audio_runtime::AudioEventSink>,
 ) -> bool {
     input.set_chat_input_surface_size(surface_size);
-    let PhysicalKey::Code(code) = physical_key else {
+    let bound = ResolvedBinding::from_physical_key(physical_key);
+    if bound == ResolvedBinding::Unbound {
         return false;
+    }
+    let key_code = match bound {
+        ResolvedBinding::Key(code) => Some(code),
+        _ => None,
     };
     let pressed = state == ElementState::Pressed;
-    let just_pressed = pressed && !input.physical_key_down(code);
+    let just_pressed = pressed
+        && match bound {
+            ResolvedBinding::Key(code) => !input.physical_key_down(code),
+            ResolvedBinding::Scancode(scancode) => !input.physical_scancode_down(scancode),
+            ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => false,
+        };
     if input.handle_global_key_press(physical_key, state) {
-        record_key_input(input, code, pressed);
+        record_physical_binding_input(input, bound, pressed);
         return true;
     }
-    input.set_physical_key_down(code, pressed);
+    match bound {
+        ResolvedBinding::Key(code) => input.set_physical_key_down(code, pressed),
+        ResolvedBinding::Scancode(scancode) => input.set_physical_scancode_down(scancode, pressed),
+        ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => {}
+    }
     let screen_was_open = input.current_screen().is_some();
     macro_rules! narrator_key {
         () => {
-            if pressed && code == KeyCode::KeyB {
+            if pressed && key_code == Some(KeyCode::KeyB) {
                 input.handle_narrator_hotkey(world);
             }
         };
@@ -588,16 +735,18 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
     }
     match input.current_screen() {
         Some(Screen::CommandConfirmation(_)) => {
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
-            input.handle_command_confirmation_key(
-                world,
-                counters,
-                net_commands,
-                code,
-                pressed,
-                text_measurer,
-            );
+            if let Some(code) = key_code {
+                input.handle_command_confirmation_key(
+                    world,
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    text_measurer,
+                );
+            }
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
                     target: ScreenNarrationTarget::CommandConfirmation,
@@ -611,9 +760,11 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
             );
         }
         Some(Screen::Disconnected(_)) => {
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             capture_cursor(cursor_captured, false, platform);
-            input.handle_disconnected_screen_key(code, state);
+            if let Some(code) = key_code {
+                input.handle_disconnected_screen_key(code, state);
+            }
             collect_disconnected_screen_platform_effects(input, platform);
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
@@ -623,13 +774,13 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
             }
         }
         Some(Screen::ChatRestrictions(_)) => {
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
             if just_pressed
                 && matches!(
-                    code,
-                    KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
+                    key_code,
+                    Some(KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter)
                 )
             {
                 input.close_chat_restrictions_screen();
@@ -642,10 +793,12 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
             }
         }
         Some(Screen::Death(_)) => {
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_death_screen_key(counters, net_commands, code, just_pressed);
+            if let Some(code) = key_code {
+                input.handle_death_screen_key(counters, net_commands, code, just_pressed);
+            }
             collect_death_screen_platform_effects(input, platform);
             platform.submit(PlatformEffect::ScreenNarrationInput {
                 target: ScreenNarrationTarget::Death,
@@ -656,10 +809,18 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
             }
         }
         Some(Screen::GameEvent(_)) => {
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_game_event_screen_key(counters, net_commands, code, pressed, just_pressed);
+            if let Some(code) = key_code {
+                input.handle_game_event_screen_key(
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    just_pressed,
+                );
+            }
             collect_game_event_screen_platform_effects(input, platform);
             platform.submit(PlatformEffect::ScreenNarrationInput {
                 target: ScreenNarrationTarget::GameEvent,
@@ -670,17 +831,19 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
             }
         }
         Some(Screen::Social(_)) => {
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
             input.refresh_social_interactions_scroll_bounds(surface_size);
-            input.handle_social_interactions_key_state(
-                world,
-                code,
-                pressed,
-                just_pressed,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                input.handle_social_interactions_key_state(
+                    world,
+                    code,
+                    pressed,
+                    just_pressed,
+                    &mut clipboard,
+                );
+            }
             collect_social_interactions_platform_effects(input, platform);
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
@@ -691,7 +854,7 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::Pause(_)) => {
             if !pressed {
-                record_key_input(input, code, false);
+                record_physical_binding_input(input, bound, false);
             }
             if input.handle_debug_pause_screen_key(world, physical_key, state) {
                 if pressed {
@@ -718,7 +881,7 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::DebugOptions(_)) => {
             if !pressed {
-                record_key_input(input, code, false);
+                record_physical_binding_input(input, bound, false);
             }
             let search_before = input.debug_options_screen_search_text();
             if input.handle_debug_options_screen_key_with_clipboard_and_surface(
@@ -760,7 +923,7 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::GameModeSwitcher(_)) => {
             if !pressed {
-                record_key_input(input, code, false);
+                record_physical_binding_input(input, bound, false);
             }
             debug_key!();
         }
@@ -772,16 +935,16 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         ) => {
             debug_key!();
             if !pressed {
-                record_key_input(input, code, false);
-            } else {
+                record_physical_binding_input(input, bound, false);
+            } else if let Some(code) = key_code {
                 input.set_shift_key(code, true);
                 input.set_control_key(code, true);
             }
             capture_cursor(cursor_captured, false, platform);
             let shift = input.shift_down();
             let control = if matches!(
-                code,
-                KeyCode::KeyA | KeyCode::KeyC | KeyCode::KeyV | KeyCode::KeyX
+                key_code,
+                Some(KeyCode::KeyA | KeyCode::KeyC | KeyCode::KeyV | KeyCode::KeyX)
             ) {
                 input.text_edit_shortcut_down()
             } else {
@@ -812,30 +975,34 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::GameRules(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_game_rules_screen_key(
-                counters,
-                net_commands,
-                code,
-                pressed,
-                surface_size,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                input.handle_game_rules_screen_key(
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    surface_size,
+                    &mut clipboard,
+                );
+            }
         }
         Some(Screen::StructureBlock(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_structure_block_editor_key(
-                counters,
-                net_commands,
-                code,
-                pressed,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                input.handle_structure_block_editor_key(
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    &mut clipboard,
+                );
+            }
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
                     target: ScreenNarrationTarget::StructureBlock,
@@ -848,16 +1015,18 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::JigsawBlock(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_jigsaw_block_editor_key(
-                counters,
-                net_commands,
-                code,
-                pressed,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                input.handle_jigsaw_block_editor_key(
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    &mut clipboard,
+                );
+            }
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
                     target: ScreenNarrationTarget::JigsawBlock,
@@ -870,44 +1039,50 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::TestBlock(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_test_block_editor_key(code, pressed, &mut clipboard);
+            if let Some(code) = key_code {
+                input.handle_test_block_editor_key(code, pressed, &mut clipboard);
+            }
             if !input.wants_cursor() {
                 capture_cursor(cursor_captured, true, platform);
             }
         }
         Some(Screen::TestInstanceBlock(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_test_instance_block_editor_key(
-                counters,
-                net_commands,
-                code,
-                pressed,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                input.handle_test_instance_block_editor_key(
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    &mut clipboard,
+                );
+            }
             if !input.wants_cursor() {
                 capture_cursor(cursor_captured, true, platform);
             }
         }
         Some(Screen::Sign(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            handle_sign_editor_key(
-                input,
-                counters,
-                net_commands,
-                code,
-                pressed,
-                text_measurer,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                handle_sign_editor_key(
+                    input,
+                    counters,
+                    net_commands,
+                    code,
+                    pressed,
+                    text_measurer,
+                    &mut clipboard,
+                );
+            }
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
                     target: ScreenNarrationTarget::Sign,
@@ -917,34 +1092,36 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::CommandEntry(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
             let is_command_block = input.command_block_editor_hud_state().is_some();
-            handle_chat_entry_key(
-                input,
-                counters,
-                world,
-                net_commands,
-                code,
-                pressed,
-                clipboard,
-                text_measurer,
-            );
-            // Vanilla `InBedChatScreen.onClose` (`InBedChatScreen.java:25-32`):
-            // pressing Escape to close bed chat also wakes the player up.
-            if just_pressed
-                && code == KeyCode::Escape
-                && !is_command_block
-                && world.local_player_is_sleeping()
-            {
-                queue_player_command_action(
+            if let Some(code) = key_code {
+                handle_chat_entry_key(
+                    input,
                     counters,
                     world,
                     net_commands,
-                    PlayerCommandAction::StopSleeping,
-                    0,
+                    code,
+                    pressed,
+                    clipboard,
+                    text_measurer,
                 );
+                // Vanilla `InBedChatScreen.onClose` (`InBedChatScreen.java:25-32`):
+                // pressing Escape to close bed chat also wakes the player up.
+                if just_pressed
+                    && code == KeyCode::Escape
+                    && !is_command_block
+                    && world.local_player_is_sleeping()
+                {
+                    queue_player_command_action(
+                        counters,
+                        world,
+                        net_commands,
+                        PlayerCommandAction::StopSleeping,
+                        0,
+                    );
+                }
             }
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
@@ -962,18 +1139,20 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::Book(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_book_screen_key(
-                counters,
-                world,
-                net_commands,
-                code,
-                pressed,
-                text_measurer,
-                &mut clipboard,
-            );
+            if let Some(code) = key_code {
+                input.handle_book_screen_key(
+                    counters,
+                    world,
+                    net_commands,
+                    code,
+                    pressed,
+                    text_measurer,
+                    &mut clipboard,
+                );
+            }
             if pressed {
                 platform.submit(PlatformEffect::ScreenNarrationInput {
                     target: ScreenNarrationTarget::Book,
@@ -983,14 +1162,20 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         }
         Some(Screen::Advancements(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
-            input.handle_advancements_screen_key(counters, world, net_commands, code, pressed);
+            input.handle_advancements_screen_physical_key(
+                counters,
+                world,
+                net_commands,
+                bound,
+                pressed,
+            );
         }
         Some(Screen::Stats(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             capture_cursor(cursor_captured, false, platform);
             if pressed {
@@ -999,27 +1184,52 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
                     input: ScreenNarrationInput::KeyboardAction,
                 });
             }
-            input.handle_stats_screen_key(counters, world, net_commands, code, pressed);
+            if let Some(code) = key_code {
+                input.handle_stats_screen_key(counters, world, net_commands, code, pressed);
+            }
         }
         Some(Screen::Container(_) | Screen::Creative(_)) => {
             debug_key!();
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
             let lectern_open =
                 input.screen.container().is_some() && world.lectern_book_view().is_some();
             let recipe_book_open = recipe_book_screen_is_open(input, world);
-            handle_inventory_screen_key(
-                input,
-                counters,
-                world,
-                net_commands,
-                item_runtime,
-                code,
-                pressed,
-                just_pressed,
-                surface_size,
-                clipboard,
-            );
+            if let Some(code) = key_code {
+                // Vanilla `LecternScreen` extends `BookViewScreen` (`LecternScreen.java:13,71-78`,
+                // `BookViewScreen.java:150-166`), not `AbstractContainerScreen`, so PageUp/PageDown
+                // turn pages and `key.inventory` does not close it.
+                if lectern_open {
+                    input.handle_book_screen_key(
+                        counters,
+                        world,
+                        net_commands,
+                        code,
+                        pressed,
+                        text_measurer,
+                        &mut clipboard,
+                    );
+                } else {
+                    handle_inventory_screen_key(
+                        input,
+                        counters,
+                        world,
+                        net_commands,
+                        item_runtime,
+                        code,
+                        pressed,
+                        just_pressed,
+                        surface_size,
+                        clipboard,
+                    );
+                }
+            } else if !lectern_open
+                && just_pressed
+                && input.binding_matches_resolved("key.inventory", bound)
+                && queue_container_close_command(counters, world, net_commands)
+            {
+                input.apply_screen_requests(world, counters, net_commands);
+            }
             if !input.wants_cursor() && !input.command_entry_is_active() {
                 capture_cursor(cursor_captured, true, platform);
             }
@@ -1040,32 +1250,32 @@ pub(crate) fn dispatch_key_input_with_gameplay_effects(
         None => {
             if world.level_load().screen_is_up() {
                 if !pressed {
-                    record_key_input(input, code, false);
+                    record_physical_binding_input(input, bound, false);
                 }
                 capture_cursor(cursor_captured, false, platform);
                 return false;
             }
             debug_key!();
-            let pause_escape = just_pressed && code == KeyCode::Escape;
+            let pause_escape = just_pressed && key_code == Some(KeyCode::Escape);
             if pause_escape {
                 capture_cursor(cursor_captured, false, platform);
                 release_active_input(input, world, counters, net_commands);
             }
             if !*cursor_captured && !pause_escape {
                 if !pressed {
-                    record_key_input(input, code, false);
+                    record_physical_binding_input(input, bound, false);
                 }
                 return false;
             }
-            record_key_input(input, code, pressed);
+            record_physical_binding_input(input, bound, pressed);
             narrator_key!();
-            handle_gameplay_key(
+            handle_gameplay_binding(
                 input,
                 counters,
                 world,
                 net_commands,
                 item_runtime,
-                code,
+                bound,
                 pressed,
                 just_pressed,
                 text_measurer,
@@ -1355,18 +1565,18 @@ pub(crate) fn dispatch_text_input(
         Some(Screen::Advancements(_) | Screen::Stats(_)) => {
             capture_cursor(cursor_captured, false, platform);
         }
-        Some(Screen::ChatRestrictions(_) | Screen::Death(_) | Screen::GameEvent(_)) => {}
-        Some(Screen::Disconnected(_) | Screen::Pause(_) | Screen::GameModeSwitcher(_)) | None => {
-            if !*cursor_captured || !input.focused {
-                return;
-            }
-            handle_chat_entry_text(input, counters, world, net_commands, text, text_measurer);
-            if input.chat_entry_is_active() {
-                platform.submit(PlatformEffect::ScreenNarrationInput {
-                    target: ScreenNarrationTarget::Chat,
-                    input: ScreenNarrationInput::KeyboardAction,
-                });
-            }
+        Some(
+            Screen::ChatRestrictions(_)
+            | Screen::Death(_)
+            | Screen::GameEvent(_)
+            | Screen::Disconnected(_)
+            | Screen::Pause(_)
+            | Screen::GameModeSwitcher(_),
+        )
+        | None => {
+            // Vanilla `KeyboardHandler.charTyped` (`KeyboardHandler.java:594-608`)
+            // delivers text only when an active screen is open; gameplay opens
+            // chat/command exclusively via `key.chat`/`key.command` keybinds.
         }
     }
 }

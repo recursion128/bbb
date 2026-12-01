@@ -1,5 +1,16 @@
 use super::*;
 
+fn open_chat_and_type(
+    input: &mut ClientInputState,
+    counters: &mut NetCounters,
+    world: &mut WorldStore,
+    commands: &Option<mpsc::Sender<NetCommand>>,
+    text: &str,
+) {
+    open_chat_entry(input, world, counters, commands, ChatMethod::Message, false);
+    handle_text_input(input, counters, world, commands, text);
+}
+
 #[test]
 fn slash_text_opens_command_entry_and_releases_pressed_input() {
     let (tx, mut rx) = mpsc::channel(2);
@@ -10,7 +21,20 @@ fn slash_text_opens_command_entry_and_releases_pressed_input() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
+    // Raw text commits without an active chat screen must not open command entry
+    // (Vanilla `KeyboardHandler.charTyped` only forwards when `screen != null`).
     handle_text_input(&mut input, &mut counters, &mut world, &commands, "/");
+    assert!(!input.chat_entry_is_active());
+    assert!(input.forward);
+
+    handle_key_input(
+        &mut input,
+        &mut counters,
+        &mut world,
+        &commands,
+        PhysicalKey::Code(KeyCode::Slash),
+        ElementState::Pressed,
+    );
 
     assert_eq!(
         input
@@ -52,7 +76,7 @@ fn command_entry_submits_slash_command_without_leading_slash() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(
+    open_chat_and_type(
         &mut input,
         &mut counters,
         &mut world,
@@ -99,7 +123,7 @@ fn command_entry_with_signable_message_argument_submits_signed_command() {
         },
     ));
 
-    handle_text_input(
+    open_chat_and_type(
         &mut input,
         &mut counters,
         &mut world,
@@ -915,7 +939,7 @@ fn command_entry_filters_vanilla_disallowed_formatting_character() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(
+    open_chat_and_type(
         &mut input,
         &mut counters,
         &mut world,
@@ -1063,7 +1087,7 @@ fn command_entry_blocks_movement_keys_and_backspace_edits_text() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/givw");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/givw");
     handle_key_input(
         &mut input,
         &mut counters,
@@ -1126,7 +1150,7 @@ fn command_entry_cursor_editing_updates_slash_suggestions() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/givve");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/givve");
     handle_key_input(
         &mut input,
         &mut counters,
@@ -1180,7 +1204,7 @@ fn command_entry_control_word_keys_edit_text() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(
+    open_chat_and_type(
         &mut input,
         &mut counters,
         &mut world,
@@ -1322,7 +1346,7 @@ fn command_entry_escape_cancels_without_queuing_command() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/seed");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/seed");
     handle_key_input(
         &mut input,
         &mut counters,
@@ -1354,7 +1378,14 @@ fn slash_only_enter_requests_suggestions_and_submits_empty_command() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/");
+    handle_key_input(
+        &mut input,
+        &mut counters,
+        &mut world,
+        &commands,
+        PhysicalKey::Code(KeyCode::Slash),
+        ElementState::Pressed,
+    );
     handle_key_input(
         &mut input,
         &mut counters,
@@ -1390,7 +1421,7 @@ fn command_entry_multi_character_commit_requests_suggestions_once() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/seed");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/seed");
 
     assert_eq!(
         input
@@ -1420,7 +1451,7 @@ fn command_entry_tab_applies_latest_suggestion_range() {
     let mut world = WorldStore::new();
     world.apply_commands(local_literal_command_tree(&["give"]));
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/giv");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/giv");
     handle_key_input(
         &mut input,
         &mut counters,
@@ -1471,7 +1502,7 @@ fn command_suggestion_list_cycles_applies_suffix_and_preserves_narration_state()
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/ga");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/ga");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,
         start: 1,
@@ -1590,7 +1621,7 @@ fn command_suggestion_list_limits_rows_scrolls_clicks_and_shows_rich_tooltip() {
     let mut counters = NetCounters::default();
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/c");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/c");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,
         start: 1,
@@ -1687,7 +1718,7 @@ fn command_suggestion_escape_hides_list_before_closing_command_entry() {
     let mut counters = NetCounters::default();
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/se");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/se");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,
         start: 1,
@@ -1892,7 +1923,7 @@ fn command_entry_tab_ignores_stale_suggestion_response() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/giv");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/giv");
     handle_text_input(&mut input, &mut counters, &mut world, &commands, "e");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,
@@ -1949,7 +1980,7 @@ fn command_entry_tab_ignores_invalid_suggestion_range() {
     let mut world = WorldStore::new();
     world.apply_commands(ask_server_command_tree());
 
-    handle_text_input(&mut input, &mut counters, &mut world, &commands, "/give");
+    open_chat_and_type(&mut input, &mut counters, &mut world, &commands, "/give");
     world.apply_command_suggestions(CommandSuggestions {
         id: 0,
         start: 10,

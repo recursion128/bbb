@@ -1686,14 +1686,14 @@ fn focus_loss_releases_charged_riding_jump() {
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
     input.jump = true;
-    input.riding_jump_charge_seconds = Some(0.2);
+    input.riding_jump_charge_ticks = Some(4);
     let mut counters = NetCounters::default();
     let mut world = world_with_local_vehicle(77, 10, VANILLA_ENTITY_TYPE_HORSE_ID);
 
     handle_focus_change(&mut input, &mut world, &mut counters, &commands, false);
 
     assert!(!input.focused);
-    assert_eq!(input.riding_jump_charge_seconds, None);
+    assert_eq!(input.riding_jump_charge_ticks, None);
     assert_eq!(player_input_from_state(&input), PlayerInput::default());
     assert_eq!(counters.player_input_commands_queued, 1);
     assert_eq!(counters.player_command_commands_queued, 1);

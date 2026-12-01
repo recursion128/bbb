@@ -27,9 +27,9 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use crate::audio_runtime::AudioEventSink;
 use crate::camera_pose::camera_pose_from_world_at_partial_tick;
 use crate::crosshair::{
-    crosshair_target_from_camera, item_use_pov_block_hit_from_world,
-    local_item_use_pov_result_from_crosshair_hit, CrosshairBlockHit, CrosshairEntityHit,
-    CrosshairTarget,
+    crosshair_target_from_camera, entity_within_interaction_range,
+    item_use_pov_block_hit_from_world, local_item_use_pov_result_from_crosshair_hit,
+    CrosshairBlockHit, CrosshairEntityHit, CrosshairTarget,
 };
 use crate::item_models::FirstPersonHandPresentation;
 use crate::particle_runtime::local_destroy_hit_particle_state_with_biome_blend_radius;
@@ -42,7 +42,7 @@ use super::{
         select_hotbar_slot, send_reserved_player_action_command, send_reserved_use_item_command,
         send_reserved_use_item_on_command,
     },
-    release_active_input, BoundInput, ClientInputState,
+    release_active_input, ClientInputState, ResolvedBinding,
 };
 #[cfg(test)]
 use bbb_protocol::entity_types::*;
@@ -83,17 +83,21 @@ pub(crate) fn handle_mouse_input_at_partial_tick(
     let mut random = LevelEventSoundRandomState::default();
     let mut audio_events = None;
     let mut first_person_hand_presentation = FirstPersonHandPresentation::default();
+    let mut platform = crate::simulation::effects::PlatformEffects::default();
     handle_mouse_input_at_partial_tick_with_effects_and_presentation(
         input,
         &mut first_person_hand_presentation,
         world,
         counters,
         net_commands,
+        None,
         button,
         state,
+        &super::FallbackTextMeasurer,
         entity_partial_tick,
         &mut random,
         &mut audio_events,
+        &mut platform,
     );
 }
 
@@ -104,31 +108,33 @@ pub(crate) fn handle_mouse_input_at_partial_tick_with_effects_and_presentation(
     world: &mut WorldStore,
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
+    item_runtime: Option<&super::NativeItemRuntime>,
     button: MouseButton,
     state: ElementState,
+    text_measurer: &impl super::CommandSuggestionTextMeasurer,
     entity_partial_tick: f32,
     level_random: &mut LevelEventSoundRandomState,
     audio_events: &mut Option<&mut dyn AudioEventSink>,
+    platform: &mut crate::simulation::effects::PlatformEffects,
 ) {
-    if !gameplay_pointer_input_allowed(input, world) {
-        return;
-    }
-    input.set_mouse_button_down(button, matches!(state, ElementState::Pressed));
-    handle_gameplay_bound_input(
+    super::key_events::dispatch_gameplay_mouse_input(
         input,
-        first_person_hand_presentation,
-        world,
         counters,
+        world,
         net_commands,
-        BoundInput::Mouse(button),
+        item_runtime,
+        button,
         state,
+        text_measurer,
+        first_person_hand_presentation,
         entity_partial_tick,
         level_random,
         audio_events,
+        platform,
     );
 }
 
-fn gameplay_pointer_input_allowed(input: &ClientInputState, world: &WorldStore) -> bool {
+pub(super) fn gameplay_pointer_input_allowed(input: &ClientInputState, world: &WorldStore) -> bool {
     input.focused
         && !world.local_player_is_sleeping()
         && !input.sign_editor_is_open()
@@ -146,7 +152,7 @@ pub(super) fn handle_gameplay_bound_input(
     world: &mut WorldStore,
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
-    bound: BoundInput,
+    bound: ResolvedBinding,
     state: ElementState,
     entity_partial_tick: f32,
     level_random: &mut LevelEventSoundRandomState,
@@ -157,16 +163,16 @@ pub(super) fn handle_gameplay_bound_input(
     }
     let pressed = matches!(state, ElementState::Pressed);
     if pressed
-        && input.binding_matches_input("key.spectatorHotbar", bound)
+        && input.binding_matches_resolved("key.spectatorHotbar", bound)
         && world.local_player_is_spectator()
         && (world.local_player().interaction.using_item
             || input.handle_spectator_hotbar_action(world, counters, net_commands))
     {
         return true;
     }
-    let matches_attack = input.binding_matches_input("key.attack", bound);
-    let matches_use = input.binding_matches_input("key.use", bound);
-    let matches_pick = input.binding_matches_input("key.pickItem", bound);
+    let matches_attack = input.binding_matches_resolved("key.attack", bound);
+    let matches_use = input.binding_matches_resolved("key.use", bound);
+    let matches_pick = input.binding_matches_resolved("key.pickItem", bound);
     if !matches_attack && !matches_use && !matches_pick {
         return false;
     }
@@ -232,7 +238,9 @@ pub(super) fn handle_gameplay_bound_input(
         }
     }
 
-    if matches_pick && pressed {
+    // Vanilla `Minecraft.handleKeybinds` (`Minecraft.java:1996-2009`): consume
+    // pick-item presses without dispatching while the player is using an item.
+    if matches_pick && pressed && !world.local_player().interaction.using_item {
         match camera_target {
             Some(CrosshairTarget::Entity(hit)) => {
                 queue_pick_item_from_entity_command(
@@ -299,7 +307,6 @@ fn start_attack_action(
         queue_swing_command(world, counters, net_commands, InteractionHand::MainHand);
         return;
     }
-    input.destroy_block_held = true;
     match camera_target {
         Some(CrosshairTarget::Entity(hit)) => {
             if selected_attack_range_allows_entity_hit(world, player_pose, hit) {
@@ -336,7 +343,6 @@ fn stop_attack_action(
     net_commands: &Option<mpsc::Sender<NetCommand>>,
 ) {
     input.attack_miss_time_ticks = 0;
-    input.destroy_block_held = false;
     if world.local_selected_main_hand_has_piercing_weapon() {
         return;
     }
@@ -443,17 +449,21 @@ pub(crate) fn handle_mouse_input_at_partial_tick_with_effects(
     audio_events: &mut Option<&mut dyn AudioEventSink>,
 ) {
     let mut first_person_hand_presentation = FirstPersonHandPresentation::default();
+    let mut platform = crate::simulation::effects::PlatformEffects::default();
     handle_mouse_input_at_partial_tick_with_effects_and_presentation(
         input,
         &mut first_person_hand_presentation,
         world,
         counters,
         net_commands,
+        None,
         button,
         state,
+        &super::FallbackTextMeasurer,
         entity_partial_tick,
         level_random,
         audio_events,
+        &mut platform,
     );
 }
 
@@ -531,9 +541,22 @@ fn start_use_item_with_effects(
         return false;
     }
 
-    if let Some(CrosshairTarget::Entity(hit)) = camera_target {
-        if world.try_open_minecart_command_block_editor(hit.entity_id) {
-            input.apply_screen_requests(world, counters, net_commands);
+    // Vanilla `Minecraft.startUseItem` (`Minecraft.java:1719`): check the
+    // normal entity interaction reach before predicting or sending entity
+    // interaction, so custom attack-range items (like spears) fall through to
+    // held-item use when the targeted entity is beyond interaction reach.
+    let entity_in_interaction_range = match camera_target {
+        Some(CrosshairTarget::Entity(hit)) => {
+            entity_within_interaction_range(world, player_pose, hit)
+        }
+        _ => false,
+    };
+
+    if entity_in_interaction_range {
+        if let Some(CrosshairTarget::Entity(hit)) = camera_target {
+            if world.try_open_minecart_command_block_editor(hit.entity_id) {
+                input.apply_screen_requests(world, counters, net_commands);
+            }
         }
     }
 
@@ -544,7 +567,7 @@ fn start_use_item_with_effects(
 
         let pre_use_stack = world.local_item_in_hand(hand).cloned();
         let target_prediction = match camera_target {
-            Some(CrosshairTarget::Entity(hit)) => {
+            Some(CrosshairTarget::Entity(hit)) if entity_in_interaction_range => {
                 let prediction =
                     world.predict_local_entity_interaction(hit.entity_id, hand, input.sneak);
                 queue_interact_entity_command(
@@ -558,6 +581,7 @@ fn start_use_item_with_effects(
                 );
                 Some(prediction)
             }
+            Some(CrosshairTarget::Entity(_)) => None,
             Some(CrosshairTarget::Block(hit)) => {
                 let Some(tx) = net_commands else {
                     return true;
@@ -930,9 +954,15 @@ pub(crate) fn advance_destroying_block_at_partial_tick_with_biome_blend_radius(
     destroy_ticks: u32,
     biome_blend_radius: u32,
 ) {
+    // Vanilla `Minecraft.continueAttack` (`Minecraft.java:1599-1622,2033`):
+    // held mining is driven by `attack_down` each tick so holding attack while
+    // using an item resumes mining as soon as item use ends.
     let mut audio_events = audio_events;
-    if !input.destroy_block_held && world.local_player().interaction.destroying_block.is_some() {
-        abort_destroy_block(counters, world, net_commands, ProtocolDirection::Down);
+    if !input.attack_down {
+        input.attack_miss_time_ticks = 0;
+        if world.local_player().interaction.destroying_block.is_some() {
+            abort_destroy_block(counters, world, net_commands, ProtocolDirection::Down);
+        }
         return;
     }
     if !input.focused
@@ -940,7 +970,9 @@ pub(crate) fn advance_destroying_block_at_partial_tick_with_biome_blend_radius(
         || input.death_screen().is_some()
         || input.game_event_screen_runtime().is_some()
         || input.screen.book().is_some()
-        || !input.destroy_block_held
+        || input.advancements_screen_is_open()
+        || input.game_rules_screen().is_some()
+        || world.local_player_is_spectator()
     {
         return;
     }

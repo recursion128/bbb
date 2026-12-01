@@ -47,7 +47,9 @@ use winit::{
 
 use crate::hotbar_presets::HotbarPresetStore;
 use crate::narrator_runtime::NarratorStatus;
-use crate::options::key_bindings::{BoundInput, KeyBindings};
+use crate::options::key_bindings::{
+    normalize_mouse_button, BoundInput, KeyBindings, ResolvedBinding,
+};
 use crate::options::{ClientOptionValue, ClientOptionWrite};
 
 use crate::debug_entries::{
@@ -379,6 +381,15 @@ impl Default for MouseWheelSensitivity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SprintWindowTicks(u8);
+
+impl Default for SprintWindowTicks {
+    fn default() -> Self {
+        Self(SPRINT_TRIGGER_TICKS)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClientInputState {
     focused: bool,
@@ -395,7 +406,6 @@ pub(crate) struct ClientInputState {
     sprint_key_down: bool,
     attack_down: bool,
     use_down: bool,
-    destroy_block_held: bool,
     use_item_held: bool,
     pending_local_player_action_particles: Vec<LocalPlayerActionParticleState>,
     shift_left_down: bool,
@@ -404,13 +414,18 @@ pub(crate) struct ClientInputState {
     control_right_down: bool,
     /// Active gameplay `KeyMapping` keys (cleared by `release_gameplay_pressed`).
     pressed_keys: HashSet<KeyCode>,
+    /// Active gameplay `scancode.*` keys (cleared by `release_gameplay_pressed`).
+    pressed_scancodes: HashSet<i32>,
     /// Physically held OS keys (cleared only on focus loss), used for modifier
     /// queries (`super_down`/`alt_down`) and OS key-repeat deduplication.
     physical_pressed_keys: HashSet<KeyCode>,
+    /// Physically held OS hardware scan codes (cleared only on focus loss).
+    physical_pressed_scancodes: HashSet<i32>,
     boat_paddles_active: bool,
     mouse_left_down: bool,
     mouse_right_down: bool,
     mouse_middle_down: bool,
+    pressed_mouse_buttons: HashSet<MouseButton>,
     attack_miss_time_ticks: u16,
     use_item_repeat_delay_ticks: u8,
     mouse_delta_x: f64,
@@ -460,6 +475,7 @@ pub(crate) struct ClientInputState {
     toggle_sprint: bool,
     toggle_attack: bool,
     toggle_use: bool,
+    sprint_window_ticks: SprintWindowTicks,
     last_seen_perform_respawn_commands: usize,
     sneak_released_by_screen_when_down: bool,
     sprint_released_by_screen_when_down: bool,
@@ -487,6 +503,7 @@ pub(crate) struct ClientInputState {
     pending_turn_delta: Option<(f64, f64)>,
     debug_modifier_down: bool,
     debug_modifier_used: bool,
+    debug_overlay_key_down: bool,
     debug_profiler_chart_visible: bool,
     debug_fps_charts_visible: bool,
     debug_network_charts_visible: bool,
@@ -542,7 +559,7 @@ pub(crate) struct ClientInputState {
     move_position_reminder_ticks: u32,
     last_move_command_pose: Option<LocalPlayerPoseState>,
     last_vehicle_command_at: Option<Instant>,
-    riding_jump_charge_seconds: Option<f64>,
+    riding_jump_charge_ticks: Option<u32>,
     sprint_trigger_ticks: u8,
     sprint_trigger_elapsed_seconds: f64,
     sprint_start_requested: bool,
@@ -859,6 +876,10 @@ impl ClientInputState {
         self.toggle_use = use_item;
     }
 
+    pub(crate) fn set_sprint_window_ticks(&mut self, ticks: u8) {
+        self.sprint_window_ticks = SprintWindowTicks(ticks.min(10));
+    }
+
     /// `ToggleKeyMapping.setDown`: while the matching option is on, only a
     /// press reaches the state and it flips instead of following the key.
     fn toggled_down(&self, needs_toggle: bool, held: bool, pressed: bool, down: bool) -> bool {
@@ -885,21 +906,33 @@ impl ClientInputState {
 
     /// Whether `code` is the physical key `name` currently sits on.
     pub(crate) fn binding_matches(&self, name: &str, code: KeyCode) -> bool {
-        self.key_bindings.input(name) == BoundInput::Key(code)
+        self.key_bindings.resolved(name) == ResolvedBinding::Key(code)
     }
 
     /// Whether `bound` is the keyboard or mouse input `name` currently sits on.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn binding_matches_input(&self, name: &str, bound: BoundInput) -> bool {
         self.key_bindings.input(name) == bound
     }
 
+    /// Whether `bound` (key, hardware scan code, or mouse button) matches `name`.
+    pub(crate) fn binding_matches_resolved(&self, name: &str, bound: ResolvedBinding) -> bool {
+        bound != ResolvedBinding::Unbound && self.key_bindings.resolved(name) == bound
+    }
+
+    /// Whether the BBB-specific F9 recording shortcut is free of conflicts with
+    /// configured Vanilla key bindings (`key.hotbar.*`, `key.debug.*`, etc.).
+    pub(crate) fn f9_recording_shortcut_allowed(&self) -> bool {
+        !self.key_bindings.is_key_bound(KeyCode::F9)
+    }
+
     fn binding_down(&self, name: &str) -> bool {
-        match self.key_bindings.input(name) {
-            BoundInput::Key(code) => self.pressed_keys.contains(&code),
-            BoundInput::Mouse(MouseButton::Left) => self.mouse_left_down,
-            BoundInput::Mouse(MouseButton::Right) => self.mouse_right_down,
-            BoundInput::Mouse(MouseButton::Middle) => self.mouse_middle_down,
-            BoundInput::Mouse(_) | BoundInput::Unbound => false,
+        match self.key_bindings.resolved(name) {
+            ResolvedBinding::Key(code) => self.pressed_keys.contains(&code),
+            ResolvedBinding::Scancode(code) => self.pressed_scancodes.contains(&code),
+            ResolvedBinding::Mouse(button) => self.pressed_mouse_buttons.contains(&button),
+            ResolvedBinding::Unbound => false,
         }
     }
 
@@ -980,23 +1013,40 @@ impl ClientInputState {
         physical_key: PhysicalKey,
         state: ElementState,
     ) -> bool {
-        let PhysicalKey::Code(code) = physical_key else {
-            return false;
-        };
-        let is_fullscreen = self.binding_matches("key.fullscreen", code);
-        let is_screenshot = self.binding_matches("key.screenshot", code);
+        let bound = ResolvedBinding::from_physical_key(physical_key);
+        let is_fullscreen = self.binding_matches_resolved("key.fullscreen", bound);
+        let is_screenshot = self.binding_matches_resolved("key.screenshot", bound);
         if !is_fullscreen && !is_screenshot {
             return false;
         }
         if !matches!(state, ElementState::Pressed) {
-            self.pressed_keys.remove(&code);
-            self.physical_pressed_keys.remove(&code);
+            match bound {
+                ResolvedBinding::Key(code) => {
+                    self.pressed_keys.remove(&code);
+                    self.physical_pressed_keys.remove(&code);
+                }
+                ResolvedBinding::Scancode(code) => {
+                    self.pressed_scancodes.remove(&code);
+                    self.physical_pressed_scancodes.remove(&code);
+                }
+                ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => {}
+            }
             return false;
         }
         // Ignore OS key repeats for fullscreen/screenshot hotkeys while still
         // swallowing them before screen dispatch.
-        self.pressed_keys.insert(code);
-        if !self.physical_pressed_keys.insert(code) {
+        let newly_pressed = match bound {
+            ResolvedBinding::Key(code) => {
+                self.pressed_keys.insert(code);
+                self.physical_pressed_keys.insert(code)
+            }
+            ResolvedBinding::Scancode(code) => {
+                self.pressed_scancodes.insert(code);
+                self.physical_pressed_scancodes.insert(code)
+            }
+            ResolvedBinding::Mouse(_) | ResolvedBinding::Unbound => false,
+        };
+        if !newly_pressed {
             return true;
         }
         if is_fullscreen {
@@ -1300,7 +1350,6 @@ impl ClientInputState {
             self.attack_released_by_screen_when_down,
         ) {
             self.attack_down = true;
-            self.destroy_block_held = true;
         }
         self.sneak_released_by_screen_when_down = false;
         self.sprint_released_by_screen_when_down = false;
@@ -1316,10 +1365,11 @@ impl ClientInputState {
         self.sprint_key_down = false;
         self.attack_down = false;
         self.use_down = false;
-        self.destroy_block_held = false;
         self.use_item_held = false;
         self.mouse_left_down = false;
         self.mouse_right_down = false;
+        self.pressed_mouse_buttons.remove(&MouseButton::Left);
+        self.pressed_mouse_buttons.remove(&MouseButton::Right);
     }
 
     /// Every `PerformRespawn` producer (death/game-event screen, direct key,
@@ -1502,14 +1552,15 @@ impl ClientInputState {
         self.sprint_start_requested = false;
         self.attack_down = false;
         self.use_down = false;
-        self.destroy_block_held = false;
         self.use_item_held = false;
         self.pressed_keys
             .retain(|code| is_tracked_modifier_key(*code));
+        self.pressed_scancodes.clear();
         self.boat_paddles_active = false;
         self.mouse_left_down = false;
         self.mouse_right_down = false;
         self.mouse_middle_down = false;
+        self.pressed_mouse_buttons.clear();
         self.attack_miss_time_ticks = 0;
         self.use_item_repeat_delay_ticks = 0;
         self.mouse_delta_x = 0.0;
@@ -1521,7 +1572,7 @@ impl ClientInputState {
             self.local_player_movement_tick_accumulator_seconds = 0.0;
         }
         self.last_vehicle_command_at = None;
-        self.riding_jump_charge_seconds = None;
+        self.riding_jump_charge_ticks = None;
         self.clear_sprint_trigger();
         self.creative_flight_jump_trigger_ticks = 0;
         self.creative_flight_jump_trigger_elapsed_seconds = 0.0;
@@ -1573,6 +1624,7 @@ impl ClientInputState {
         self.pressed_keys
             .retain(|code| !is_tracked_modifier_key(*code));
         self.physical_pressed_keys.clear();
+        self.physical_pressed_scancodes.clear();
     }
 
     pub(crate) fn has_active_gameplay_input(&self) -> bool {
@@ -1586,22 +1638,24 @@ impl ClientInputState {
             || self.sprint_start_requested
             || self.attack_down
             || self.use_down
-            || self.destroy_block_held
             || self.use_item_held
             || self
                 .pressed_keys
                 .iter()
                 .any(|code| !is_tracked_modifier_key(*code))
+            || !self.pressed_scancodes.is_empty()
             || self.boat_paddles_active
             || self.mouse_left_down
             || self.mouse_right_down
             || self.mouse_middle_down
-            || self.riding_jump_charge_seconds.is_some()
+            || !self.pressed_mouse_buttons.is_empty()
+            || self.riding_jump_charge_ticks.is_some()
     }
 
     fn clear_debug_key_state(&mut self) {
         self.debug_modifier_down = false;
         self.debug_modifier_used = false;
+        self.debug_overlay_key_down = false;
         self.screen
             .close_if(|screen| matches!(screen, Screen::GameModeSwitcher(_)));
         self.reset_debug_crash_hold();
@@ -1676,6 +1730,28 @@ impl ClientInputState {
         }
     }
 
+    pub(crate) fn physical_scancode_down(&self, code: i32) -> bool {
+        self.physical_pressed_scancodes.contains(&code)
+    }
+
+    pub(crate) fn set_physical_scancode_down(&mut self, code: i32, pressed: bool) {
+        if pressed {
+            self.physical_pressed_scancodes.insert(code);
+        } else {
+            self.physical_pressed_scancodes.remove(&code);
+        }
+    }
+
+    fn set_scancode_down(&mut self, code: i32, pressed: bool) {
+        if pressed {
+            self.pressed_scancodes.insert(code);
+            self.physical_pressed_scancodes.insert(code);
+        } else {
+            self.pressed_scancodes.remove(&code);
+            self.physical_pressed_scancodes.remove(&code);
+        }
+    }
+
     pub(crate) fn player_list_key_down(&self) -> bool {
         self.binding_down("key.playerlist")
     }
@@ -1747,6 +1823,12 @@ impl ClientInputState {
     }
 
     fn set_mouse_button_down(&mut self, button: MouseButton, pressed: bool) {
+        let button = normalize_mouse_button(button);
+        if pressed {
+            self.pressed_mouse_buttons.insert(button);
+        } else {
+            self.pressed_mouse_buttons.remove(&button);
+        }
         match button {
             MouseButton::Left => self.mouse_left_down = pressed,
             MouseButton::Right => self.mouse_right_down = pressed,
@@ -2130,7 +2212,10 @@ impl ClientInputState {
     }
 
     fn prime_sprint_trigger(&mut self) {
-        self.sprint_trigger_ticks = SPRINT_TRIGGER_TICKS;
+        // Vanilla `LocalPlayer.aiStep` (`LocalPlayer.java:802-808`): primes
+        // `sprintTriggerTime` from `options.sprintWindow().get()` (0 disables
+        // double-tap sprint).
+        self.sprint_trigger_ticks = self.sprint_window_ticks.0;
         self.sprint_trigger_elapsed_seconds = 0.0;
     }
 
@@ -2169,14 +2254,14 @@ pub(crate) fn release_active_input(
     let before = player_input_from_state(input);
     let had_boat_paddles = input.boat_paddles_active
         || movement::paddle_boat_state_from_input(input) != (false, false);
-    let riding_jump_charge_seconds = input.riding_jump_charge_seconds.take();
+    let riding_jump_charge_ticks = input.riding_jump_charge_ticks.take();
     input.release_gameplay_pressed();
     let after = player_input_from_state(input);
     if after != before {
         queue_player_input_command(counters, net_commands, after);
     }
     movement::queue_released_riding_jump_command(
-        riding_jump_charge_seconds,
+        riding_jump_charge_ticks,
         world,
         counters,
         net_commands,

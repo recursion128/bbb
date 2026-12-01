@@ -99,7 +99,7 @@ fn left_mouse_press_on_entity_outside_selected_attack_range_swings_without_attac
     );
 
     assert_eq!(world.local_player().interaction.destroying_block, None);
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(counters.attack_entity_commands_queued, 0);
     assert_eq!(counters.swing_commands_queued, 1);
     assert_eq!(
@@ -127,7 +127,7 @@ fn left_mouse_press_with_piercing_weapon_queues_stab_and_swing_on_entity() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.player_action_commands_queued, 1);
     assert_eq!(counters.attack_entity_commands_queued, 0);
@@ -165,7 +165,7 @@ fn spectator_left_mouse_press_on_entity_queues_spectate_only() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.spectate_entity_commands_queued, 1);
     assert_eq!(counters.attack_entity_commands_queued, 0);
@@ -196,7 +196,7 @@ fn spectator_left_mouse_press_with_piercing_weapon_queues_spectate_only() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(counters.spectate_entity_commands_queued, 1);
     assert_eq!(counters.player_action_commands_queued, 0);
     assert_eq!(counters.attack_entity_commands_queued, 0);
@@ -225,7 +225,7 @@ fn left_mouse_press_while_using_item_does_not_attack_or_swing() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert!(world.local_player().interaction.using_item);
     assert_eq!(counters.attack_entity_commands_queued, 0);
     assert_eq!(counters.swing_commands_queued, 0);
@@ -701,7 +701,7 @@ fn left_mouse_press_on_block_queues_start_destroy_and_swing() {
         world.local_player().interaction.destroying_block,
         Some(CROSSHAIR_BLOCK_POS)
     );
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(
         world.local_player().interaction.destroying_block_face,
         Some(ProtocolDirection::North)
@@ -803,7 +803,7 @@ fn adventure_mode_block_destroy_requires_matching_can_break_predicate() {
         NetCommand::Swing(InteractionHand::MainHand)
     );
 
-    input.destroy_block_held = false;
+    input.attack_down = false;
     set_selected_can_break(&mut world, "minecraft:grass_block");
     handle_mouse_input(
         &mut input,
@@ -856,7 +856,7 @@ fn survival_instant_left_mouse_press_predicts_destroy_without_delay() {
         ElementState::Pressed,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(
         world.local_player().interaction.destroying_block_stage,
@@ -1081,7 +1081,7 @@ fn left_mouse_press_with_piercing_weapon_queues_stab_and_swing_on_block() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.player_action_commands_queued, 1);
     assert_eq!(counters.swing_commands_queued, 1);
@@ -1118,7 +1118,7 @@ fn left_mouse_press_on_block_outside_world_border_swings_without_destroying() {
         ElementState::Pressed,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.player_action_commands_queued, 0);
     assert_eq!(counters.swing_commands_queued, 1);
@@ -1134,7 +1134,7 @@ fn survival_same_target_continues_after_world_border_moves_past_block() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     set_world_border_excluding_crosshair_block(&mut world);
@@ -1169,7 +1169,7 @@ fn survival_same_target_air_update_clears_without_hit_effect_or_swing() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     assert!(world.apply_block_update(BlockUpdate {
@@ -1225,7 +1225,7 @@ fn full_or_closed_start_queue_keeps_prediction_and_destroy_state_unchanged() {
             ElementState::Pressed,
         );
 
-        assert!(input.destroy_block_held);
+        assert!(input.attack_down);
         assert_eq!(world.local_prediction_sequence(), 0);
         assert_eq!(world.local_player().interaction.destroying_block, None);
         assert!(world.local_block_predictions().is_empty());
@@ -1259,7 +1259,7 @@ fn spectator_left_mouse_press_on_block_does_not_start_destroy_or_swing() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.spectate_entity_commands_queued, 0);
     assert_eq!(counters.player_action_commands_queued, 0);
@@ -1285,7 +1285,7 @@ fn left_mouse_press_while_using_item_does_not_start_destroy() {
         ElementState::Pressed,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(counters.player_action_commands_queued, 0);
     assert_eq!(counters.swing_commands_queued, 0);
@@ -1297,7 +1297,7 @@ fn held_left_mouse_retargets_destroy_block_with_abort_and_start() {
     let (tx, mut rx) = mpsc::channel(2);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     let old_pos = BlockPos { x: 2, y: 65, z: -3 };
     world.set_local_destroying_block_hit(old_pos, ProtocolDirection::South);
@@ -1365,7 +1365,7 @@ fn retarget_reserves_abort_and_start_before_changing_the_old_target() {
         .unwrap();
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     let old_pos = BlockPos { x: 2, y: 65, z: -3 };
     world.set_local_destroying_block_hit(old_pos, ProtocolDirection::South);
@@ -1402,7 +1402,7 @@ fn held_left_mouse_retarget_to_block_outside_world_border_keeps_current_destroy_
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     set_world_border_excluding_crosshair_block(&mut world);
     let old_pos = BlockPos { x: 2, y: 65, z: -3 };
@@ -1436,7 +1436,7 @@ fn held_left_mouse_while_using_item_does_not_continue_or_abort_destroy() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     let old_pos = BlockPos { x: 2, y: 65, z: -3 };
     world.set_local_destroying_block_hit(old_pos, ProtocolDirection::South);
@@ -1453,7 +1453,7 @@ fn held_left_mouse_while_using_item_does_not_continue_or_abort_destroy() {
         1,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert!(world.local_player().interaction.using_item);
     assert_eq!(
         world.local_player().interaction.destroying_block,
@@ -1468,7 +1468,7 @@ fn held_left_mouse_with_piercing_weapon_does_not_continue_or_abort_destroy() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     let old_pos = BlockPos { x: 2, y: 65, z: -3 };
     world.set_local_destroying_block_hit(old_pos, ProtocolDirection::South);
@@ -1485,7 +1485,7 @@ fn held_left_mouse_with_piercing_weapon_does_not_continue_or_abort_destroy() {
         1,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(
         world.local_player().interaction.destroying_block,
         Some(old_pos)
@@ -1508,7 +1508,7 @@ fn held_left_mouse_with_piercing_weapon_does_not_continue_or_abort_destroy() {
         ElementState::Released,
     );
 
-    assert!(!input.destroy_block_held);
+    assert!(!input.attack_down);
     assert_eq!(
         world.local_player().interaction.destroying_block,
         Some(old_pos)
@@ -1522,7 +1522,7 @@ fn held_left_mouse_same_target_restarts_destroy_when_main_hand_item_changes() {
     let (tx, mut rx) = mpsc::channel(3);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.apply_set_player_inventory(ProtocolSetPlayerInventory {
         slot: 0,
@@ -1595,7 +1595,7 @@ fn held_left_mouse_miss_aborts_destroying_block() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = WorldStore::new();
     world.set_local_destroying_block_hit(BlockPos { x: 2, y: 65, z: -3 }, ProtocolDirection::South);
     let mut counters = NetCounters::default();
@@ -1610,7 +1610,7 @@ fn held_left_mouse_miss_aborts_destroying_block() {
         1,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(world.local_player().interaction.destroying_block_face, None);
     assert_eq!(
@@ -1634,7 +1634,7 @@ fn held_left_mouse_same_target_finishes_destroy_with_stop() {
     let (tx, mut rx) = mpsc::channel(20);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     let mut counters = NetCounters::default();
@@ -1699,7 +1699,7 @@ fn held_left_mouse_same_target_advances_destroy_only_on_client_ticks() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     let mut counters = NetCounters::default();
@@ -1736,7 +1736,7 @@ fn completion_and_abort_retry_without_publishing_partial_state_when_queue_is_ful
     let (tx, mut rx) = mpsc::channel(18);
     let commands = Some(tx.clone());
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     let mut counters = NetCounters::default();
@@ -1796,7 +1796,7 @@ fn completion_and_abort_retry_without_publishing_partial_state_when_queue_is_ful
     );
 
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
-    input.destroy_block_held = false;
+    input.attack_down = false;
     for _ in 0..18 {
         tx.try_send(NetCommand::Swing(InteractionHand::OffHand))
             .unwrap();
@@ -1840,7 +1840,7 @@ fn held_left_mouse_same_target_updates_local_destroy_stage_on_client_tick() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     let mut counters = NetCounters::default();
@@ -1880,7 +1880,7 @@ fn held_left_mouse_same_target_emits_vanilla_block_hit_sound_every_four_ticks() 
     let (tx, mut rx) = mpsc::channel(2);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    input.destroy_block_held = true;
+    input.attack_down = true;
     let mut world = world_with_crosshair_block();
     world.set_local_destroying_block_hit(CROSSHAIR_BLOCK_POS, ProtocolDirection::North);
     let mut counters = NetCounters::default();
@@ -1959,7 +1959,7 @@ fn creative_left_mouse_press_queues_start_without_destroy_state() {
         ElementState::Pressed,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(world.local_player().interaction.destroying_block, None);
     assert_eq!(
         world.local_player().interaction.destroying_block_stage,
@@ -2090,7 +2090,7 @@ fn creative_tool_flag_suppresses_local_destroy_but_still_queues_start() {
         ElementState::Pressed,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(
         world
             .probe_block(CROSSHAIR_BLOCK_POS)
@@ -2145,7 +2145,7 @@ fn creative_debug_stick_sends_start_without_local_destroy_prediction() {
         ElementState::Pressed,
     );
 
-    assert!(input.destroy_block_held);
+    assert!(input.attack_down);
     assert_eq!(
         world
             .probe_block(CROSSHAIR_BLOCK_POS)
@@ -2168,5 +2168,71 @@ fn creative_debug_stick_sends_start_without_local_destroy_prediction() {
         rx.try_recv().unwrap(),
         NetCommand::Swing(InteractionHand::MainHand)
     );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn holding_attack_through_item_use_starts_mining_when_use_ends() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let commands = Some(tx);
+    let mut input = ClientInputState::new(true);
+    let mut world = world_with_crosshair_block();
+    world.set_local_using_item(true);
+    let mut counters = NetCounters::default();
+
+    handle_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Left,
+        ElementState::Pressed,
+    );
+    assert!(input.attack_down);
+    assert_eq!(world.local_player().interaction.destroying_block, None);
+    assert!(rx.try_recv().is_err());
+
+    world.set_local_using_item(false);
+    advance_destroying_block_at_partial_tick(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        None,
+        1.0,
+        1,
+    );
+    assert_eq!(
+        world.local_player().interaction.destroying_block,
+        Some(CROSSHAIR_BLOCK_POS)
+    );
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        NetCommand::PlayerAction(PlayerAction {
+            action: PlayerActionKind::StartDestroyBlock,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn pick_block_is_consumed_without_dispatching_while_using_item() {
+    let (tx, mut rx) = mpsc::channel(2);
+    let commands = Some(tx);
+    let mut input = ClientInputState::new(true);
+    let mut world = world_with_crosshair_block();
+    world.set_local_using_item(true);
+    let mut counters = NetCounters::default();
+
+    handle_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Middle,
+        ElementState::Pressed,
+    );
+    assert_eq!(counters.pick_item_from_block_commands_queued, 0);
+    assert_eq!(counters.pick_item_from_entity_commands_queued, 0);
     assert!(rx.try_recv().is_err());
 }

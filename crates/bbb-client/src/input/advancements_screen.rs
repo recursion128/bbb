@@ -14,7 +14,7 @@ use winit::{
 
 use super::{
     physical_position_floor_i32, queue_seen_advancements_command, release_active_input,
-    ClientInputState, Screen,
+    ClientInputState, ResolvedBinding, Screen,
 };
 use crate::{
     control::NetCounters,
@@ -227,20 +227,26 @@ impl ClientInputState {
         queue_seen_advancements_command(counters, net_commands, SeenAdvancements::ClosedScreen);
     }
 
-    pub(crate) fn handle_advancements_screen_key(
+    pub(crate) fn handle_advancements_screen_physical_key(
         &mut self,
         counters: &mut NetCounters,
         world: &mut WorldStore,
         net_commands: &Option<mpsc::Sender<NetCommand>>,
-        code: KeyCode,
+        bound: ResolvedBinding,
         pressed: bool,
     ) -> bool {
         if !self.advancements_screen_is_open() {
             return false;
         }
-        if pressed && matches!(code, KeyCode::Escape | KeyCode::KeyL) {
-            let to_game = code == KeyCode::KeyL;
-            self.close_advancements_screen(counters, world, net_commands, to_game);
+        if pressed {
+            // Vanilla `AdvancementsScreen.keyPressed` (`AdvancementsScreen.java:116-123`):
+            // the configured `key.advancements` binding closes straight to gameplay,
+            // while Escape falls through to `Screen.keyPressed` (returning to parent).
+            if self.binding_matches_resolved("key.advancements", bound) {
+                self.close_advancements_screen(counters, world, net_commands, true);
+            } else if bound == ResolvedBinding::Key(KeyCode::Escape) {
+                self.close_advancements_screen(counters, world, net_commands, false);
+            }
         }
         true
     }
@@ -324,52 +330,16 @@ impl ClientInputState {
         if world.selected_advancements_tab().is_none() {
             return true;
         }
-        let Some((wheel_x, wheel_y)) = advancement_wheel_steps_from_scroll(self, delta) else {
+        let (scroll_x, scroll_y) = crate::input::scroll_delta_lines(delta);
+        if scroll_x == 0.0 && scroll_y == 0.0 {
             return true;
-        };
+        }
         if let Some(screen) = self.screen.advancements_mut() {
-            screen.scroll_by(world, f64::from(wheel_x) * 16.0, f64::from(wheel_y) * 16.0);
+            // Vanilla `AdvancementsScreen.mouseScrolled` (`AdvancementsScreen.java:171-178`):
+            // applies each scaled floating-point offset directly to the tab.
+            screen.scroll_by(world, scroll_x * 16.0, scroll_y * 16.0);
         }
         true
-    }
-}
-
-fn advancement_wheel_steps_from_scroll(
-    input: &mut ClientInputState,
-    delta: MouseScrollDelta,
-) -> Option<(i32, i32)> {
-    let (x, y) = crate::input::scroll_delta_lines(delta);
-    if input.scroll_accumulated_x != 0.0
-        && advancement_scroll_signum(x) != advancement_scroll_signum(input.scroll_accumulated_x)
-    {
-        input.scroll_accumulated_x = 0.0;
-    }
-    if input.scroll_accumulated_y != 0.0
-        && advancement_scroll_signum(y) != advancement_scroll_signum(input.scroll_accumulated_y)
-    {
-        input.scroll_accumulated_y = 0.0;
-    }
-
-    input.scroll_accumulated_x += x;
-    input.scroll_accumulated_y += y;
-    let wheel_x = input.scroll_accumulated_x as i32;
-    let wheel_y = input.scroll_accumulated_y as i32;
-    if wheel_x == 0 && wheel_y == 0 {
-        return None;
-    }
-
-    input.scroll_accumulated_x -= f64::from(wheel_x);
-    input.scroll_accumulated_y -= f64::from(wheel_y);
-    Some((wheel_x, wheel_y))
-}
-
-fn advancement_scroll_signum(value: f64) -> f64 {
-    if value > 0.0 {
-        1.0
-    } else if value < 0.0 {
-        -1.0
-    } else {
-        0.0
     }
 }
 

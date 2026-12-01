@@ -94,6 +94,7 @@ pub(crate) fn build_initial_world_and_net_counters(
 ) -> (WorldStore, NetCounters) {
     let mut world = WorldStore::new();
     world.set_local_player_auto_jump_enabled(args.client_auto_jump);
+    world.set_operator_items_tab(args.client_operator_items_tab);
     world.set_tutorial_step(args.tutorial_step.into());
     world.set_joined_first_server(args.client_joined_first_server);
     world.set_social_server_label(args.server.clone());
@@ -548,6 +549,7 @@ pub(crate) fn build_configured_input_state(
         args.client_toggle_attack,
         args.client_toggle_use,
     );
+    input.set_sprint_window_ticks(args.client_sprint_window);
     input.set_fullscreen(args.fullscreen);
     input.set_mouse_sensitivity(args.client_mouse_sensitivity);
     input.set_invert_mouse(args.client_invert_mouse_x, args.client_invert_mouse_y);

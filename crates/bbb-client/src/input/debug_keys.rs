@@ -72,15 +72,24 @@ enum DebugKeyAction {
 use DebugKeyAction::{Entry, Flag, Run};
 use DebugKeyGate::{Always, DevHotkeys, FeatureCount};
 use DebugKeyLabels::{EnabledDisabled, ShownHidden};
+use DebugKeyMatch::{Binding, Fixed};
 use DebugKeyNeeds::{Player, UnreducedPlayer};
+
+#[derive(Clone, Copy)]
+enum DebugKeyMatch {
+    /// Fixed development/diagnostic key that Vanilla switches on directly.
+    Fixed(KeyCode),
+    /// Configurable `KeyMapping` from `Options` (`KeyboardHandler.java:196-348`).
+    Binding(&'static str),
+}
 
 /// F3+key actions in `KeyboardHandler.handleDebugKeys` order. The first enabled row whose action
 /// reports handled consumes the key; a row that declines falls through to later rows for the
 /// same key, so the gated development keys shadow the always-on ones only when they apply.
-const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
+const DEBUG_KEYS: &[(DebugKeyGate, DebugKeyMatch, DebugKeyAction)] = &[
     (
         DevHotkeys,
-        KeyCode::KeyE,
+        Fixed(KeyCode::KeyE),
         Entry(
             DebugScreenEntryId::ChunkSectionPaths,
             Player,
@@ -90,7 +99,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         DevHotkeys,
-        KeyCode::KeyF,
+        Fixed(KeyCode::KeyF),
         Flag(
             |input| &mut input.debug_fog_enabled,
             "Fog: ",
@@ -100,7 +109,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         DevHotkeys,
-        KeyCode::KeyL,
+        Fixed(KeyCode::KeyL),
         Flag(
             |input| &mut input.debug_smart_cull_enabled,
             "SmartCull: ",
@@ -110,7 +119,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         DevHotkeys,
-        KeyCode::KeyO,
+        Fixed(KeyCode::KeyO),
         Entry(
             DebugScreenEntryId::ChunkSectionOctree,
             Player,
@@ -118,10 +127,10 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
             EnabledDisabled,
         ),
     ),
-    (DevHotkeys, KeyCode::KeyU, Run(debug_key_frustum)),
+    (DevHotkeys, Fixed(KeyCode::KeyU), Run(debug_key_frustum)),
     (
         DevHotkeys,
-        KeyCode::KeyV,
+        Fixed(KeyCode::KeyV),
         Entry(
             DebugScreenEntryId::ChunkSectionVisibility,
             Player,
@@ -131,7 +140,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         DevHotkeys,
-        KeyCode::KeyW,
+        Fixed(KeyCode::KeyW),
         Flag(
             |input| &mut input.debug_wireframe_enabled,
             "WireFrame: ",
@@ -141,7 +150,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         FeatureCount,
-        KeyCode::KeyL,
+        Fixed(KeyCode::KeyL),
         Run(|input, _| {
             input
                 .debug_feature_count_requests
@@ -151,7 +160,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         FeatureCount,
-        KeyCode::KeyR,
+        Fixed(KeyCode::KeyR),
         Run(|input, _| {
             input
                 .debug_feature_count_requests
@@ -161,16 +170,20 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::Escape,
+        Fixed(KeyCode::Escape),
         Run(|input, _| {
             input.debug_pause_screen_requests = input.debug_pause_screen_requests.saturating_add(1);
             true
         }),
     ),
-    (Always, KeyCode::KeyA, Run(debug_key_reload_chunks)),
     (
         Always,
-        KeyCode::KeyB,
+        Binding("key.debug.reloadChunk"),
+        Run(debug_key_reload_chunks),
+    ),
+    (
+        Always,
+        Binding("key.debug.showHitboxes"),
         Entry(
             DebugScreenEntryId::EntityHitboxes,
             UnreducedPlayer,
@@ -180,7 +193,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyD,
+        Binding("key.debug.clearChat"),
         Run(|_, cx| {
             let Some(world) = cx.world.as_deref_mut() else {
                 return false;
@@ -191,7 +204,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyG,
+        Binding("key.debug.showChunkBorders"),
         Entry(
             DebugScreenEntryId::ChunkBorders,
             UnreducedPlayer,
@@ -201,7 +214,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyH,
+        Binding("key.debug.showAdvancedTooltips"),
         Flag(
             |input| &mut input.debug_advanced_item_tooltips,
             "Advanced tooltips: ",
@@ -211,17 +224,21 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyI,
+        Binding("key.debug.copyRecreateCommand"),
         Run(|input, cx| {
             input.copy_debug_recreate_command(cx);
             true
         }),
     ),
-    (Always, KeyCode::KeyN, Run(debug_key_spectate)),
-    (Always, KeyCode::F4, Run(debug_key_game_mode_switcher)),
+    (Always, Binding("key.debug.spectate"), Run(debug_key_spectate)),
     (
         Always,
-        KeyCode::F6,
+        Binding("key.debug.switchGameMode"),
+        Run(debug_key_game_mode_switcher),
+    ),
+    (
+        Always,
+        Binding("key.debug.debugOptions"),
         Run(|input, _| {
             input.debug_options_screen_requests =
                 input.debug_options_screen_requests.saturating_add(1);
@@ -230,7 +247,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyP,
+        Binding("key.debug.focusPause"),
         Flag(
             |input| &mut input.debug_pause_on_lost_focus,
             "Pause on lost focus: ",
@@ -240,7 +257,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyS,
+        Binding("key.debug.dumpDynamicTextures"),
         Run(|input, cx| {
             input.debug_dynamic_texture_dump_requests =
                 input.debug_dynamic_texture_dump_requests.saturating_add(1);
@@ -250,7 +267,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyT,
+        Binding("key.debug.reloadResourcePacks"),
         Run(|input, cx| {
             input.debug_resource_pack_reload_requests =
                 input.debug_resource_pack_reload_requests.saturating_add(1);
@@ -260,7 +277,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::KeyL,
+        Binding("key.debug.profiling"),
         Run(|input, _| {
             input.debug_profiling_recording = !input.debug_profiling_recording;
             input
@@ -275,10 +292,14 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     // Vanilla shares C between copy-location and the manual crash key, so F3+C
     // counts as a debug action even when no copy happens.
-    (Always, KeyCode::KeyC, Run(debug_key_copy_location)),
     (
         Always,
-        KeyCode::KeyV,
+        Binding("key.debug.copyLocation"),
+        Run(debug_key_copy_location),
+    ),
+    (
+        Always,
+        Binding("key.debug.dumpVersion"),
         Run(|_, cx| {
             if let Some(world) = cx.world.as_deref_mut() {
                 push_debug_version_chat_messages(world);
@@ -288,7 +309,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::Digit1,
+        Binding("key.debug.profilingChart"),
         Run(|input, _| {
             input.toggle_debug_profiler_chart();
             true
@@ -296,7 +317,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::Digit2,
+        Binding("key.debug.fpsCharts"),
         Run(|input, _| {
             input.toggle_debug_fps_charts();
             true
@@ -304,7 +325,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::Digit3,
+        Binding("key.debug.networkCharts"),
         Run(|input, _| {
             input.toggle_debug_network_charts();
             true
@@ -312,7 +333,7 @@ const DEBUG_KEYS: &[(DebugKeyGate, KeyCode, DebugKeyAction)] = &[
     ),
     (
         Always,
-        KeyCode::Digit4,
+        Binding("key.debug.lightmapTexture"),
         Run(|input, _| {
             input.toggle_debug_lightmap_texture();
             true
@@ -468,19 +489,25 @@ impl ClientInputState {
         )
     }
 
-    /// Owns the F3 bookkeeping: F3 release toggles the overlay unless a key used it as a
-    /// modifier, and closes an open game mode switcher with its selection.
+    /// Owns the F3 (`key.debug.modifier` / `key.debug.overlay`) bookkeeping:
+    /// when modifier and overlay share a key, release toggles the overlay
+    /// unless a key used it as a modifier; when split, pressing the overlay
+    /// binding toggles it directly (`KeyboardHandler.java:433,544-552`).
     fn handle_debug_overlay_key_inner(
         &mut self,
         physical_key: PhysicalKey,
         state: ElementState,
         mut cx: DebugKeyContext<'_, '_, '_>,
     ) -> bool {
-        let PhysicalKey::Code(code) = physical_key else {
+        let bound = ResolvedBinding::from_physical_key(physical_key);
+        if bound == ResolvedBinding::Unbound {
             return false;
-        };
+        }
+        let modifier_binding = self.key_bindings.resolved("key.debug.modifier");
+        let overlay_binding = self.key_bindings.resolved("key.debug.overlay");
+        let modifier_and_overlay_same = modifier_binding == overlay_binding;
 
-        if code == KeyCode::F3 {
+        if bound == modifier_binding {
             match state {
                 ElementState::Pressed => {
                     self.debug_modifier_down = true;
@@ -499,31 +526,61 @@ impl ClientInputState {
                         }
                         return true;
                     }
-                    if self.debug_modifier_used {
-                        self.debug_modifier_used = false;
-                    } else {
-                        self.debug_entries.toggle_overlay();
+                    if modifier_and_overlay_same {
+                        if self.debug_modifier_used {
+                            self.debug_modifier_used = false;
+                        } else {
+                            self.debug_entries.toggle_overlay();
+                        }
                     }
                 }
             }
             return true;
         }
 
-        if matches!(state, ElementState::Released) && code == KeyCode::KeyC {
-            self.reset_debug_crash_hold();
-        }
-
-        if matches!(state, ElementState::Pressed)
-            && self.debug_modifier_down
-            && DEBUG_KEYS.iter().any(|&(gate, key, action)| {
-                key == code && self.debug_key_gate_open(gate) && self.run_debug_key(action, &mut cx)
-            })
-        {
-            self.debug_modifier_used = true;
+        if !modifier_and_overlay_same && bound == overlay_binding {
+            match state {
+                ElementState::Pressed => {
+                    if !self.debug_overlay_key_down {
+                        self.debug_overlay_key_down = true;
+                        self.debug_entries.toggle_overlay();
+                    }
+                }
+                ElementState::Released => {
+                    self.debug_overlay_key_down = false;
+                }
+            }
             return true;
         }
 
+        if matches!(state, ElementState::Released)
+            && self.binding_matches_resolved("key.debug.crash", bound)
+        {
+            self.reset_debug_crash_hold();
+        }
+
+        if matches!(state, ElementState::Pressed) && self.debug_modifier_down {
+            if self.binding_matches_resolved("key.debug.crash", bound) {
+                self.debug_modifier_used |= modifier_and_overlay_same;
+            }
+            if DEBUG_KEYS.iter().any(|&(gate, matcher, action)| {
+                self.debug_key_matches(matcher, bound)
+                    && self.debug_key_gate_open(gate)
+                    && self.run_debug_key(action, &mut cx)
+            }) {
+                self.debug_modifier_used = true;
+                return true;
+            }
+        }
+
         self.screen.game_mode_switcher().is_some()
+    }
+
+    fn debug_key_matches(&self, matcher: DebugKeyMatch, bound: ResolvedBinding) -> bool {
+        match matcher {
+            Fixed(code) => bound == ResolvedBinding::Key(code),
+            Binding(name) => self.binding_matches_resolved(name, bound),
+        }
     }
 
     fn debug_key_gate_open(&self, gate: DebugKeyGate) -> bool {
@@ -587,7 +644,13 @@ impl ClientInputState {
     }
 
     pub(super) fn advance_debug_crash_hold(&mut self, world: &mut WorldStore, now: Instant) {
-        if !(self.debug_modifier_down && self.pressed_keys.contains(&KeyCode::KeyC)) {
+        let crash_key_down = match self.key_bindings.resolved("key.debug.crash") {
+            ResolvedBinding::Key(code) => self.pressed_keys.contains(&code),
+            ResolvedBinding::Scancode(code) => self.pressed_scancodes.contains(&code),
+            ResolvedBinding::Mouse(button) => self.pressed_mouse_buttons.contains(&button),
+            ResolvedBinding::Unbound => false,
+        };
+        if !(self.debug_modifier_down && crash_key_down) {
             self.reset_debug_crash_hold();
             return;
         }

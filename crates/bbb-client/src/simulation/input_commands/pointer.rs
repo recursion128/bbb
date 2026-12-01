@@ -618,11 +618,14 @@ impl SimulationInputRuntime {
                     context.world,
                     context.net_counters,
                     context.net_commands,
+                    context.item_runtime.as_ref(),
                     button,
                     state,
+                    &self.text_measurements,
                     context.entity_partial_tick,
                     context.level_random,
                     context.audio_events,
+                    context.platform,
                 );
             }
         }
