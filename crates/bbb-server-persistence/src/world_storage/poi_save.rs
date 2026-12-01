@@ -37,25 +37,30 @@ impl Java26WorldStorage {
             let region_dir = self.paths.dimension_dir(&edit.dimension).join("poi");
             let path =
                 region_dir.join(format!("r.{}.{}.mca", edit.chunk_x >> 5, edit.chunk_z >> 5));
-            let store = self.region_store(&path, &region_dir)?;
-            // Validate the `.mca` container header up front so a corrupt 8 KiB
-            // region header or symlink aborts save preflight identically to
-            // `region/` and `entities/` before any in-place region write runs.
-            store.validate_existing_header()?;
-            let parsed = store
-                .read_chunk(edit.chunk_x, edit.chunk_z)
-                .and_then(|raw| {
-                    raw.map(|raw| {
-                        Java26PoiChunkData::parse(
-                            raw,
-                            edit.chunk_x,
-                            edit.chunk_z,
-                            geometry.min_section_y,
-                            geometry.section_count,
-                        )
-                    })
-                    .transpose()
-                });
+            let parsed = {
+                let region_lock = self.region_io.lock_for(&path);
+                let _reading = region_lock
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let store = self.region_store(&path, &region_dir)?;
+                // Validate the `.mca` container header up front so a corrupt 8 KiB
+                // region header or symlink aborts save preflight identically to
+                // `region/` and `entities/` before any in-place region write runs.
+                store.validate_existing_header()?;
+                store.read_chunk(edit.chunk_x, edit.chunk_z)
+            }
+            .and_then(|raw| {
+                raw.map(|raw| {
+                    Java26PoiChunkData::parse(
+                        raw,
+                        edit.chunk_x,
+                        edit.chunk_z,
+                        geometry.min_section_y,
+                        geometry.section_count,
+                    )
+                })
+                .transpose()
+            });
             // Repeated saves must patch durable state, not the startup
             // candidate. A malformed chunk record was loaded as empty, so the
             // live sections replace it; one of another data version is never

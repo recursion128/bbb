@@ -6,14 +6,14 @@ use super::{
     Java26ChunkContext, Java26ChunkData, Java26EntityChunkData, Java26LevelKey, Java26LoadedChunk,
     Java26LoadedEntityChunk, Java26LoadedPoiChunk, Java26MapSavedData, Java26PlayerAdvancements,
     Java26PlayerData, Java26PoiChunkData, Java26WorldCandidate, Java26WorldStorage, NamedCompound,
-    PlayerDataSource, PlayerDataStore, RegionFileStore, SaveError, SaveResult,
+    PlayerDataSource, PlayerDataStore, RegionFileStore, RegionIoLocks, SaveError, SaveResult,
 };
 use crate::player_advancements::load_java_26_1_player_advancement_with_limits;
 use crate::region_file::RegionFileCache;
 use bbb_protocol::content_registry::ContentRegistry;
 use bbb_server_types::save::{WorldSaveLimits, WorldSavePaths};
 use bbb_server_types::stats::ServerStatsCounter;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +32,7 @@ pub struct Java26ColumnReader {
     paths: WorldSavePaths,
     limits: WorldSaveLimits,
     geometries: Java26DimensionGeometries,
-    region_io: Arc<RwLock<()>>,
+    region_io: Arc<RegionIoLocks>,
     region_cache: RegionFileCache,
     content_registry: Arc<ContentRegistry>,
 }
@@ -52,7 +52,7 @@ impl Java26ColumnReader {
         paths: WorldSavePaths,
         limits: WorldSaveLimits,
         geometries: Java26DimensionGeometries,
-        region_io: Arc<RwLock<()>>,
+        region_io: Arc<RegionIoLocks>,
         region_cache: RegionFileCache,
         content_registry: Arc<ContentRegistry>,
     ) -> Self {
@@ -212,12 +212,10 @@ impl Java26ColumnReader {
         z: i32,
     ) -> SaveResult<std::result::Result<Option<Java26LoadedPoiChunk>, SaveError>> {
         let geometry = self.geometry(dimension)?;
-        let _reading = self
-            .region_io
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
         let directory = self.paths.dimension_dir(dimension).join("poi");
         let path = directory.join(format!("r.{}.{}.mca", x >> 5, z >> 5));
+        let region_lock = self.region_io.lock_for(&path);
+        let _reading = region_lock.read().unwrap_or_else(PoisonError::into_inner);
         let store =
             RegionFileStore::with_cache(&path, &directory, self.limits, self.region_cache.clone())?;
         let loaded = store
@@ -266,12 +264,10 @@ impl Java26ColumnReader {
         z: i32,
         parse: impl FnOnce(NamedCompound, u32) -> SaveResult<T>,
     ) -> SaveResult<Option<T>> {
-        let _reading = self
-            .region_io
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
         let directory = self.paths.dimension_dir(dimension).join(kind);
         let path = directory.join(format!("r.{}.{}.mca", x >> 5, z >> 5));
+        let region_lock = self.region_io.lock_for(&path);
+        let _reading = region_lock.read().unwrap_or_else(PoisonError::into_inner);
         let store =
             RegionFileStore::with_cache(&path, &directory, self.limits, self.region_cache.clone())?;
         match store.read_chunk_with_timestamp(x, z)? {

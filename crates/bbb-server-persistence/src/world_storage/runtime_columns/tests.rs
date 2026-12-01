@@ -316,30 +316,73 @@ fn home_poi_edit(dimension: &Java26LevelKey, pos: [i32; 3]) -> Java26PoiChunkSav
     }
 }
 
-/// A read and a save of the same region files never overlap: the save
-/// rewrites headers in place, which a read halfway through would misreport.
+/// A read and a save of the same region file never overlap, while unrelated
+/// regions remain readable and writable concurrently.
 #[test]
-fn record_reads_and_saves_take_turns_on_the_region_files() {
+fn record_reads_and_saves_take_turns_per_region_without_blocking_other_regions() {
     use std::time::Duration;
     let storage = created_storage("region-io", false);
     let root = storage.paths.root().to_path_buf();
     let candidate = storage.load_candidate().unwrap();
     let dimension: Java26LevelKey = Java26BuiltinDimension::Overworld.into();
+    let region_dir = storage.paths.dimension_dir(&dimension).join("region");
+    let region_0_0 = region_dir.join("r.0.0.mca");
+
+    // Seed an unrelated region r.1.0.mca so concurrent reads/writes can target it.
+    let mut seed = save_request(&candidate);
+    seed.chunk_writes.push(edited_created_chunk(
+        dimension.clone(),
+        32,
+        0,
+        1,
+        "minecraft:stone",
+    ));
+    storage.save_snapshot(&candidate, &seed).unwrap();
+    storage.flush().unwrap();
+
     let reader = storage.runtime_reader(&candidate).unwrap();
     std::thread::scope(|scope| {
-        let writing = storage.region_io.write().unwrap();
-        let read = scope.spawn(|| reader.read_column(&dimension, 0, 0));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!read.is_finished());
+        let lock_0_0 = storage.region_io.lock_for(&region_0_0);
+        let writing = lock_0_0.write().unwrap();
+        let blocked_read = scope.spawn(|| reader.read_column(&dimension, 0, 0));
+        let unrelated_read = reader.read_column(&dimension, 32, 0).unwrap();
+        assert!(unrelated_read.chunk.is_some());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!blocked_read.is_finished());
         drop(writing);
-        assert!(read.join().unwrap().unwrap().chunk.is_some());
+        assert!(blocked_read.join().unwrap().unwrap().chunk.is_some());
 
-        let reading = storage.region_io.read().unwrap();
-        let save = scope.spawn(|| storage.save_snapshot(&candidate, &save_request(&candidate)));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!save.is_finished());
+        let reading = lock_0_0.read().unwrap();
+        let mut same_region_save = save_request(&candidate);
+        same_region_save.chunk_writes.push(edited_created_chunk(
+            dimension.clone(),
+            0,
+            0,
+            2,
+            "minecraft:stone",
+        ));
+        let storage_ref = &storage;
+        let candidate_ref = &candidate;
+        let blocked_save =
+            scope.spawn(move || storage_ref.save_snapshot(candidate_ref, &same_region_save));
+
+        let mut other_region_save = save_request(&candidate);
+        other_region_save.chunk_writes.push(edited_created_chunk(
+            dimension.clone(),
+            32,
+            0,
+            3,
+            "minecraft:stone",
+        ));
+        storage
+            .save_snapshot(&candidate, &other_region_save)
+            .unwrap();
+        storage.flush().unwrap();
+
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!blocked_save.is_finished());
         drop(reading);
-        save.join().unwrap().unwrap();
+        blocked_save.join().unwrap().unwrap();
     });
     storage.close().unwrap();
     fs::remove_dir_all(root).unwrap();

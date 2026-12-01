@@ -4,10 +4,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsStr,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, RwLock, Weak,
     },
 };
 
@@ -47,7 +47,7 @@ use super::random_sequences_schema::{
     java_26_1_random_sequences_document, load_java_26_1_random_sequences,
 };
 use super::wandering_trader_schema::{
-    java_26_1_wandering_trader_document, load_java_26_1_wandering_trader, wandering_trader_dat,
+    java_26_1_wandering_trader_document, load_java_26_1_wandering_trader,
     Java26WanderingTraderData,
 };
 use super::weather_schema::{
@@ -547,10 +547,54 @@ enum WholeFileMode {
 
 const MAX_PLAYER_BASELINE_CACHE: usize = 256;
 
+#[derive(Debug, Clone, PartialEq)]
+enum CachedSavedData {
+    WorldGenSettings(NamedCompound),
+    GameRules(BTreeMap<String, GameRuleValue>),
+    RandomSequences(RandomSequencesSaved),
+    Stopwatches(Java26Stopwatches),
+    ScheduledEvents(Vec<Java26ScheduledEvent>),
+    WorldClocks(Java26WorldClocks),
+    Weather(Java26WeatherData),
+    Scoreboard(Java26ScoreboardPacked),
+    CustomBossEvents(Java26CustomBossEventsPacked),
+    WanderingTrader(Java26WanderingTraderData),
+    WorldBorder(Java26WorldBorderSettings),
+    Raids(Java26Raids),
+    EnderDragonFight(Java26EnderDragonFight),
+    ChunkTickets(Vec<Java26SavedChunkTicket>),
+}
+
+/// Per-region reader/writer exclusion table so a save or flush on one `.mca`
+/// file (and its companion `.mcc` files) never stalls reads of unrelated
+/// regions or dimensions.
+#[derive(Debug, Default)]
+pub(super) struct RegionIoLocks {
+    locks: Mutex<BTreeMap<PathBuf, Weak<RwLock<()>>>>,
+}
+
+impl RegionIoLocks {
+    pub(super) fn lock_for(&self, path: &Path) -> Arc<RwLock<()>> {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = locks.get(path).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(RwLock::new(()));
+        locks.insert(path.to_path_buf(), Arc::downgrade(&lock));
+        if locks.len() > 256 {
+            locks.retain(|_, weak| weak.strong_count() > 0);
+        }
+        lock
+    }
+}
+
 struct WholeFileMutation {
     relative_path: PathBuf,
     bytes: Vec<u8>,
-    skip_if_unchanged: bool,
+    cached_saved_data: Option<CachedSavedData>,
     player_baseline: Option<(Uuid, NamedCompound)>,
 }
 
@@ -560,21 +604,24 @@ pub struct Java26WorldStorage {
     limits: WorldSaveLimits,
     session_lock: Option<WorldSessionLock>,
     unflushed_regions: Mutex<BTreeSet<PathBuf>>,
-    /// Last durably written bytes for global and per-dimension SavedData files,
-    /// allowing unattended autosaves to skip rewriting unchanged files.
-    saved_data_cache: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
+    /// Last durably written values for global and per-dimension SavedData
+    /// files, allowing unattended autosaves to skip encoding and rewriting
+    /// unchanged records.
+    saved_data_cache: Mutex<BTreeMap<PathBuf, CachedSavedData>>,
     /// Last written raw player NBT documents so repeated autosaves patch in
     /// memory instead of re-reading and decompressing `.dat` files from disk.
     player_baseline_cache: Mutex<BTreeMap<Uuid, NamedCompound>>,
-    /// Held exclusively while a save or flush touches region files, and shared
-    /// by every record read, so a read never sees a header mid-rewrite.
-    region_io: Arc<RwLock<()>>,
+    /// Per-region reader/writer locks held exclusively while a save or flush
+    /// touches that region file and shared by reads of that same region.
+    region_io: Arc<RegionIoLocks>,
     region_cache: RegionFileCache,
     content_registry: Arc<ContentRegistry>,
     /// Set when `load_bootstrap` recovered from `level.dat_old` so the first
     /// subsequent save publishes directly to `level.dat` instead of rotating
     /// the corrupt primary over the only known-good backup.
     level_dat_preserve_backup: AtomicBool,
+    #[cfg(test)]
+    saved_data_encodes: std::sync::atomic::AtomicU64,
 }
 
 impl Java26WorldStorage {
@@ -601,6 +648,8 @@ impl Java26WorldStorage {
             region_cache: RegionFileCache::default(),
             content_registry,
             level_dat_preserve_backup: AtomicBool::new(false),
+            #[cfg(test)]
+            saved_data_encodes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -684,7 +733,7 @@ impl Java26WorldStorage {
             &request.player_advancements,
             &request.item_stack_resolver,
         )?;
-        self.write_whole_files(files, false)?;
+        self.write_whole_files(files)?;
         self.require_session_lock("world session lock changed during save")?;
         Ok(())
     }
@@ -708,106 +757,6 @@ impl Java26WorldStorage {
         let dimension_geometries = &baseline.dimension_geometries;
         let level_keys = dimension_geometries.keys().cloned().collect::<Vec<_>>();
         validate_dimension_storage(&self.paths, &level_keys)?;
-
-        // Encode whole files before acquiring `region_io` so reader threads
-        // never wait behind gzip compression or atomic whole-file writes.
-        let whole_file_inputs = if whole_file_mode != WholeFileMode::None {
-            let mut prepared_map_writes = Vec::with_capacity(request.map_writes.len());
-            for (id, map) in &request.map_writes {
-                let path = self.paths.map_data_dat(*id);
-                prepared_map_writes.push((
-                    *id,
-                    encode_gzip_compound(&path, &java_26_1_map_document(map), self.limits)?,
-                ));
-            }
-            let prepared_map_index_write = request
-                .map_last_id
-                .map(|last_id| {
-                    encode_gzip_compound(
-                        &self.paths.map_index_dat(),
-                        &java_26_1_map_index_document(last_id),
-                        self.limits,
-                    )
-                })
-                .transpose()?;
-            let mut prepared_dimension_writes =
-                Vec::with_capacity(request.world_borders.len() + request.raids.len());
-            for (dimension, settings) in &request.world_borders {
-                dimension_geometries
-                    .get(dimension)
-                    .ok_or_else(|| missing_geometry(dimension))?;
-                let relative_path = PathBuf::from("dimensions")
-                    .join(dimension.storage_relative_path())
-                    .join("data")
-                    .join("minecraft")
-                    .join("world_border.dat");
-                let path = self.paths.root().join(&relative_path);
-                prepared_dimension_writes.push((
-                    relative_path,
-                    encode_gzip_compound(
-                        &path,
-                        &java_26_1_world_border_document(*settings),
-                        self.limits,
-                    )?,
-                ));
-            }
-            for (dimension, raids) in &request.raids {
-                dimension_geometries
-                    .get(dimension)
-                    .ok_or_else(|| missing_geometry(dimension))?;
-                let relative_path = PathBuf::from("dimensions")
-                    .join(dimension.storage_relative_path())
-                    .join("data")
-                    .join("minecraft")
-                    .join("raids.dat");
-                let path = self.paths.root().join(&relative_path);
-                prepared_dimension_writes.push((
-                    relative_path,
-                    encode_gzip_compound(&path, &java_26_1_raids_document(raids), self.limits)?,
-                ));
-            }
-            for (dimension, fight) in &request.ender_dragon_fights {
-                dimension_geometries
-                    .get(dimension)
-                    .ok_or_else(|| missing_geometry(dimension))?;
-                let relative_path = PathBuf::from("dimensions")
-                    .join(dimension.storage_relative_path())
-                    .join("data")
-                    .join("minecraft")
-                    .join(ENDER_DRAGON_FIGHT_FILE);
-                let path = self.paths.root().join(&relative_path);
-                prepared_dimension_writes.push((
-                    relative_path,
-                    encode_gzip_compound(
-                        &path,
-                        &java_26_1_ender_dragon_fight_document(fight),
-                        self.limits,
-                    )?,
-                ));
-            }
-            let mut prepared_command_storage_writes =
-                Vec::with_capacity(request.command_storage_writes.len());
-            for (namespace, contents) in &request.command_storage_writes {
-                let relative_path = command_storage_relative_path(namespace)?;
-                let path = self.paths.root().join(&relative_path);
-                prepared_command_storage_writes.push((
-                    relative_path,
-                    encode_gzip_compound(
-                        &path,
-                        &java_26_1_command_storage_document(contents),
-                        self.limits,
-                    )?,
-                ));
-            }
-            Some(PreparedWholeFiles {
-                dimensions: prepared_dimension_writes,
-                maps: prepared_map_writes,
-                map_index: prepared_map_index_write,
-                command_storage: prepared_command_storage_writes,
-            })
-        } else {
-            None
-        };
 
         let mut edited_chunks = HashSet::new();
         // Validate every whole-chunk header and duplicate set before any in-place region write.
@@ -849,20 +798,21 @@ impl Java26WorldStorage {
             }
         }
 
-        // Encode whole files before any region file is changed in place.
-        let whole_files = whole_file_inputs
-            .map(|prepared_files| {
-                self.prepare_whole_file_mutations(
-                    baseline,
-                    request,
-                    dimension_geometries,
-                    prepared_files,
-                )
-            })
-            .transpose()?;
+        // Encode whole files before acquiring per-region locks so reader
+        // threads never wait behind gzip compression or atomic whole-file writes.
+        let whole_files = if whole_file_mode != WholeFileMode::None {
+            Some(self.prepare_whole_file_mutations(
+                baseline,
+                request,
+                dimension_geometries,
+                whole_file_mode == WholeFileMode::Autosave,
+            )?)
+        } else {
+            None
+        };
 
         // Compress block and entity region chunks in parallel on rayon before
-        // taking `region_io` so reader threads are never blocked on compression.
+        // taking per-region write locks so readers never wait on compression.
         let chunk_targets: Vec<(PathBuf, PathBuf)> = request
             .chunk_writes
             .iter()
@@ -889,15 +839,9 @@ impl Java26WorldStorage {
                 (dir, path)
             })
             .collect();
-        // Read durable POI state under a shared read lock, then encode and
-        // compress chunks, entities, and POI in parallel outside `region_io.write()`.
-        let edited_poi = {
-            let _reading = self
-                .region_io
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.prepare_poi_edits(request, dimension_geometries)?
-        };
+        // Read durable POI state under per-region shared read locks, then encode
+        // and compress chunks, entities, and POI in parallel before locking writes.
+        let edited_poi = self.prepare_poi_edits(request, dimension_geometries)?;
         let poi_targets: Vec<(PathBuf, PathBuf)> = edited_poi
             .iter()
             .map(|(dimension, x, z, _)| {
@@ -957,11 +901,24 @@ impl Java26WorldStorage {
             .collect();
         let prepared_poi_payloads: Vec<_> = prepared_iter.collect();
 
-        {
-            let _writing = self
-                .region_io
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target_region_paths: BTreeSet<PathBuf> = chunk_targets
+            .iter()
+            .chain(poi_targets.iter())
+            .chain(entity_targets.iter())
+            .map(|(_, path)| path.clone())
+            .collect();
+        if !target_region_paths.is_empty() {
+            let region_locks: Vec<Arc<RwLock<()>>> = target_region_paths
+                .iter()
+                .map(|path| self.region_io.lock_for(path))
+                .collect();
+            let _writing: Vec<_> = region_locks
+                .iter()
+                .map(|lock| {
+                    lock.write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                })
+                .collect();
             validate_dimension_storage(&self.paths, &level_keys)?;
             self.preflight_target_region_headers(
                 &request.chunk_writes,
@@ -1015,7 +972,7 @@ impl Java26WorldStorage {
         }
 
         if let Some(files) = whole_files {
-            self.write_whole_files(files, whole_file_mode == WholeFileMode::Autosave)?;
+            self.write_whole_files(files)?;
         }
         if !self
             .session_lock
@@ -1030,154 +987,355 @@ impl Java26WorldStorage {
         Ok(())
     }
 
+    fn saved_data_unchanged(
+        &self,
+        relative_path: &Path,
+        matches_cached: impl FnOnce(&CachedSavedData) -> bool,
+    ) -> bool {
+        let matched = self
+            .saved_data_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(relative_path)
+            .is_some_and(matches_cached);
+        matched && self.paths.root().join(relative_path).is_file()
+    }
+
+    fn prepare_saved_data_mutation(
+        &self,
+        mutations: &mut Vec<WholeFileMutation>,
+        skip_unchanged: bool,
+        relative_path: PathBuf,
+        matches_cached: impl FnOnce(&CachedSavedData) -> bool,
+        encode: impl FnOnce(&Path) -> SaveResult<(Vec<u8>, CachedSavedData)>,
+    ) -> SaveResult<()> {
+        if skip_unchanged && self.saved_data_unchanged(&relative_path, matches_cached) {
+            return Ok(());
+        }
+        let path = self.paths.root().join(&relative_path);
+        let (bytes, cached) = encode(&path)?;
+        #[cfg(test)]
+        self.saved_data_encodes.fetch_add(1, Ordering::Relaxed);
+        mutations.push(WholeFileMutation {
+            relative_path,
+            bytes,
+            cached_saved_data: Some(cached),
+            player_baseline: None,
+        });
+        Ok(())
+    }
+
     fn prepare_whole_file_mutations(
         &self,
         baseline: &Java26WorldCandidate,
         request: &Java26SaveRequest,
         dimension_geometries: &Java26DimensionGeometries,
-        prepared_files: PreparedWholeFiles,
+        skip_unchanged: bool,
     ) -> SaveResult<Vec<WholeFileMutation>> {
-        let PreparedWholeFiles {
-            dimensions: prepared_dimension_writes,
-            maps: prepared_map_writes,
-            map_index: prepared_map_index_write,
-            command_storage: prepared_command_storage_writes,
-        } = prepared_files;
         let level_document = baseline.level.raw_with_saved_state_and_data_packs(
             &request.level_state,
             request.data_packs.as_ref(),
         )?;
-        let game_rules_path = self.paths.game_rules_dat();
-        let saved_data = |relative_path: PathBuf, bytes: Vec<u8>| WholeFileMutation {
-            relative_path,
-            bytes,
-            skip_if_unchanged: true,
-            player_baseline: None,
-        };
         let always_write = |relative_path: PathBuf, bytes: Vec<u8>| WholeFileMutation {
             relative_path,
             bytes,
-            skip_if_unchanged: false,
+            cached_saved_data: None,
             player_baseline: None,
         };
-        let mut mutations = vec![
-            always_write(
-                PathBuf::from("level.dat"),
-                encode_gzip_owned_compound(&self.paths.level_dat(), level_document, self.limits)?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("world_gen_settings.dat"),
-                encode_gzip_compound(
-                    &self.paths.world_gen_settings_dat(),
-                    &baseline.world_gen_settings.document,
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("game_rules.dat"),
-                encode_gzip_owned_compound(
-                    &game_rules_path,
-                    java_26_1_game_rules_document(&request.game_rules),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("random_sequences.dat"),
-                encode_gzip_owned_compound(
-                    &self.paths.random_sequences_dat(),
-                    java_26_1_random_sequences_document(&request.random_sequences),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                stopwatches_relative_path(),
-                encode_gzip_owned_compound(
-                    &self.paths.root().join(stopwatches_relative_path()),
-                    java_26_1_stopwatches_document(&request.stopwatches),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("scheduled_events.dat"),
-                encode_gzip_owned_compound(
-                    &self
-                        .paths
-                        .saved_data_dir()
-                        .join("minecraft")
-                        .join("scheduled_events.dat"),
-                    java_26_1_scheduled_events_document(&request.scheduled_events),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("world_clocks.dat"),
-                encode_gzip_owned_compound(
-                    &self.paths.world_clocks_dat(),
-                    java_26_1_world_clocks_document(&request.world_clocks),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data").join("minecraft").join("weather.dat"),
-                encode_gzip_owned_compound(
-                    &self
-                        .paths
-                        .saved_data_dir()
-                        .join("minecraft")
-                        .join("weather.dat"),
-                    java_26_1_weather_document(request.weather),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("scoreboard.dat"),
-                encode_gzip_owned_compound(
-                    &self
-                        .paths
-                        .saved_data_dir()
-                        .join("minecraft")
-                        .join("scoreboard.dat"),
-                    java_26_1_scoreboard_document(&request.scoreboard),
-                    self.limits,
-                )?,
-            ),
-            saved_data(
-                PathBuf::from("data")
-                    .join("minecraft")
-                    .join("custom_boss_events.dat"),
-                save_java_26_1_custom_boss_events(
-                    &self.paths,
-                    &request.custom_boss_events,
-                    self.limits,
-                )?,
-            ),
-        ];
+        let mut mutations = vec![always_write(
+            PathBuf::from("level.dat"),
+            encode_gzip_owned_compound(&self.paths.level_dat(), level_document, self.limits)?,
+        )];
+
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("world_gen_settings.dat"),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::WorldGenSettings(doc)
+                        if doc == &baseline.world_gen_settings.document
+                )
+            },
+            |path| {
+                Ok((
+                    encode_gzip_compound(path, &baseline.world_gen_settings.document, self.limits)?,
+                    CachedSavedData::WorldGenSettings(baseline.world_gen_settings.document.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("game_rules.dat"),
+            |cached| matches!(cached, CachedSavedData::GameRules(rules) if rules == &request.game_rules),
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_game_rules_document(&request.game_rules),
+                        self.limits,
+                    )?,
+                    CachedSavedData::GameRules(request.game_rules.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("random_sequences.dat"),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::RandomSequences(seq) if seq == &request.random_sequences
+                )
+            },
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_random_sequences_document(&request.random_sequences),
+                        self.limits,
+                    )?,
+                    CachedSavedData::RandomSequences(request.random_sequences.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            stopwatches_relative_path(),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::Stopwatches(watches) if watches == &request.stopwatches
+                )
+            },
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_stopwatches_document(&request.stopwatches),
+                        self.limits,
+                    )?,
+                    CachedSavedData::Stopwatches(request.stopwatches.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("scheduled_events.dat"),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::ScheduledEvents(events)
+                        if events == &request.scheduled_events
+                )
+            },
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_scheduled_events_document(&request.scheduled_events),
+                        self.limits,
+                    )?,
+                    CachedSavedData::ScheduledEvents(request.scheduled_events.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("world_clocks.dat"),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::WorldClocks(clocks) if clocks == &request.world_clocks
+                )
+            },
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_world_clocks_document(&request.world_clocks),
+                        self.limits,
+                    )?,
+                    CachedSavedData::WorldClocks(request.world_clocks.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data").join("minecraft").join("weather.dat"),
+            |cached| matches!(cached, CachedSavedData::Weather(weather) if weather == &request.weather),
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_weather_document(request.weather),
+                        self.limits,
+                    )?,
+                    CachedSavedData::Weather(request.weather),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("scoreboard.dat"),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::Scoreboard(board) if board == &request.scoreboard
+                )
+            },
+            |path| {
+                Ok((
+                    encode_gzip_owned_compound(
+                        path,
+                        java_26_1_scoreboard_document(&request.scoreboard),
+                        self.limits,
+                    )?,
+                    CachedSavedData::Scoreboard(request.scoreboard.clone()),
+                ))
+            },
+        )?;
+        self.prepare_saved_data_mutation(
+            &mut mutations,
+            skip_unchanged,
+            PathBuf::from("data")
+                .join("minecraft")
+                .join("custom_boss_events.dat"),
+            |cached| {
+                matches!(
+                    cached,
+                    CachedSavedData::CustomBossEvents(events)
+                        if events == &request.custom_boss_events
+                )
+            },
+            |_| {
+                Ok((
+                    save_java_26_1_custom_boss_events(
+                        &self.paths,
+                        &request.custom_boss_events,
+                        self.limits,
+                    )?,
+                    CachedSavedData::CustomBossEvents(request.custom_boss_events.clone()),
+                ))
+            },
+        )?;
         if let Some(data) = request.wandering_trader {
-            mutations.push(saved_data(
+            self.prepare_saved_data_mutation(
+                &mut mutations,
+                skip_unchanged,
                 PathBuf::from("data")
                     .join("minecraft")
                     .join("wandering_trader.dat"),
-                encode_gzip_owned_compound(
-                    &wandering_trader_dat(&self.paths),
-                    java_26_1_wandering_trader_document(data),
-                    self.limits,
-                )?,
-            ));
+                |cached| matches!(cached, CachedSavedData::WanderingTrader(prev) if prev == &data),
+                |path| {
+                    Ok((
+                        encode_gzip_owned_compound(
+                            path,
+                            java_26_1_wandering_trader_document(data),
+                            self.limits,
+                        )?,
+                        CachedSavedData::WanderingTrader(data),
+                    ))
+                },
+            )?;
         }
-        for (relative_path, bytes) in prepared_dimension_writes {
-            mutations.push(saved_data(relative_path, bytes));
+        for (dimension, settings) in &request.world_borders {
+            dimension_geometries
+                .get(dimension)
+                .ok_or_else(|| missing_geometry(dimension))?;
+            let relative_path = PathBuf::from("dimensions")
+                .join(dimension.storage_relative_path())
+                .join("data")
+                .join("minecraft")
+                .join("world_border.dat");
+            self.prepare_saved_data_mutation(
+                &mut mutations,
+                skip_unchanged,
+                relative_path,
+                |cached| matches!(cached, CachedSavedData::WorldBorder(prev) if prev == settings),
+                |path| {
+                    Ok((
+                        encode_gzip_owned_compound(
+                            path,
+                            java_26_1_world_border_document(*settings),
+                            self.limits,
+                        )?,
+                        CachedSavedData::WorldBorder(*settings),
+                    ))
+                },
+            )?;
+        }
+        for (dimension, raids) in &request.raids {
+            dimension_geometries
+                .get(dimension)
+                .ok_or_else(|| missing_geometry(dimension))?;
+            let relative_path = PathBuf::from("dimensions")
+                .join(dimension.storage_relative_path())
+                .join("data")
+                .join("minecraft")
+                .join("raids.dat");
+            self.prepare_saved_data_mutation(
+                &mut mutations,
+                skip_unchanged,
+                relative_path,
+                |cached| matches!(cached, CachedSavedData::Raids(prev) if prev == raids),
+                |path| {
+                    Ok((
+                        encode_gzip_owned_compound(
+                            path,
+                            java_26_1_raids_document(raids),
+                            self.limits,
+                        )?,
+                        CachedSavedData::Raids(raids.clone()),
+                    ))
+                },
+            )?;
+        }
+        for (dimension, fight) in &request.ender_dragon_fights {
+            dimension_geometries
+                .get(dimension)
+                .ok_or_else(|| missing_geometry(dimension))?;
+            let relative_path = PathBuf::from("dimensions")
+                .join(dimension.storage_relative_path())
+                .join("data")
+                .join("minecraft")
+                .join(ENDER_DRAGON_FIGHT_FILE);
+            self.prepare_saved_data_mutation(
+                &mut mutations,
+                skip_unchanged,
+                relative_path,
+                |cached| matches!(cached, CachedSavedData::EnderDragonFight(prev) if prev == fight),
+                |path| {
+                    Ok((
+                        encode_gzip_owned_compound(
+                            path,
+                            java_26_1_ender_dragon_fight_document(fight),
+                            self.limits,
+                        )?,
+                        CachedSavedData::EnderDragonFight(fight.clone()),
+                    ))
+                },
+            )?;
         }
         for (dimension, tickets) in &request.chunk_tickets {
             dimension_geometries
@@ -1188,36 +1346,57 @@ impl Java26WorldStorage {
                 .join("data")
                 .join("minecraft")
                 .join("chunk_tickets.dat");
-            let path = self.paths.root().join(&relative_path);
-            mutations.push(saved_data(
+            self.prepare_saved_data_mutation(
+                &mut mutations,
+                skip_unchanged,
                 relative_path,
-                encode_gzip_owned_compound(
-                    &path,
-                    java_26_1_chunk_tickets_document(tickets),
-                    self.limits,
-                )?,
-            ));
+                |cached| matches!(cached, CachedSavedData::ChunkTickets(prev) if prev == tickets),
+                |path| {
+                    Ok((
+                        encode_gzip_owned_compound(
+                            path,
+                            java_26_1_chunk_tickets_document(tickets),
+                            self.limits,
+                        )?,
+                        CachedSavedData::ChunkTickets(tickets.clone()),
+                    ))
+                },
+            )?;
         }
-        for (id, bytes) in prepared_map_writes {
+        for (id, map) in &request.map_writes {
+            let path = self.paths.map_data_dat(*id);
             mutations.push(always_write(
                 PathBuf::from("data")
                     .join("minecraft")
                     .join("maps")
                     .join(format!("{id}.dat")),
-                bytes,
+                encode_gzip_compound(&path, &java_26_1_map_document(map), self.limits)?,
             ));
         }
-        if let Some(bytes) = prepared_map_index_write {
+        if let Some(last_id) = request.map_last_id {
             mutations.push(always_write(
                 PathBuf::from("data")
                     .join("minecraft")
                     .join("maps")
                     .join("last_id.dat"),
-                bytes,
+                encode_gzip_compound(
+                    &self.paths.map_index_dat(),
+                    &java_26_1_map_index_document(last_id),
+                    self.limits,
+                )?,
             ));
         }
-        for (relative_path, bytes) in prepared_command_storage_writes {
-            mutations.push(always_write(relative_path, bytes));
+        for (namespace, contents) in &request.command_storage_writes {
+            let relative_path = command_storage_relative_path(namespace)?;
+            let path = self.paths.root().join(&relative_path);
+            mutations.push(always_write(
+                relative_path,
+                encode_gzip_compound(
+                    &path,
+                    &java_26_1_command_storage_document(contents),
+                    self.limits,
+                )?,
+            ));
         }
 
         mutations.extend(self.prepare_player_file_mutations(
@@ -1241,7 +1420,7 @@ impl Java26WorldStorage {
         let always_write = |relative_path: PathBuf, bytes: Vec<u8>| WholeFileMutation {
             relative_path,
             bytes,
-            skip_if_unchanged: false,
+            cached_saved_data: None,
             player_baseline: None,
         };
         let mut mutations = Vec::new();
@@ -1322,7 +1501,7 @@ impl Java26WorldStorage {
                     .join("data")
                     .join(format!("{}.dat", patch.uuid.hyphenated())),
                 bytes,
-                skip_if_unchanged: false,
+                cached_saved_data: None,
                 player_baseline: Some((patch.uuid, document)),
             });
         }
@@ -1534,29 +1713,28 @@ impl Java26WorldStorage {
         self.flush()?;
 
         // level.dat goes last: a creation interrupted earlier leaves no level.
-        self.write_whole_files(
-            vec![
-                WholeFileMutation {
-                    relative_path: PathBuf::from("data")
-                        .join("minecraft")
-                        .join("world_gen_settings.dat"),
-                    bytes: encode_gzip_compound(
-                        &self.paths.world_gen_settings_dat(),
-                        &save.world_gen_settings,
-                        self.limits,
-                    )?,
-                    skip_if_unchanged: true,
-                    player_baseline: None,
-                },
-                WholeFileMutation {
-                    relative_path: PathBuf::from("level.dat"),
-                    bytes: encode_gzip_compound(&self.paths.level_dat(), &save.level, self.limits)?,
-                    skip_if_unchanged: false,
-                    player_baseline: None,
-                },
-            ],
-            false,
-        )
+        self.write_whole_files(vec![
+            WholeFileMutation {
+                relative_path: PathBuf::from("data")
+                    .join("minecraft")
+                    .join("world_gen_settings.dat"),
+                bytes: encode_gzip_compound(
+                    &self.paths.world_gen_settings_dat(),
+                    &save.world_gen_settings,
+                    self.limits,
+                )?,
+                cached_saved_data: Some(CachedSavedData::WorldGenSettings(
+                    save.world_gen_settings.clone(),
+                )),
+                player_baseline: None,
+            },
+            WholeFileMutation {
+                relative_path: PathBuf::from("level.dat"),
+                bytes: encode_gzip_compound(&self.paths.level_dat(), &save.level, self.limits)?,
+                cached_saved_data: None,
+                player_baseline: None,
+            },
+        ])
     }
 
     fn write_prepared_region_chunk(
@@ -1579,10 +1757,6 @@ impl Java26WorldStorage {
     /// Forces every region file written since the last flush, for `save-all
     /// flush` and shutdown (`RegionFileStorage.flush`, `RegionFileStorage.java:96-100`).
     pub fn flush(&self) -> SaveResult<()> {
-        let _writing = self
-            .region_io
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let regions: Vec<PathBuf> = std::mem::take(
             &mut *self
                 .unflushed_regions
@@ -1592,6 +1766,10 @@ impl Java26WorldStorage {
         .into_iter()
         .collect();
         for (index, region_path) in regions.iter().enumerate() {
+            let region_lock = self.region_io.lock_for(region_path);
+            let _writing = region_lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let region_dir = region_path
                 .parent()
                 .expect("region paths are built inside a directory")
@@ -1600,6 +1778,7 @@ impl Java26WorldStorage {
                 .region_store(region_path, &region_dir)
                 .and_then(|store| store.flush())
             {
+                drop(_writing);
                 self.unflushed_regions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1613,30 +1792,15 @@ impl Java26WorldStorage {
     /// Replaces each file through a temp file and rename; level.dat and
     /// playerdata keep their previous content as `*_old` the way
     /// `LevelStorageSource.saveLevelData` and `PlayerDataStorage.save` do.
-    fn write_whole_files(
-        &self,
-        files: Vec<WholeFileMutation>,
-        skip_unchanged: bool,
-    ) -> SaveResult<()> {
+    fn write_whole_files(&self, files: Vec<WholeFileMutation>) -> SaveResult<()> {
         for WholeFileMutation {
             relative_path,
             bytes,
-            skip_if_unchanged,
+            cached_saved_data,
             player_baseline,
         } in files
         {
             let path = self.paths.root().join(&relative_path);
-            if skip_unchanged && skip_if_unchanged {
-                let unchanged = self
-                    .saved_data_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&relative_path)
-                    .is_some_and(|cached| cached == &bytes);
-                if unchanged && path.is_file() {
-                    continue;
-                }
-            }
             let is_level_dat = relative_path == std::path::Path::new("level.dat");
             let preserve_level_backup =
                 is_level_dat && self.level_dat_preserve_backup.load(Ordering::Acquire);
@@ -1664,11 +1828,11 @@ impl Java26WorldStorage {
                 }
                 cache.insert(uuid, document);
             }
-            if skip_if_unchanged {
+            if let Some(cached) = cached_saved_data {
                 self.saved_data_cache
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(relative_path, bytes);
+                    .insert(relative_path, cached);
             }
         }
         Ok(())
@@ -1894,13 +2058,6 @@ fn is_existing_world_data_entry(name: &OsStr) -> bool {
         || name
             .get(..10)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("level.dat_"))
-}
-
-struct PreparedWholeFiles {
-    dimensions: Vec<(PathBuf, Vec<u8>)>,
-    maps: Vec<(i32, Vec<u8>)>,
-    map_index: Option<Vec<u8>>,
-    command_storage: Vec<(PathBuf, Vec<u8>)>,
 }
 
 #[cfg(test)]

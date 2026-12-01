@@ -2507,27 +2507,49 @@ fn autosave_skips_unchanged_saved_data_while_preserving_first_dirty_and_explicit
     storage.save_autosave(&baseline, &request).unwrap();
     assert!(game_rules_path.is_file());
     assert!(scoreboard_path.is_file());
+    let first_encodes = storage
+        .saved_data_encodes
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(first_encodes >= 9);
 
     // Tamper game_rules.dat with sentinel bytes outside storage; an unchanged autosave
-    // skips rewriting it because its serialized bytes match the cached last-written copy.
+    // skips both encoding and rewriting because the typed SavedData matches the cache.
     let sentinel = b"unchanged-sentinel";
     fs::write(&game_rules_path, sentinel).unwrap();
     fs::write(&scoreboard_path, sentinel).unwrap();
     storage.save_autosave(&baseline, &request).unwrap();
+    assert_eq!(
+        storage
+            .saved_data_encodes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        first_encodes
+    );
     assert_eq!(fs::read(&game_rules_path).unwrap(), sentinel);
     assert_eq!(fs::read(&scoreboard_path).unwrap(), sentinel);
 
-    // Mutating game_rules marks it dirty so autosave rewrites only the changed file.
+    // Mutating game_rules marks it dirty so autosave encodes and rewrites only that file.
     request.game_rules.insert(
         "minecraft:keep_inventory".to_string(),
         GameRuleValue::Boolean(true),
     );
     storage.save_autosave(&baseline, &request).unwrap();
+    assert_eq!(
+        storage
+            .saved_data_encodes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        first_encodes + 1
+    );
     assert_ne!(fs::read(&game_rules_path).unwrap(), sentinel);
     assert_eq!(fs::read(&scoreboard_path).unwrap(), sentinel);
 
-    // An explicit save_snapshot always writes all SavedData files.
+    // An explicit save_snapshot always encodes and writes all SavedData files.
     storage.save_snapshot(&baseline, &request).unwrap();
+    assert_eq!(
+        storage
+            .saved_data_encodes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        first_encodes * 2 + 1
+    );
     assert_ne!(fs::read(&scoreboard_path).unwrap(), sentinel);
 
     storage.close().unwrap();

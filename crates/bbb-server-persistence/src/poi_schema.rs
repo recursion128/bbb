@@ -1,6 +1,6 @@
 //! Java 26.1 point-of-interest region entries.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bbb_facts::poi_types::vanilla_poi_type_for_resource_id;
 use bbb_protocol::{
@@ -83,7 +83,9 @@ impl Java26PoiChunkData {
             let Some(NbtSummaryValue::List(record_values)) = field(compound, "Records") else {
                 continue;
             };
-            let mut records: Vec<Java26PoiRecord> = Vec::with_capacity(record_values.len());
+            let mut records: Vec<Java26PoiRecord> = Vec::with_capacity(record_values.len().min(4096));
+            let mut record_indices: HashMap<[i32; 3], usize> =
+                HashMap::with_capacity(record_values.len().min(4096));
             for value in record_values {
                 let NbtSummaryValue::Compound(record) = value else {
                     continue;
@@ -93,13 +95,16 @@ impl Java26PoiChunkData {
                 };
                 // PoiSection.add (`PoiSection.java:64-80`): a second record at a
                 // position replaces the first unless it has the same type.
-                match records
-                    .iter_mut()
-                    .find(|previous| previous.pos == record.pos)
-                {
-                    Some(previous) if previous.type_id != record.type_id => *previous = record,
-                    Some(_) => {}
-                    None => records.push(record),
+                match record_indices.get(&record.pos).copied() {
+                    Some(index) => {
+                        if records[index].type_id != record.type_id {
+                            records[index] = record;
+                        }
+                    }
+                    None => {
+                        record_indices.insert(record.pos, records.len());
+                        records.push(record);
+                    }
                 }
             }
             sections.push(Java26PoiSection {
@@ -186,17 +191,23 @@ impl Java26PoiChunkData {
                 ));
             }
             let old = self.sections.iter().find(|section| section.y == edit.y);
+            let old_by_pos: HashMap<[i32; 3], &Java26PoiRecord> = old
+                .map(|section| {
+                    section
+                        .records
+                        .iter()
+                        .map(|previous| (previous.pos, previous))
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut fields = old.map_or_else(Vec::new, |section| section.raw.clone());
             let records = edit
                 .records
                 .iter()
                 .map(|record| {
-                    let mut fields = old
-                        .and_then(|section| {
-                            section.records.iter().find(|previous| {
-                                previous.pos == record.pos && previous.type_id == record.type_id
-                            })
-                        })
+                    let mut fields = old_by_pos
+                        .get(&record.pos)
+                        .filter(|previous| previous.type_id == record.type_id)
                         .map_or_else(Vec::new, |previous| previous.raw.clone());
                     replace(
                         &mut fields,
@@ -521,5 +532,69 @@ mod tests {
         assert!(empty
             .raw_with_section_edits(&[edit.clone(), edit], -4, 24)
             .is_err());
+    }
+
+    #[test]
+    fn dense_poi_section_preserves_order_duplicate_rules_and_retained_fields() {
+        let mut raw_records = Vec::with_capacity(4098);
+        for i in 0..4096i32 {
+            let x = i & 15;
+            let z = (i >> 4) & 15;
+            let y = (i >> 8) & 15;
+            raw_records.push(NbtSummaryValue::Compound(vec![
+                entry("pos", NbtSummaryValue::IntArray(vec![x, y, z])),
+                entry("type", NbtSummaryValue::string("minecraft:fisherman")),
+                entry("free_tickets", NbtSummaryValue::Int(1)),
+                entry("future_index", NbtSummaryValue::Int(i)),
+            ]));
+        }
+        // Same position + same type is ignored; same position + different type replaces in place.
+        raw_records.push(NbtSummaryValue::Compound(vec![
+            entry("pos", NbtSummaryValue::IntArray(vec![0, 0, 0])),
+            entry("type", NbtSummaryValue::string("minecraft:fisherman")),
+            entry("free_tickets", NbtSummaryValue::Int(99)),
+        ]));
+        raw_records.push(NbtSummaryValue::Compound(vec![
+            entry("pos", NbtSummaryValue::IntArray(vec![1, 0, 0])),
+            entry("type", NbtSummaryValue::string("minecraft:home")),
+            entry("free_tickets", NbtSummaryValue::Int(1)),
+            entry("future_index", NbtSummaryValue::Int(9999)),
+        ]));
+        let raw = document("0", vec![entry("Records", NbtSummaryValue::List(raw_records))]);
+        let parsed = Java26PoiChunkData::parse(raw, 0, 0, -4, 24).unwrap();
+        let section = &parsed.sections()[0];
+        assert_eq!(section.records().len(), 4096);
+        assert_eq!(section.records()[0].pos(), [0, 0, 0]);
+        assert_eq!(section.records()[0].type_id(), "minecraft:fisherman");
+        assert_eq!(section.records()[0].free_tickets(), 1);
+        assert_eq!(section.records()[1].pos(), [1, 0, 0]);
+        assert_eq!(section.records()[1].type_id(), "minecraft:home");
+
+        let edits: Vec<Java26PoiRecordEdit> = section
+            .records()
+            .iter()
+            .map(|r| Java26PoiRecordEdit {
+                pos: r.pos(),
+                type_id: r.type_id().to_string(),
+                free_tickets: r.free_tickets(),
+            })
+            .collect();
+        let edited_raw = parsed
+            .raw_with_section_edits(
+                &[Java26PoiSectionEdit {
+                    y: 0,
+                    valid: true,
+                    records: edits,
+                }],
+                -4,
+                24,
+            )
+            .unwrap();
+        let reparsed = Java26PoiChunkData::parse(edited_raw, 0, 0, -4, 24).unwrap();
+        assert_eq!(reparsed.sections()[0].records().len(), 4096);
+        assert!(reparsed.sections()[0].records()[4095]
+            .raw()
+            .iter()
+            .any(|e| e.name == "future_index" && e.value == NbtSummaryValue::Int(4095)));
     }
 }
