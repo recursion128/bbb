@@ -1172,27 +1172,26 @@ async fn run_web_client_inner() -> Result<()> {
                             return;
                         }
                     };
-                let mut client_options = client_options;
                 if let Some(reconciliation) = pack_reconciliation {
+                    // Browser `?pack=` URLs, transient fetches, and `?opt.resourcePacks=`
+                    // overrides are per-tab, so startup reconciliation applies only to this
+                    // session and must not overwrite persisted `options.txt` pack lists.
                     for id in &reconciliation.removed_missing {
-                        tracing::warn!(pack_id = id, "removed missing resource pack from options");
+                        tracing::warn!(
+                            pack_id = id,
+                            "skipped missing resource pack for browser session"
+                        );
                     }
                     for id in &reconciliation.removed_incompatible {
                         tracing::warn!(
                             pack_id = id,
-                            "removed newly incompatible resource pack from options"
+                            "skipped incompatible resource pack for browser session"
                         );
                     }
                     for id in &reconciliation.became_compatible {
                         tracing::info!(
                             pack_id = id,
-                            "removed resource pack from incompatibility list"
-                        );
-                    }
-                    if let Some(options) = client_options.as_mut() {
-                        options.apply_resource_pack_lists(
-                            &reconciliation.resource_packs,
-                            &reconciliation.incompatible_resource_packs,
+                            "loaded previously incompatible resource pack as compatible for browser session"
                         );
                     }
                 }

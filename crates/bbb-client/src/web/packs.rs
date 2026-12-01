@@ -49,7 +49,9 @@ pub(crate) struct WebStartupPackCandidate {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WebStartupPackReconciliation {
+    #[cfg(test)]
     pub(crate) resource_packs: Vec<String>,
+    #[cfg(test)]
     pub(crate) incompatible_resource_packs: Vec<String>,
     pub(crate) removed_missing: Vec<String>,
     pub(crate) removed_incompatible: Vec<String>,
@@ -126,7 +128,8 @@ impl WebUserPackRegistry {
     }
 
     /// Reconciles startup browser packs against stored `resourcePacks` and
-    /// `incompatibleResourcePacks` (`Options.java:1825-1851`).
+    /// `incompatibleResourcePacks` (`Options.java:1825-1851`) for the current
+    /// browser session without mutating persisted `options.txt` storage.
     ///
     /// When `stored_resource_packs` is empty, every valid fetched candidate is
     /// mounted in URL order. Otherwise, built-in packs (`programmer_art`,
@@ -230,6 +233,7 @@ impl WebUserPackRegistry {
 
         let mut selected_order: Vec<SelectedBrowserPack> = Vec::new();
         let mut selected_ids: HashSet<String> = HashSet::from(["vanilla".to_owned()]);
+        #[cfg(test)]
         let mut retained = Vec::new();
         let mut incompatible = stored_incompatible_resource_packs.to_vec();
         let mut removed_missing = Vec::new();
@@ -238,6 +242,7 @@ impl WebUserPackRegistry {
 
         for stored_id in stored_resource_packs {
             if stored_id == "vanilla" {
+                #[cfg(test)]
                 retained.push(stored_id.clone());
                 continue;
             }
@@ -281,6 +286,7 @@ impl WebUserPackRegistry {
                 became_compatible.push(stored_id.clone());
             }
 
+            #[cfg(test)]
             retained.push(stored_id.clone());
             if selected_ids.insert(canonical_id) {
                 selected_order.push(entry);
@@ -370,7 +376,9 @@ impl WebUserPackRegistry {
         self.mounted_bytes = mounted_bytes;
 
         Ok(Some(WebStartupPackReconciliation {
+            #[cfg(test)]
             resource_packs: retained,
+            #[cfg(test)]
             incompatible_resource_packs: incompatible,
             removed_missing,
             removed_incompatible,
@@ -1062,5 +1070,78 @@ mod tests {
         assert_eq!(approved.resource_packs, vec!["vanilla", "file/legacy.zip"]);
         assert_eq!(approved.incompatible_resource_packs, vec!["file/legacy.zip"]);
         assert!(approved.removed_incompatible.is_empty());
+    }
+
+    #[test]
+    fn browser_startup_reconciliation_is_session_only_and_preserves_saved_pack_options() {
+        let dir = std::env::temp_dir().join(format!(
+            "bbb-web-pack-reconcile-session-only-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let options_path = dir.join("options.txt");
+        let _ = std::fs::remove_file(&options_path);
+
+        let mut stored = crate::options::ClientOptionsFile::load(
+            options_path.clone(),
+            crate::options::ClientOptionHost::default(),
+        )
+        .unwrap();
+        stored
+            .save_web_raw_overrides(&[
+                ("resourcePacks", r#"["vanilla","file/example.zip"]"#),
+                ("incompatibleResourcePacks", r#"["file/legacy.zip"]"#),
+            ])
+            .unwrap();
+
+        // Tab opens without `?pack=` (or a pack fetch fails once): startup
+        // reconciliation skips the missing pack for this session only.
+        let vanilla_roots =
+            PackRoots::from_web_bundle(Arc::from(language_pack("Vanilla")), None, None).unwrap();
+        let mut registry = WebUserPackRegistry::new(vanilla_roots);
+        let mut live_options = crate::options::ClientOptionsFile::load(
+            options_path.clone(),
+            crate::options::ClientOptionHost::default(),
+        )
+        .unwrap();
+        let stored_packs: Vec<String> =
+            serde_json::from_str(live_options.options().raw("resourcePacks").unwrap()).unwrap();
+        let stored_incompatible: Vec<String> = serde_json::from_str(
+            live_options
+                .options()
+                .raw("incompatibleResourcePacks")
+                .unwrap(),
+        )
+        .unwrap();
+        let reconciliation = registry
+            .apply_startup_packs(Vec::new(), &stored_packs, &stored_incompatible)
+            .unwrap()
+            .expect("session reconciliation");
+        assert_eq!(reconciliation.resource_packs, vec!["vanilla"]);
+        assert_eq!(reconciliation.removed_missing, vec!["file/example.zip"]);
+
+        // A later unrelated hotkey save must not erase the saved pack lists.
+        live_options
+            .apply(&[crate::options::ClientOptionWrite {
+                key: "advancedItemTooltips",
+                value: crate::options::ClientOptionValue::Boolean(true),
+            }])
+            .unwrap();
+
+        let reloaded = crate::options::ClientOptions::load(
+            &options_path,
+            crate::options::ClientOptionHost::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            reloaded.raw("resourcePacks"),
+            Some(r#"["vanilla","file/example.zip"]"#)
+        );
+        assert_eq!(
+            reloaded.raw("incompatibleResourcePacks"),
+            Some(r#"["file/legacy.zip"]"#)
+        );
+        assert_eq!(reloaded.raw("advancedItemTooltips"), Some("true"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

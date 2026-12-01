@@ -329,6 +329,7 @@ pub struct ClientOptionsFile {
     options: ClientOptions,
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pending_clear_fullscreen_resolution: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pending_resource_pack_reconciliation: Option<(String, String)>,
 }
 
@@ -341,6 +342,7 @@ impl ClientOptionsFile {
             options,
             #[cfg(any(not(target_arch = "wasm32"), test))]
             pending_clear_fullscreen_resolution: false,
+            #[cfg(not(target_arch = "wasm32"))]
             pending_resource_pack_reconciliation: None,
         })
     }
@@ -359,24 +361,33 @@ impl ClientOptionsFile {
     }
 
     fn load_latest_for_save(&self) -> Result<(ClientOptions, bool)> {
-        let mut latest = ClientOptions::load(&self.path, self.host)?;
-        let mut pending_changed = false;
-        #[cfg(any(not(target_arch = "wasm32"), test))]
-        if self.pending_clear_fullscreen_resolution && latest.fullscreen_resolution.take().is_some()
+        #[cfg(all(target_arch = "wasm32", not(test)))]
         {
-            pending_changed = true;
+            Ok((ClientOptions::load(&self.path, self.host)?, false))
         }
-        if let Some((resource_packs, incompatible)) = &self.pending_resource_pack_reconciliation {
-            if latest.raw("resourcePacks") != Some(resource_packs.as_str()) {
-                latest.set_raw("resourcePacks", resource_packs);
+        #[cfg(any(not(target_arch = "wasm32"), test))]
+        {
+            let mut latest = ClientOptions::load(&self.path, self.host)?;
+            let mut pending_changed = false;
+            if self.pending_clear_fullscreen_resolution
+                && latest.fullscreen_resolution.take().is_some()
+            {
                 pending_changed = true;
             }
-            if latest.raw("incompatibleResourcePacks") != Some(incompatible.as_str()) {
-                latest.set_raw("incompatibleResourcePacks", incompatible);
-                pending_changed = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((resource_packs, incompatible)) = &self.pending_resource_pack_reconciliation
+            {
+                if latest.raw("resourcePacks") != Some(resource_packs.as_str()) {
+                    latest.set_raw("resourcePacks", resource_packs);
+                    pending_changed = true;
+                }
+                if latest.raw("incompatibleResourcePacks") != Some(incompatible.as_str()) {
+                    latest.set_raw("incompatibleResourcePacks", incompatible);
+                    pending_changed = true;
+                }
             }
+            Ok((latest, pending_changed))
         }
-        Ok((latest, pending_changed))
     }
 
     fn commit_saved(&mut self, latest: ClientOptions) {
@@ -385,7 +396,10 @@ impl ClientOptionsFile {
         {
             self.pending_clear_fullscreen_resolution = false;
         }
-        self.pending_resource_pack_reconciliation = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pending_resource_pack_reconciliation = None;
+        }
     }
 
     /// `Minecraft.<init>` and `onGameLoadFinished` both assign the marker and
@@ -412,29 +426,18 @@ impl ClientOptionsFile {
         self.pending_clear_fullscreen_resolution = true;
     }
 
-    /// Keep the in-memory `Options` lists synchronized with the startup
-    /// repository decision. Vanilla does not save at this mutation point; the
-    /// successful startup marker or a later hotkey save rewrites the already-
-    /// reconciled lists along with every other option.
+    /// Keep the in-memory `Options` lists synchronized with the desktop startup
+    /// repository decision (`game_dir/resourcepacks`). Vanilla does not save at
+    /// this mutation point; the successful startup marker or a later hotkey
+    /// save rewrites the already-reconciled lists along with every other option.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn apply_resource_pack_reconciliation(
         &mut self,
         reconciliation: &bbb_client_assets::ClientPackOptionsReconciliation,
     ) {
-        self.apply_resource_pack_lists(
-            &reconciliation.resource_packs,
-            &reconciliation.incompatible_resource_packs,
-        );
-    }
-
-    pub fn apply_resource_pack_lists(
-        &mut self,
-        resource_packs: &[String],
-        incompatible_resource_packs: &[String],
-    ) {
-        let resource_packs = serde_json::to_string(resource_packs)
+        let resource_packs = serde_json::to_string(&reconciliation.resource_packs)
             .expect("a list of strings is always valid JSON");
-        let incompatible = serde_json::to_string(incompatible_resource_packs)
+        let incompatible = serde_json::to_string(&reconciliation.incompatible_resource_packs)
             .expect("a list of strings is always valid JSON");
         self.options.set_raw("resourcePacks", &resource_packs);
         self.options
@@ -1174,6 +1177,44 @@ mod tests {
         assert_eq!(reloaded.raw("narrator"), Some("2"));
         assert_eq!(reloaded.raw("advancedItemTooltips"), Some("true"));
         assert_eq!(reloaded.raw("lang"), Some("ja_jp"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn unrelated_web_save_preserves_saved_and_concurrently_updated_resource_pack_lists() {
+        let path = unique_options_path("web-preserve-packs");
+        let mut tab_a =
+            ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
+        tab_a
+            .save_web_raw_overrides(&[
+                ("resourcePacks", r#"["vanilla","file/example.zip"]"#),
+                ("incompatibleResourcePacks", r#"["file/legacy.zip"]"#),
+            ])
+            .unwrap();
+
+        let mut tab_b =
+            ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
+        tab_b
+            .save_web_raw_overrides(&[("resourcePacks", r#"["vanilla","file/tab-b.zip"]"#)])
+            .unwrap();
+
+        tab_a
+            .apply(&[ClientOptionWrite {
+                key: "advancedItemTooltips",
+                value: ClientOptionValue::Boolean(true),
+            }])
+            .unwrap();
+
+        let reloaded = ClientOptions::load(&path, ClientOptionHost::default()).unwrap();
+        assert_eq!(
+            reloaded.raw("resourcePacks"),
+            Some(r#"["vanilla","file/tab-b.zip"]"#)
+        );
+        assert_eq!(
+            reloaded.raw("incompatibleResourcePacks"),
+            Some(r#"["file/legacy.zip"]"#)
+        );
+        assert_eq!(reloaded.raw("advancedItemTooltips"), Some("true"));
         let _ = fs::remove_file(path);
     }
 }

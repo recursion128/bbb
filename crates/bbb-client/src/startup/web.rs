@@ -650,4 +650,62 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn web_url_resource_pack_overrides_do_not_persist_on_unrelated_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "bbb-web-url-pack-overrides-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let options_path = dir.join("options.txt");
+        let _ = std::fs::remove_file(&options_path);
+
+        let mut initial = crate::options::ClientOptionsFile::load(
+            options_path.clone(),
+            ClientOptionHost::default(),
+        )
+        .unwrap();
+        initial
+            .save_web_raw_overrides(&[
+                ("resourcePacks", r#"["vanilla","file/example.zip"]"#),
+                ("incompatibleResourcePacks", r#"["file/legacy.zip"]"#),
+            ])
+            .unwrap();
+
+        let (args, _parsed, client_options) = build_web_args_with_options_path(
+            &WebBootstrapConfig::default(),
+            "?opt.resourcePacks=%5B%22vanilla%22%5D&opt.incompatibleResourcePacks=%5B%5D",
+            ClientOptionHost::default(),
+            Some(options_path.clone()),
+        )
+        .unwrap();
+        assert_eq!(args.stored_resource_packs, vec!["vanilla"]);
+        assert!(args.stored_incompatible_resource_packs.is_empty());
+
+        let mut live_file = client_options.expect("loaded ClientOptionsFile");
+        live_file
+            .apply(&[crate::options::ClientOptionWrite {
+                key: "advancedItemTooltips",
+                value: crate::options::ClientOptionValue::Boolean(true),
+            }])
+            .unwrap();
+        live_file
+            .save_web_raw_overrides(&[("lang", "ja_jp")])
+            .unwrap();
+
+        let reloaded = ClientOptions::load(&options_path, ClientOptionHost::default()).unwrap();
+        assert_eq!(
+            reloaded.raw("resourcePacks"),
+            Some(r#"["vanilla","file/example.zip"]"#)
+        );
+        assert_eq!(
+            reloaded.raw("incompatibleResourcePacks"),
+            Some(r#"["file/legacy.zip"]"#)
+        );
+        assert_eq!(reloaded.raw("advancedItemTooltips"), Some("true"));
+        assert_eq!(reloaded.raw("lang"), Some("ja_jp"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
