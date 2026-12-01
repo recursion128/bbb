@@ -13,6 +13,7 @@ pub struct HudChatOptions {
     pub height_unfocused: f64,
     pub line_spacing: f64,
     pub opacity: f64,
+    pub chat_colors: bool,
 }
 
 impl Default for HudChatOptions {
@@ -25,6 +26,7 @@ impl Default for HudChatOptions {
             height_unfocused: 70.0 / 160.0,
             line_spacing: 0.0,
             opacity: 1.0,
+            chat_colors: true,
         }
     }
 }
@@ -48,6 +50,7 @@ impl HudChatOptions {
             height_unfocused: unit(self.height_unfocused, initial.height_unfocused),
             line_spacing: unit(self.line_spacing, initial.line_spacing),
             opacity: unit(self.opacity, initial.opacity),
+            chat_colors: self.chat_colors,
         }
     }
 

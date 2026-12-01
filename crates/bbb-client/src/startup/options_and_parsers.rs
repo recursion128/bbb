@@ -166,12 +166,26 @@ pub(super) fn bind_stored_client_options(
         client_screen_effect_scale,
         parse_client_screen_effect_scale
     );
+    parsed!(
+        "client_chat_visibility",
+        "chatVisibility",
+        EnumId,
+        client_chat_visibility,
+        parse_stored_chat_visibility
+    );
     flag!("client_chat_colors", "chatColors", client_chat_colors);
     flag!("client_chat_links", "chatLinks", client_chat_links);
     flag!(
         "client_chat_links_prompt",
         "chatLinksPrompt",
         client_chat_links_prompt
+    );
+    parsed!(
+        "client_main_hand",
+        "mainHand",
+        EnumName,
+        client_main_hand,
+        parse_stored_main_hand
     );
     flag!(
         "client_show_subtitles",
@@ -259,6 +273,11 @@ pub(super) fn bind_stored_client_options(
     );
     flag!("client_vsync", "enableVsync", client_vsync);
     flag!("fullscreen", "fullscreen", fullscreen);
+    flag!(
+        "client_exclusive_fullscreen",
+        "exclusiveFullscreen",
+        client_exclusive_fullscreen
+    );
     stored.bind_fullscreen_resolution(
         "client_fullscreen_resolution",
         &mut args.client_fullscreen_resolution,
@@ -556,9 +575,38 @@ pub(super) fn bind_stored_client_options(
         |raw: &str| Ok(raw.to_owned())
     );
 
+    if !stored.is_explicit("client_skin_parts") {
+        args.client_skin_parts = stored_skin_parts(stored.options());
+    }
+
     apply_graphics_preset(args, &stored);
 
     stored.bound()
+}
+
+/// Vanilla `Options.processOptions` (`Options.java:1567-1573,1636-1639,1779-1791`)
+/// and `PlayerModelPart` (`PlayerModelPart.java:7-14`): each of the seven
+/// `modelPart_<id>` booleans defaults to `true`, and `"true"` enables its bit.
+pub(super) fn stored_skin_parts(options: &ClientOptions) -> u8 {
+    const MODEL_PARTS: [(u8, &str); 7] = [
+        (0, "modelPart_cape"),
+        (1, "modelPart_jacket"),
+        (2, "modelPart_left_sleeve"),
+        (3, "modelPart_right_sleeve"),
+        (4, "modelPart_left_pants_leg"),
+        (5, "modelPart_right_pants_leg"),
+        (6, "modelPart_hat"),
+    ];
+    let mut mask = 0_u8;
+    for (bit, key) in MODEL_PARTS {
+        let enabled = options
+            .dynamic_raw(key)
+            .is_none_or(|raw| raw == "true");
+        if enabled {
+            mask |= 1 << bit;
+        }
+    }
+    mask
 }
 
 /// `Minecraft` invokes `Options.applyGraphicsPreset` after the window and
@@ -1122,6 +1170,32 @@ pub(super) fn parse_stored_render_clouds(
         other => Err(format!(
             "render clouds must be true, fast, false, fancy or off, got {other}"
         )),
+    }
+}
+
+pub(super) fn parse_stored_chat_visibility(
+    value: &str,
+) -> std::result::Result<ClientChatVisibilityArg, String> {
+    // Vanilla `ChatVisiblity.LEGACY_CODEC` (`ChatVisiblity.java:8-14`) wraps out-of-range ids.
+    let id = value
+        .trim_matches('"')
+        .parse::<i64>()
+        .map_err(|_| format!("chat visibility must be an integer id, got {value}"))?;
+    Ok(match id.rem_euclid(3) {
+        0 => ClientChatVisibilityArg::Full,
+        1 => ClientChatVisibilityArg::System,
+        _ => ClientChatVisibilityArg::Hidden,
+    })
+}
+
+pub(super) fn parse_stored_main_hand(
+    value: &str,
+) -> std::result::Result<ClientMainHandArg, String> {
+    // Vanilla `Options.mainHand` (`Options.java:1532,1792`).
+    match value.trim_matches('"') {
+        "left" => Ok(ClientMainHandArg::Left),
+        "right" => Ok(ClientMainHandArg::Right),
+        other => Err(format!("main hand must be left or right, got {other}")),
     }
 }
 

@@ -358,7 +358,7 @@ fn run_client(mut args: startup::Args) -> Result<()> {
             args.fullscreen,
             args.client_fullscreen_resolution,
             target.primary_monitor().as_ref(),
-            true,
+            args.client_exclusive_fullscreen,
         );
         #[cfg(not(target_os = "macos"))]
         let initial_fullscreen = None;
@@ -389,19 +389,17 @@ fn run_client(mut args: startup::Args) -> Result<()> {
             window.has_focus(),
             narrator_runtime.is_some(),
         );
+        // Vanilla `Minecraft.java:459` / `GLX.java:58-59`: `exclusiveFullscreen`
+        // gates whether desktop fullscreen selection may enter exclusive mode.
+        let exclusive_fullscreen_allowed =
+            args.client_exclusive_fullscreen && window_backend.supports_exclusive_fullscreen();
         apply_startup_fullscreen(
             &window,
             &mut input,
             fullscreen_applied_at_creation,
             args.client_fullscreen_resolution,
-            window_backend.supports_exclusive_fullscreen(),
+            exclusive_fullscreen_allowed,
         );
-        if !args.client_raw_mouse_input {
-            tracing::warn!(
-                "rawMouseInput=false has no effect on the winit backend: \
-             DeviceEvent::MouseMotion is always raw and unfiltered"
-            );
-        }
         let debug_clipboard = NativeDebugClipboard::default();
 
         let mut renderer = pollster::block_on(
@@ -562,7 +560,7 @@ fn run_client(mut args: startup::Args) -> Result<()> {
             event_failures,
             debug_clipboard,
             narrator_runtime,
-            exclusive_fullscreen_supported: window_backend.supports_exclusive_fullscreen(),
+            exclusive_fullscreen_supported: exclusive_fullscreen_allowed,
             screenshot,
             screenshot_after_terrain,
             exit_after_screenshot,

@@ -439,6 +439,14 @@ define_startup_args! {
         action = ArgAction::Set
     )]
     pub(crate) fullscreen: bool,
+    /// Allow exclusive fullscreen video mode switches on supported desktop backends.
+    #[arg(
+        long = "exclusive-fullscreen",
+        help_heading = "Window & Display",
+        default_value_t = false,
+        action = ArgAction::Set
+    )]
+    pub(crate) client_exclusive_fullscreen: bool,
     /// Vanilla `Main --width/--height` defaults. Signed input is intentional:
     /// the native window owner clamps degenerate values to one.
     #[arg(
@@ -1301,6 +1309,7 @@ impl Args {
             client_narrator: ClientNarratorArg::Off,
             client_narrator_hotkey: true,
             fullscreen: false,
+            client_exclusive_fullscreen: false,
             window_width: 854,
             window_height: 480,
             fullscreen_width: None,
@@ -1663,6 +1672,7 @@ pub(crate) fn hud_chat_options_from_args(args: &Args) -> bbb_client_render::HudC
         height_unfocused: args.client_chat_height_unfocused,
         line_spacing: args.client_chat_line_spacing,
         opacity: args.client_chat_opacity,
+        chat_colors: args.client_chat_colors,
     }
 }
 

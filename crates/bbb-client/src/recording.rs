@@ -105,6 +105,7 @@ impl RecordingRuntime {
             Err(error) => {
                 drop(encoder.sender);
                 let _ = join_encoder(encoder.thread);
+                remove_failed_recording_output(&path);
                 return Err(error.context("start game audio recording"));
             }
         };
@@ -238,6 +239,18 @@ impl Drop for RecordingRuntime {
     }
 }
 
+fn remove_failed_recording_output(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "failed to clean up partial video output after recording start error"
+            );
+        }
+    }
+}
+
 fn join_encoder(thread: JoinHandle<Result<u64>>) -> Result<u64> {
     thread
         .join()
@@ -252,7 +265,7 @@ fn spawn_encoder(
     fps: u32,
     bitrate: u32,
 ) -> Result<(Encoder, SyncSender<Vec<i16>>)> {
-    let path = path.to_owned();
+    let encoder_path = path.to_owned();
     let (sender, receiver) = std::sync::mpsc::sync_channel(2);
     let (audio_sender, audio_receiver) = std::sync::mpsc::sync_channel(128);
     let (ready, initialized) = std::sync::mpsc::sync_channel(1);
@@ -260,7 +273,7 @@ fn spawn_encoder(
         .name("bbb-video".into())
         .spawn(move || {
             windows::encode(
-                &path,
+                &encoder_path,
                 windows::VideoEncodeSpec {
                     width,
                     height,
@@ -272,15 +285,19 @@ fn spawn_encoder(
                 ready,
             )
         })?;
-    match initialized
-        .recv()
-        .context("video encoder exited during startup")?
-    {
-        Ok(()) => Ok((Encoder { sender, thread }, audio_sender)),
-        Err(error) => {
+    match initialized.recv() {
+        Ok(Ok(())) => Ok((Encoder { sender, thread }, audio_sender)),
+        Ok(Err(error)) => {
             drop(sender);
             let _ = thread.join();
+            remove_failed_recording_output(path);
             bail!("{error}");
+        }
+        Err(_) => {
+            drop(sender);
+            let _ = thread.join();
+            remove_failed_recording_output(path);
+            bail!("video encoder exited during startup");
         }
     }
 }
@@ -294,4 +311,23 @@ fn spawn_encoder(
     _bitrate: u32,
 ) -> Result<(Encoder, SyncSender<Vec<i16>>)> {
     bail!("native MP4 recording currently requires Windows");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_recording_cleanup_removes_partial_output_and_tolerates_missing_file() {
+        let path = std::env::temp_dir().join(format!(
+            "bbb-recording-cleanup-{}.mp4",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"partial").unwrap();
+        assert!(path.exists());
+        remove_failed_recording_output(&path);
+        assert!(!path.exists());
+        // Missing path must be a quiet no-op.
+        remove_failed_recording_output(&path);
+    }
 }

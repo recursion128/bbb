@@ -1278,6 +1278,8 @@ fn web_opt_query_parameters_validate_and_merge_options_including_keybinds() {
     assert_eq!(args.render_distance_chunks, 12);
     assert_eq!(args.client_fov, 90);
     assert!(!args.client_view_bobbing);
+    assert_eq!(args.client_main_hand, ClientMainHandArg::Left);
+    assert_eq!(args.client_skin_parts, 0x7e);
     assert_eq!(
         args.client_key_bindings.input("key.attack"),
         crate::options::key_bindings::BoundInput::Mouse(winit::event::MouseButton::Right)

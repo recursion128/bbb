@@ -54,6 +54,10 @@ impl<'a> StoredOptions<'a> {
         (self.explicit)(arg_id)
     }
 
+    pub fn options(&self) -> &'a ClientOptions {
+        self.options
+    }
+
     /// Overwrite `target` from `key` unless the user typed `arg_id`.
     ///
     /// `expected` is the encoding `save` writes for that key; binding a key

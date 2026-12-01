@@ -50,6 +50,70 @@ use crate::{
     startup, window_surface,
 };
 
+/// Tracks desktop pointer-recenter state when `rawMouseInput` is `false`
+/// (`Minecraft.java:661`, `InputConstants.java:227-235`), translating
+/// OS-adjusted `WindowEvent::CursorMoved` deltas instead of raw
+/// `DeviceEvent::MouseMotion`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct AdjustedMouseMotionState {
+    anchor: Option<winit::dpi::PhysicalPosition<f64>>,
+}
+
+impl AdjustedMouseMotionState {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pub(crate) fn activate(&mut self, anchor: winit::dpi::PhysicalPosition<f64>) {
+        self.anchor = Some(anchor);
+    }
+
+    pub(crate) fn deactivate(&mut self) {
+        self.anchor = None;
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// Computes the OS-adjusted delta from the current recenter anchor.
+    /// Zero-delta events (warp echoes from `set_cursor_position`) return `None`.
+    pub(crate) fn take_delta(
+        &self,
+        position: winit::dpi::PhysicalPosition<f64>,
+    ) -> Option<((f64, f64), winit::dpi::PhysicalPosition<f64>)> {
+        let anchor = self.anchor?;
+        let dx = position.x - anchor.x;
+        let dy = position.y - anchor.y;
+        if dx == 0.0 && dy == 0.0 {
+            return None;
+        }
+        Some(((dx, dy), anchor))
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn adjusted_cursor_center(size: PhysicalSize<u32>) -> winit::dpi::PhysicalPosition<f64> {
+    // Use integer physical pixel coordinates so `SetCursorPos`/warp round-trips
+    // without sub-pixel drift on odd window dimensions.
+    winit::dpi::PhysicalPosition::new(f64::from(size.width / 2), f64::from(size.height / 2))
+}
+
+fn reserve_screenshot_path(
+    directory: &std::path::Path,
+    stamp: &str,
+    pending: &std::collections::VecDeque<PendingScreenshot>,
+) -> std::path::PathBuf {
+    screenshot::next_screenshot_file(directory, stamp, |candidate| {
+        let queued = pending.iter().any(|entry| entry.path == candidate);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            queued || candidate.exists()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            queued
+        }
+    })
+}
+
 pub(crate) struct PendingScreenshot {
     pub(crate) path: std::path::PathBuf,
     pub(crate) announce: bool,
@@ -91,6 +155,8 @@ pub(crate) struct PlatformEffectTarget<'a> {
     pub(crate) renderer: &'a mut bbb_client_render::Renderer,
     pub(crate) window: &'a Window,
     pub(crate) input_runtime: &'a mut simulation::input_commands::SimulationInputRuntime,
+    pub(crate) raw_mouse_input: bool,
+    pub(crate) adjusted_mouse_motion: &'a mut AdjustedMouseMotionState,
     pub(crate) vsync_enabled: bool,
     pub(crate) preferred_video_mode: Option<window_surface::PreferredVideoMode>,
     pub(crate) exclusive_fullscreen_supported: bool,
@@ -169,9 +235,15 @@ impl PlatformEffectTarget<'_> {
         match effect {
             PlatformEffect::SetCursorCapture(capture) => {
                 if capture && self.input_runtime.synthetic_cursor_capture() {
+                    self.adjusted_mouse_motion.deactivate();
                     self.input_runtime.set_cursor_captured(true);
                 } else {
-                    let captured = set_cursor_capture(self.window, capture);
+                    let captured = set_cursor_capture(
+                        self.window,
+                        capture,
+                        self.raw_mouse_input,
+                        self.adjusted_mouse_motion,
+                    );
                     self.input_runtime.set_cursor_captured(captured);
                 }
             }
@@ -250,17 +322,7 @@ impl PlatformEffectTarget<'_> {
                     return;
                 }
                 let stamp = chrono::Local::now().format("%Y-%m-%d_%H.%M.%S").to_string();
-                let path = screenshot::next_screenshot_file(&directory, &stamp, |path| {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        path.exists()
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let _ = path;
-                        false
-                    }
-                });
+                let path = reserve_screenshot_path(&directory, &stamp, self.control_screenshots);
                 self.control_screenshots.push_back(PendingScreenshot {
                     path,
                     announce: true,
@@ -424,9 +486,16 @@ pub(crate) fn record_runtime_failure(
 }
 
 /// Applies a capture request and returns the resulting grab state.
-pub(crate) fn set_cursor_capture(window: &Window, capture: bool) -> bool {
+pub(crate) fn set_cursor_capture(
+    window: &Window,
+    capture: bool,
+    raw_mouse_input: bool,
+    adjusted_mouse_motion: &mut AdjustedMouseMotionState,
+) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = raw_mouse_input;
+        adjusted_mouse_motion.deactivate();
         if capture {
             window.set_ime_allowed(false);
             crate::web::ime::set_web_ime_allowed(false);
@@ -449,16 +518,30 @@ pub(crate) fn set_cursor_capture(window: &Window, capture: bool) -> bool {
 
     #[cfg(not(target_arch = "wasm32"))]
     if capture {
+        let size = window.inner_size();
+        let center = adjusted_cursor_center(size);
+        if !raw_mouse_input && size.width > 1 && size.height > 1 {
+            // Vanilla `Minecraft.java:661` / `InputConstants.java:227-235`:
+            // when raw mouse input is disabled, prefer OS-adjusted pointer
+            // motion via `Confined` + recentering instead of raw `DeviceEvent`.
+            if window.set_cursor_grab(CursorGrabMode::Confined).is_ok()
+                && window.set_cursor_position(center).is_ok()
+            {
+                adjusted_mouse_motion.activate(center);
+                window.set_cursor_visible(false);
+                return true;
+            }
+            tracing::warn!(
+                "rawMouseInput=false adjusted cursor recentering unavailable on this backend; falling back to raw pointer lock"
+            );
+        }
+        adjusted_mouse_motion.deactivate();
         match window
             .set_cursor_grab(CursorGrabMode::Locked)
             .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
         {
             Ok(()) => {
-                let size = window.inner_size();
-                let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(
-                    f64::from(size.width) * 0.5,
-                    f64::from(size.height) * 0.5,
-                ));
+                let _ = window.set_cursor_position(center);
                 window.set_cursor_visible(false);
                 true
             }
@@ -469,14 +552,12 @@ pub(crate) fn set_cursor_capture(window: &Window, capture: bool) -> bool {
             }
         }
     } else {
+        adjusted_mouse_motion.deactivate();
         if let Err(err) = window.set_cursor_grab(CursorGrabMode::None) {
             tracing::warn!(?err, "unable to release cursor capture");
         }
-        let size = window.inner_size();
-        let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(
-            f64::from(size.width) * 0.5,
-            f64::from(size.height) * 0.5,
-        ));
+        let center = adjusted_cursor_center(window.inner_size());
+        let _ = window.set_cursor_position(center);
         window.set_cursor_visible(true);
         false
     }
@@ -581,7 +662,9 @@ pub(crate) struct WindowEventDispatchContext<'a> {
     pub(crate) renderer: &'a bbb_client_render::Renderer,
     pub(crate) window: &'a Window,
     pub(crate) cursor_position: &'a mut window_surface::CursorPositionCache,
+    pub(crate) adjusted_mouse_motion: &'a mut AdjustedMouseMotionState,
     pub(crate) cursor_captured: bool,
+    pub(crate) allow_mouse_motion: bool,
     pub(crate) allow_cursor_changes: bool,
     pub(crate) current_cursor_icon: &'a mut CursorIcon,
     pub(crate) keyboard_modifiers: &'a mut ModifiersState,
@@ -626,7 +709,9 @@ pub(crate) fn enqueue_simulation_window_event(
         renderer,
         window,
         cursor_position,
+        adjusted_mouse_motion,
         cursor_captured,
+        allow_mouse_motion,
         allow_cursor_changes,
         current_cursor_icon,
         keyboard_modifiers,
@@ -635,13 +720,30 @@ pub(crate) fn enqueue_simulation_window_event(
         WindowEvent::CloseRequested => SimulationCommand::Shutdown,
         WindowEvent::CursorMoved { position, .. } => {
             if cursor_captured {
-                return true;
+                if let Some((delta, anchor)) = adjusted_mouse_motion.take_delta(*position) {
+                    if window.set_cursor_position(anchor).is_err() {
+                        adjusted_mouse_motion.deactivate();
+                    }
+                    if allow_mouse_motion {
+                        SimulationCommand::MouseMotion { delta }
+                    } else {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            } else {
+                let (command, gui_position) =
+                    pointer_input::cursor_moved(*position, renderer, cursor_position);
+                let requested = window_surface::hud_cursor_icon(renderer, Some(gui_position));
+                apply_window_cursor_icon(
+                    window,
+                    allow_cursor_changes,
+                    current_cursor_icon,
+                    requested,
+                );
+                command
             }
-            let (command, gui_position) =
-                pointer_input::cursor_moved(*position, renderer, cursor_position);
-            let requested = window_surface::hud_cursor_icon(renderer, Some(gui_position));
-            apply_window_cursor_icon(window, allow_cursor_changes, current_cursor_icon, requested);
-            command
         }
         WindowEvent::CursorLeft { .. } => {
             cursor_position.on_cursor_left();
@@ -656,6 +758,7 @@ pub(crate) fn enqueue_simulation_window_event(
         WindowEvent::Focused(focused) => {
             if !focused {
                 *keyboard_modifiers = ModifiersState::empty();
+                adjusted_mouse_motion.deactivate();
             }
             SimulationCommand::FocusChanged(*focused)
         }
@@ -1001,7 +1104,12 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
         ctx.state.pending_control_screenshots.clear();
         ctx.core.input_runtime.reject_control_requests();
         if ctx.core.input_runtime.cursor_captured() {
-            set_cursor_capture(&ctx.window, false);
+            set_cursor_capture(
+                &ctx.window,
+                false,
+                ctx.args.client_raw_mouse_input,
+                &mut ctx.state.adjusted_mouse_motion,
+            );
         }
         hooks.shutdown_platform(ctx);
         ctx.snapshot.rcu(|current| {
@@ -1044,6 +1152,20 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
                             ctx.core.input_runtime.gui_viewport_for(surface_size);
                         ctx.renderer.set_gui_viewport(gui_size, gui_scale);
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if ctx.state.adjusted_mouse_motion.is_active() {
+                        let window_size = ctx.window.inner_size();
+                        if window_size.width > 1 && window_size.height > 1 {
+                            let center = adjusted_cursor_center(window_size);
+                            if ctx.window.set_cursor_position(center).is_ok() {
+                                ctx.state.adjusted_mouse_motion.activate(center);
+                            } else {
+                                ctx.state.adjusted_mouse_motion.deactivate();
+                            }
+                        } else {
+                            ctx.state.adjusted_mouse_motion.deactivate();
+                        }
+                    }
                     queue_input(
                         &ctx.command_queue,
                         &mut ctx.state.input_latency,
@@ -1053,7 +1175,8 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
                 WindowEvent::ModifiersChanged(modifiers) => {
                     ctx.state.keyboard_modifiers = modifiers.state();
                 }
-                event
+                event => {
+                    let allow_mouse_motion = hooks.allow_mouse_motion();
                     if enqueue_simulation_window_event(
                         &event,
                         WindowEventDispatchContext {
@@ -1063,74 +1186,84 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
                             renderer: &ctx.renderer,
                             window: &ctx.window,
                             cursor_position: &mut ctx.state.event_cursor_position,
+                            adjusted_mouse_motion: &mut ctx.state.adjusted_mouse_motion,
                             cursor_captured: ctx.core.input_runtime.cursor_captured(),
+                            allow_mouse_motion,
                             allow_cursor_changes: ctx.args.client_allow_cursor_changes,
                             current_cursor_icon: &mut ctx.state.current_cursor_icon,
                             keyboard_modifiers: &mut ctx.state.keyboard_modifiers,
                         },
-                    ) => {}
-                WindowEvent::Occluded(occluded) => {
-                    hooks.on_occluded(ctx, occluded);
-                }
-                WindowEvent::RedrawRequested => {
-                    ctx.state.redraw_requested = false;
-                    let timings = {
-                        let Some(RenderParts {
-                            view,
-                            terrain_textures,
-                            item_runtime,
-                            code_of_conduct_accepted,
-                        }) = ctx.core.render_parts()
-                        else {
-                            return;
-                        };
-                        let timings = session_shared::prepare_and_extract_frame(
-                            &view,
-                            terrain_textures,
-                            item_runtime,
-                            code_of_conduct_accepted,
-                            &mut ctx.state,
-                            &mut ctx.renderer,
-                            &ctx.window,
-                            &ctx.args,
-                            &ctx.command_queue,
-                            &mut ctx.audio_runtime,
-                            &mut ctx.sound_subtitle_runtime,
-                            &mut ctx.particle_render_runtime,
-                            hooks.narrator_mut(),
-                        );
-                        timings
-                    };
-                    let Some(profiler_render_duration) = hooks.render_frame(ctx, target) else {
+                    ) {
                         return;
-                    };
-                    if let Some(RenderParts {
-                        view, item_runtime, ..
-                    }) = ctx.core.render_parts()
-                    {
-                        let minimized = hooks.is_window_minimized(&ctx.window);
-                        session_shared::finish_rendered_frame(
-                            &view,
-                            item_runtime,
-                            timings,
-                            profiler_render_duration,
-                            &mut ctx.state,
-                            &mut ctx.renderer,
-                            &ctx.args,
-                            &ctx.command_queue,
-                            minimized,
-                        );
                     }
-                    hooks.after_finish_frame(ctx, target);
+                    match event {
+                        WindowEvent::Occluded(occluded) => {
+                            hooks.on_occluded(ctx, occluded);
+                        }
+                        WindowEvent::RedrawRequested => {
+                            ctx.state.redraw_requested = false;
+                            let timings = {
+                                let Some(RenderParts {
+                                    view,
+                                    terrain_textures,
+                                    item_runtime,
+                                    code_of_conduct_accepted,
+                                }) = ctx.core.render_parts()
+                                else {
+                                    return;
+                                };
+                                session_shared::prepare_and_extract_frame(
+                                    &view,
+                                    terrain_textures,
+                                    item_runtime,
+                                    code_of_conduct_accepted,
+                                    &mut ctx.state,
+                                    &mut ctx.renderer,
+                                    &ctx.window,
+                                    &ctx.args,
+                                    &ctx.command_queue,
+                                    &mut ctx.audio_runtime,
+                                    &mut ctx.sound_subtitle_runtime,
+                                    &mut ctx.particle_render_runtime,
+                                    hooks.narrator_mut(),
+                                )
+                            };
+                            let Some(profiler_render_duration) = hooks.render_frame(ctx, target)
+                            else {
+                                return;
+                            };
+                            if let Some(RenderParts {
+                                view, item_runtime, ..
+                            }) = ctx.core.render_parts()
+                            {
+                                let minimized = hooks.is_window_minimized(&ctx.window);
+                                session_shared::finish_rendered_frame(
+                                    &view,
+                                    item_runtime,
+                                    timings,
+                                    profiler_render_duration,
+                                    &mut ctx.state,
+                                    &mut ctx.renderer,
+                                    &ctx.args,
+                                    &ctx.command_queue,
+                                    minimized,
+                                );
+                            }
+                            hooks.after_finish_frame(ctx, target);
+                        }
+                        _ => {}
+                    }
                 }
-                _ => {}
             }
         }
         Event::DeviceEvent {
             event: DeviceEvent::MouseMotion { delta },
             ..
         } => {
-            if ctx.core.input_runtime.cursor_captured() && hooks.allow_mouse_motion() {
+            if ctx.core.input_runtime.cursor_captured()
+                && hooks.allow_mouse_motion()
+                && !ctx.state.adjusted_mouse_motion.is_active()
+            {
                 queue_input(
                     &ctx.command_queue,
                     &mut ctx.state.input_latency,
@@ -1175,6 +1308,8 @@ pub(crate) fn drive_session_event<H: PlatformEventLoopHooks>(
                         renderer: &mut ctx.renderer,
                         window: &ctx.window,
                         input_runtime: &mut ctx.core.input_runtime,
+                        raw_mouse_input: ctx.args.client_raw_mouse_input,
+                        adjusted_mouse_motion: &mut ctx.state.adjusted_mouse_motion,
                         vsync_enabled: ctx.args.client_vsync,
                         preferred_video_mode,
                         exclusive_fullscreen_supported,
@@ -1289,5 +1424,63 @@ mod tests {
             key_v,
             ElementState::Released,
         ));
+    }
+
+    #[test]
+    fn adjusted_mouse_motion_computes_recenter_deltas_and_skips_warp_echoes() {
+        let mut adjusted = AdjustedMouseMotionState::default();
+        assert!(!adjusted.is_active());
+        assert_eq!(
+            adjusted.take_delta(winit::dpi::PhysicalPosition::new(10.0, 20.0)),
+            None
+        );
+
+        let center = adjusted_cursor_center(PhysicalSize::new(855, 481));
+        assert_eq!(center, winit::dpi::PhysicalPosition::new(427.0, 240.0));
+        adjusted.activate(center);
+        assert!(adjusted.is_active());
+
+        // Warp echo at the anchor produces no motion delta.
+        assert_eq!(adjusted.take_delta(center), None);
+        assert_eq!(
+            adjusted.take_delta(winit::dpi::PhysicalPosition::new(435.0, 234.0)),
+            Some(((8.0, -6.0), center))
+        );
+
+        adjusted.deactivate();
+        assert!(!adjusted.is_active());
+        assert_eq!(
+            adjusted.take_delta(winit::dpi::PhysicalPosition::new(435.0, 234.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn reserve_screenshot_path_avoids_colliding_with_queued_captures() {
+        let dir = std::env::temp_dir().join(format!(
+            "bbb-screenshot-reserve-{}",
+            std::process::id()
+        ));
+        let stamp = "2026-12-01_12.00.00";
+        let mut pending = std::collections::VecDeque::new();
+
+        let first = reserve_screenshot_path(&dir, stamp, &pending);
+        assert_eq!(first, dir.join("2026-12-01_12.00.00.png"));
+        pending.push_back(PendingScreenshot {
+            path: first.clone(),
+            announce: true,
+            completion: None,
+        });
+
+        let second = reserve_screenshot_path(&dir, stamp, &pending);
+        assert_eq!(second, dir.join("2026-12-01_12.00.00_2.png"));
+        pending.push_back(PendingScreenshot {
+            path: second.clone(),
+            announce: true,
+            completion: None,
+        });
+
+        let third = reserve_screenshot_path(&dir, stamp, &pending);
+        assert_eq!(third, dir.join("2026-12-01_12.00.00_3.png"));
     }
 }

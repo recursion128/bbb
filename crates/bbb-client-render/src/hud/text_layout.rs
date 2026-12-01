@@ -10,7 +10,10 @@ pub(super) use chat_geometry::{
 };
 pub use chat_geometry::{HudChatAppendedLines, HudChatOptions, HudChatScroll, HudChatScrollPage};
 mod formatted;
-pub(super) use formatted::hud_wrap_formatted_component_runs_with_interactions;
+pub(super) use formatted::{
+    hud_wrap_formatted_component_runs_with_interactions,
+    hud_wrap_formatted_component_runs_with_interactions_and_chat_colors,
+};
 pub use formatted::{
     hud_formatted_utf16_line_ranges, hud_formatted_utf16_width,
     hud_resolve_formatted_component_text, hud_resolve_formatted_utf16_text,
@@ -867,7 +870,7 @@ pub(super) fn hud_wrap_chat_messages(
     fonts: &HudFontGlyphBook,
     wrap_width: i32,
 ) -> Vec<HudChatLine> {
-    hud_wrap_chat_message_lines(messages, fonts, wrap_width).0
+    hud_wrap_chat_message_lines(messages, fonts, wrap_width, true).0
 }
 
 /// The trimmed wrapped lines and each message's line count before the trim.
@@ -875,6 +878,7 @@ pub(super) fn hud_wrap_chat_message_lines(
     messages: &[HudChatMessage],
     fonts: &HudFontGlyphBook,
     wrap_width: i32,
+    chat_colors: bool,
 ) -> (Vec<HudChatLine>, Vec<usize>) {
     let mut lines = Vec::with_capacity(messages.len().min(HUD_CHAT_MAX_WRAPPED_LINES));
     let mut message_lines = Vec::with_capacity(messages.len());
@@ -888,11 +892,12 @@ pub(super) fn hud_wrap_chat_message_lines(
         } else {
             wrap_width
         };
-        let wrapped = hud_wrap_formatted_component_runs_with_interactions(
+        let wrapped = hud_wrap_formatted_component_runs_with_interactions_and_chat_colors(
             &message.runs,
             &message.interactions,
             u32::try_from(width).unwrap_or(0).max(1),
             fonts,
+            chat_colors,
         );
         let wrapped_len = wrapped.len();
         message_lines.push(wrapped_len);

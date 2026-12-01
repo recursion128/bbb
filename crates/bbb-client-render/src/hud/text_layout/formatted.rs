@@ -10,18 +10,40 @@ struct FormattedPart {
 pub fn hud_resolve_formatted_component_text(
     runs: &[HudComponentTextRun],
 ) -> Vec<HudComponentTextRun> {
-    component_runs(resolve_parts(raw_parts(runs, &[])))
+    component_runs(resolve_parts(raw_parts(runs, &[], true)))
+}
+
+/// Matches `ChatFormatting.STRIP_FORMATTING_PATTERN` (`ChatFormatting.java:48,107-109`):
+/// `(?i)§[0-9A-FK-OR]`.
+fn is_legacy_strip_code(ch: char) -> bool {
+    matches!(
+        ch,
+        '0'..='9' | 'a'..='f' | 'A'..='F' | 'k'..='o' | 'K'..='O' | 'r' | 'R'
+    )
 }
 
 fn raw_parts(
     runs: &[HudComponentTextRun],
     interactions: &[HudChatInteraction],
+    chat_colors: bool,
 ) -> VecDeque<FormattedPart> {
     let mut parts = VecDeque::new();
     let mut offset = 0;
     for run in runs {
         let mut part: Option<FormattedPart> = None;
-        for ch in run.visual.text.chars() {
+        let mut chars = run.visual.text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            // `ComponentRenderUtils.stripColor` (`ComponentRenderUtils.java:20-29`):
+            // when `chatColors` is false, strip legacy `§` formatting codes per fragment
+            // while preserving the component's structured style and interaction spans.
+            if !chat_colors
+                && ch == '§'
+                && chars.peek().copied().is_some_and(is_legacy_strip_code)
+            {
+                chars.next();
+                offset += 2;
+                continue;
+            }
             let target_index = interactions
                 .iter()
                 .find(|target| target.start_char <= offset && offset < target.end_char)
@@ -59,7 +81,23 @@ pub(in crate::hud) fn hud_wrap_formatted_component_runs_with_interactions(
     width: u32,
     fonts: &HudFontGlyphBook,
 ) -> Vec<HudWrappedComponentChatLine> {
-    wrap_parts(raw_parts(runs, interactions), width, fonts)
+    hud_wrap_formatted_component_runs_with_interactions_and_chat_colors(
+        runs,
+        interactions,
+        width,
+        fonts,
+        true,
+    )
+}
+
+pub(in crate::hud) fn hud_wrap_formatted_component_runs_with_interactions_and_chat_colors(
+    runs: &[HudComponentTextRun],
+    interactions: &[HudChatInteraction],
+    width: u32,
+    fonts: &HudFontGlyphBook,
+    chat_colors: bool,
+) -> Vec<HudWrappedComponentChatLine> {
+    wrap_parts(raw_parts(runs, interactions, chat_colors), width, fonts)
         .into_iter()
         .map(|chars| hud_chat_chars_to_component_line(&chars, interactions))
         .collect()
@@ -71,7 +109,7 @@ pub fn hud_wrap_formatted_component_text(
     width: u32,
     fonts: &HudFontGlyphBook,
 ) -> Vec<Vec<HudComponentTextRun>> {
-    wrap_parts(raw_parts(runs, &[]), width, fonts)
+    wrap_parts(raw_parts(runs, &[], true), width, fonts)
         .into_iter()
         .map(component_runs)
         .collect()
@@ -541,5 +579,48 @@ mod tests {
         assert_eq!(lines[0][0].visual.color, Some(0x55ff55));
         assert_eq!(lines[1][0].visual.color, Some(0x55ff55));
         assert!(hud_wrap_formatted_component_text(&[], 1, &fonts()).is_empty());
+    }
+
+    #[test]
+    fn chat_colors_disabled_strips_legacy_codes_while_preserving_structured_style_and_targets() {
+        let mut structured = HudComponentTextRun::plain("§c§lA§rB");
+        structured.visual.color = Some(0x55ff55);
+        structured.visual.style.set_italic(true);
+        let targets = [HudChatInteraction {
+            start_char: 0,
+            end_char: 8,
+            target_index: 7,
+            clickable: true,
+            insertion: false,
+            tooltip: None,
+        }];
+        let enabled = hud_wrap_formatted_component_runs_with_interactions_and_chat_colors(
+            std::slice::from_ref(&structured),
+            &targets,
+            10,
+            &fonts(),
+            true,
+        );
+        assert_eq!(enabled[0].runs[0].visual.text, "A");
+        assert_eq!(enabled[0].runs[0].visual.color, Some(0xff5555));
+        assert!(enabled[0].runs[0].visual.style.bold);
+        assert_eq!(enabled[0].runs[1].visual.text, "B");
+        assert_eq!(enabled[0].runs[1].visual.color, Some(0x55ff55));
+
+        let disabled = hud_wrap_formatted_component_runs_with_interactions_and_chat_colors(
+            std::slice::from_ref(&structured),
+            &targets,
+            10,
+            &fonts(),
+            false,
+        );
+        assert_eq!(disabled[0].runs.len(), 1);
+        assert_eq!(disabled[0].runs[0].visual.text, "AB");
+        assert_eq!(disabled[0].runs[0].visual.color, Some(0x55ff55));
+        assert!(disabled[0].runs[0].visual.style.italic);
+        assert!(!disabled[0].runs[0].visual.style.bold);
+        assert_eq!(disabled[0].targets, vec![Some(7), Some(7)]);
+        assert_eq!(disabled[0].interactions.len(), 1);
+        assert_eq!(disabled[0].interactions[0].target_index, 7);
     }
 }

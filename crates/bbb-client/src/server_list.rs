@@ -55,6 +55,7 @@ pub(crate) struct ServerListPersistence {
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
 enum ServerListIoCommand {
+    EnsureEntry,
     Save {
         icon_bytes: Option<Vec<u8>>,
         pack_preference: Option<bool>,
@@ -85,12 +86,20 @@ impl ServerListPersistence {
         } else {
             None
         };
+        let ensure_entry = !current_address.is_empty();
         let (io_tx, io_rx) = mpsc::channel();
         let io_thread = thread::Builder::new()
             .name("bbb-server-list-io".to_string())
             .spawn(move || {
                 while let Ok(command) = io_rx.recv() {
                     match command {
+                        ServerListIoCommand::EnsureEntry => {
+                            if let Err(err) =
+                                ensure_server_entry(&path, &current_name, &current_address)
+                            {
+                                tracing::error!(?err, "failed to persist startup server entry");
+                            }
+                        }
                         ServerListIoCommand::Save {
                             icon_bytes,
                             pack_preference,
@@ -113,6 +122,11 @@ impl ServerListPersistence {
                 }
             })
             .context("spawn server-list IO worker")?;
+        if ensure_entry {
+            // Vanilla `QuickPlay.joinMultiplayerWorld` (`QuickPlay.java:96-104`)
+            // creates and saves the missing hidden entry before connecting.
+            let _ = io_tx.send(ServerListIoCommand::EnsureEntry);
+        }
         Ok(Self {
             io_tx: Some(io_tx),
             io_thread: Some(io_thread),
@@ -224,6 +238,16 @@ impl Drop for ServerListPersistence {
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
+fn ensure_server_entry(path: &Path, current_name: &str, current_address: &str) -> Result<()> {
+    let mut file = ServerListFile::load(path)?;
+    if file.has_entry(current_address) {
+        return Ok(());
+    }
+    file.find_or_insert(current_name, current_address)?;
+    file.save(path)
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn save_server_entry(
     path: &Path,
     current_name: &str,
@@ -316,6 +340,13 @@ impl ServerListFile {
             NbtSummaryValue::List(servers) => Some(servers),
             _ => None,
         }
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    fn has_entry(&self, address: &str) -> bool {
+        self.servers()
+            .and_then(|servers| server_index(servers, address))
+            .is_some()
     }
 
     #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -968,6 +999,50 @@ mod tests {
             Some("play.example.org:25570")
         );
         assert!(ServerListFile::from_nbt_bytes(b"corrupt").is_err());
+    }
+
+    #[test]
+    fn startup_persists_missing_hidden_entry_without_waiting_for_server_data() {
+        let path = unique_store_path("startup-upsert");
+        let persistence =
+            ServerListPersistence::new(&path, "Direct Server", "direct.example:25565", true)
+                .unwrap();
+        persistence.flush().unwrap();
+        drop(persistence);
+
+        let servers = decoded_servers(&path);
+        assert_eq!(servers.len(), 1);
+        let NbtSummaryValue::Compound(entry) = &servers[0] else {
+            panic!("server compound");
+        };
+        assert_eq!(
+            compound_string(entry, "name").as_deref(),
+            Some("Direct Server")
+        );
+        assert_eq!(
+            compound_string(entry, "ip").as_deref(),
+            Some("direct.example:25565")
+        );
+        assert!(matches!(
+            compound_field(entry, "hidden"),
+            Some(NbtSummaryValue::Byte(1))
+        ));
+
+        // Reopening with the same address leaves the existing entry untouched.
+        let reopen =
+            ServerListPersistence::new(&path, "Other Name", "direct.example:25565", true).unwrap();
+        reopen.flush().unwrap();
+        drop(reopen);
+        let servers = decoded_servers(&path);
+        assert_eq!(servers.len(), 1);
+        let NbtSummaryValue::Compound(entry) = &servers[0] else {
+            panic!("server compound");
+        };
+        assert_eq!(
+            compound_string(entry, "name").as_deref(),
+            Some("Direct Server")
+        );
+        let _ = fs::remove_file(path);
     }
 
     fn compound_field<'a>(

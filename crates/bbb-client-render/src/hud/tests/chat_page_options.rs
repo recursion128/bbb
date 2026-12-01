@@ -77,6 +77,7 @@ fn chat_options_sanitize_each_unit_double_to_its_initial_value() {
         height_unfocused: 1.0001,
         line_spacing: f64::INFINITY,
         opacity: 2.0,
+        chat_colors: true,
     };
     assert_eq!(invalid.sanitized(), initial);
     let bounds = HudChatOptions {
@@ -86,6 +87,7 @@ fn chat_options_sanitize_each_unit_double_to_its_initial_value() {
         height_unfocused: 1.0,
         line_spacing: 1.0,
         opacity: 0.0,
+        chat_colors: false,
     };
     assert_eq!(bounds.sanitized(), bounds);
     let geometry = HudChatGeometry::new(initial, surface());
@@ -124,6 +126,7 @@ fn chat_options_derive_the_page_from_vanilla_width_height_spacing_and_opacity() 
                 height_unfocused: 0.1,
                 line_spacing: 0.5,
                 opacity: 0.5,
+                chat_colors: true,
             },
             Expected {
                 wrap_width: 124,
@@ -146,6 +149,7 @@ fn chat_options_derive_the_page_from_vanilla_width_height_spacing_and_opacity() 
                 height_unfocused: 0.0,
                 line_spacing: 0.125,
                 opacity: 0.7,
+                chat_colors: true,
             },
             Expected {
                 wrap_width: 53,
@@ -168,6 +172,7 @@ fn chat_options_derive_the_page_from_vanilla_width_height_spacing_and_opacity() 
                 height_unfocused: 0.4375,
                 line_spacing: 0.375,
                 opacity: 0.0,
+                chat_colors: true,
             },
             Expected {
                 wrap_width: 320,
@@ -820,4 +825,41 @@ fn startup_chat_page_options_draw_rows_opacity_scrollbar_and_hovered_icon() {
         renderer.take_hud_chat_appended_lines(),
         report(0, vec![1; 7])
     );
+}
+
+#[test]
+fn chat_colors_option_strips_legacy_codes_in_hud_chat_wrap() {
+    let fonts = fonts_for("Warning");
+    let msg = HudChatMessage {
+        display_sequence: 1,
+        added_tick: 0,
+        runs: vec![HudComponentTextRun::plain("§cWarning")],
+        interactions: vec![HudChatInteraction {
+            start_char: 0,
+            end_char: 9,
+            target_index: 3,
+            clickable: true,
+            insertion: false,
+            tooltip: None,
+        }],
+        tag: None,
+    };
+    let (colored, _) = hud_wrap_chat_message_lines(
+        std::slice::from_ref(&msg),
+        &fonts,
+        HudChatOptions::default().wrap_width(),
+        true,
+    );
+    assert_eq!(colored[0].runs[0].visual.text, "Warning");
+    assert_eq!(colored[0].runs[0].visual.color, Some(0xff5555));
+
+    let (stripped, _) = hud_wrap_chat_message_lines(
+        std::slice::from_ref(&msg),
+        &fonts,
+        HudChatOptions::default().wrap_width(),
+        false,
+    );
+    assert_eq!(stripped[0].runs[0].visual.text, "Warning");
+    assert_eq!(stripped[0].runs[0].visual.color, None);
+    assert_eq!(stripped[0].targets, vec![Some(3); 7]);
 }

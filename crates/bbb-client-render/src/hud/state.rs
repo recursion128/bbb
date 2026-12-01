@@ -706,14 +706,15 @@ impl Renderer {
         self.hud_chat_appended_lines.take()
     }
 
-    /// Startup chat page options; a changed wrap width rewraps the cached lines
-    /// as `rescaleChat` does.
+    /// Startup chat page options; a changed wrap width or chat-color toggle
+    /// rewraps the cached lines as `rescaleChat` does.
     pub fn set_hud_chat_options(&mut self, options: HudChatOptions) {
         let options = options.sanitized();
         if self.hud_chat_options == options {
             return;
         }
-        let rewrap = options.wrap_width() != self.hud_chat_options.wrap_width();
+        let rewrap = options.wrap_width() != self.hud_chat_options.wrap_width()
+            || options.chat_colors != self.hud_chat_options.chat_colors;
         self.hud_chat_options = options;
         if rewrap {
             self.rebuild_chat_lines();
@@ -768,6 +769,7 @@ impl Renderer {
             &self.hud_chat_messages,
             &self.pack.hud_font_book,
             self.hud_chat_options.wrap_width(),
+            self.hud_chat_options.chat_colors,
         );
         self.hud_chat_lines = lines;
         self.mark_hud_dirty();

@@ -1056,6 +1056,7 @@ fn stored_chat_page_options_reach_the_renderer_and_explicit_cli_wins() {
         height_unfocused: 0.1,
         line_spacing: 0.5,
         opacity: 0.7,
+        chat_colors: true,
     };
     let mut stored_args = Args::parse_from(["bbb-client"]);
     bind_stored_client_options(
@@ -1219,4 +1220,71 @@ fn stored_panorama_scroll_speed_loads_without_cli_flag() {
     options.set_raw_for_test("panoramaScrollSpeed", "0.25");
     apply_loaded_client_options_to_args(&mut args, &options, |_| false);
     assert_eq!(args.panorama_scroll_speed, 0.25);
+}
+
+#[test]
+fn stored_chat_visibility_main_hand_model_parts_chat_colors_and_exclusive_fullscreen_bind_with_cli_override() {
+    let mut options = ClientOptions::defaults(ClientOptionHost::default());
+    options.set_raw_for_test("chatVisibility", "1");
+    options.set_raw_for_test("chatColors", "false");
+    options.set_raw_for_test("mainHand", "\"left\"");
+    options.set_raw_for_test("exclusiveFullscreen", "true");
+    options.set_dynamic_raw_for_test("modelPart_cape", "false");
+    options.set_dynamic_raw_for_test("modelPart_hat", "false");
+
+    let mut stored_args = Args::parse_from(["bbb-client"]);
+    bind_stored_client_options(
+        &mut stored_args,
+        StoredOptions::without_command_line(&options),
+    );
+    assert_eq!(
+        stored_args.client_chat_visibility,
+        ClientChatVisibilityArg::System
+    );
+    assert!(!stored_args.client_chat_colors);
+    assert!(!hud_chat_options_from_args(&stored_args).chat_colors);
+    assert_eq!(stored_args.client_main_hand, ClientMainHandArg::Left);
+    assert!(stored_args.client_exclusive_fullscreen);
+    // Bits 0 (cape) and 6 (hat) cleared from 0x7f -> 0x3e.
+    assert_eq!(stored_args.client_skin_parts, 0x7f & !(1 << 0) & !(1 << 6));
+
+    let info = client_information_from_args(&stored_args).unwrap();
+    assert_eq!(info.chat_visibility, ClientChatVisibility::System);
+    assert!(!info.chat_colors);
+    assert_eq!(info.main_hand, ClientMainHand::Left);
+    assert_eq!(info.displayed_skin_parts, 0x3e);
+
+    // Out-of-range chatVisibility wraps modulo 3 (`ChatVisiblity.LEGACY_CODEC`).
+    options.set_raw_for_test("chatVisibility", "5");
+    let mut wrapped_args = Args::parse_from(["bbb-client"]);
+    bind_stored_client_options(
+        &mut wrapped_args,
+        StoredOptions::without_command_line(&options),
+    );
+    assert_eq!(
+        wrapped_args.client_chat_visibility,
+        ClientChatVisibilityArg::Hidden
+    );
+
+    // Explicit CLI flags override stored values.
+    let matches = Args::command().get_matches_from([
+        "bbb-client",
+        "--chat-visibility",
+        "full",
+        "--main-hand",
+        "right",
+        "--skin-parts",
+        "21",
+        "--exclusive-fullscreen",
+        "false",
+    ]);
+    let mut explicit_args = Args::from_arg_matches(&matches).unwrap();
+    bind_stored_client_options(&mut explicit_args, StoredOptions::new(&options, &matches));
+    assert_eq!(
+        explicit_args.client_chat_visibility,
+        ClientChatVisibilityArg::Full
+    );
+    assert_eq!(explicit_args.client_main_hand, ClientMainHandArg::Right);
+    assert_eq!(explicit_args.client_skin_parts, 21);
+    assert!(!explicit_args.client_exclusive_fullscreen);
 }
