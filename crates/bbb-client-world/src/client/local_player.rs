@@ -643,6 +643,68 @@ impl WorldStore {
         true
     }
 
+    /// Vanilla `Camera.tickFov` (`Camera.java:154-168`) and
+    /// `AbstractClientPlayer.getFieldOfViewModifier` (`AbstractClientPlayer.java:92-114`):
+    /// computes the FOV modifier for whichever player currently owns the camera.
+    pub fn camera_entity_fov_modifier(
+        &self,
+        first_person: bool,
+        effect_scale: f32,
+        effective_sprinting: bool,
+    ) -> f32 {
+        if self.local_player.camera.follows_player {
+            return self.local_player_camera_fov_modifier(
+                first_person,
+                effect_scale,
+                effective_sprinting,
+            );
+        }
+        let Some(camera_id) = self.local_player.camera.entity_id else {
+            return 1.0;
+        };
+        if self.entities.entity_type_id(camera_id)
+            != Some(bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID)
+        {
+            return 1.0;
+        }
+        // Remote players keep default `Abilities` (`flying = false`, `walkingSpeed = 0.1F`).
+        const REMOTE_WALKING_SPEED: f32 = 0.1;
+        let movement_speed = self
+            .entities
+            .attribute_value(
+                camera_id,
+                bbb_protocol::attribute_types::VANILLA_ATTRIBUTE_MOVEMENT_SPEED_ID,
+            )
+            .filter(|value| value.is_finite())
+            .unwrap_or(f64::from(REMOTE_WALKING_SPEED)) as f32;
+        let mut modifier = ((movement_speed / REMOTE_WALKING_SPEED) + 1.0) * 0.5;
+        if !modifier.is_finite() {
+            modifier = 1.0;
+        }
+        if let Some(hand) = self.entities.active_use_item_hand(camera_id) {
+            let off_hand = hand == InteractionHand::OffHand;
+            let item_id = self
+                .entities
+                .held_item(camera_id, off_hand)
+                .filter(|item| item.count > 0)
+                .and_then(|item| item.item_id);
+            if item_id == Some(bbb_protocol::item_types::VANILLA_ITEM_BOW_ID) {
+                let scale = (self.entities.player_ticks_using_item(camera_id) / 20.0).clamp(0.0, 1.0);
+                modifier *= 1.0 - scale * scale * 0.15;
+            } else if first_person
+                && item_id == Some(bbb_protocol::item_types::VANILLA_ITEM_SPYGLASS_ID)
+            {
+                return 0.1;
+            }
+        }
+        let effect_scale = if effect_scale.is_finite() {
+            effect_scale.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        1.0 + effect_scale * (modifier - 1.0)
+    }
+
     pub fn apply_player_position(
         &mut self,
         packet: ProtocolPlayerPositionUpdate,

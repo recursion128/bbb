@@ -46,6 +46,10 @@ pub(crate) struct EntityBlockEffectWorld<'a> {
     // `entityInside` time and gate on the tick's `xOld/zOld` horizontal
     // delta; the current movement's end anchors both while cells are visited.
     snowflake_anchor: Option<EntityVec3>,
+    // Vanilla `AbstractBoat.onAboveBubbleColumn` (`AbstractBoat.java:154-172`)
+    // overrides base `Entity.onAboveBubbleColumn` and leaves client velocity
+    // untouched at bubble-column surfaces.
+    is_boat: bool,
 }
 
 impl<'a> EntityBlockEffectWorld<'a> {
@@ -63,16 +67,26 @@ impl<'a> EntityBlockEffectWorld<'a> {
             visited_blocks: rustc_hash::FxHashSet::default(),
             travel_blocks: rustc_hash::FxHashSet::default(),
             snowflake_anchor: None,
+            is_boat: false,
         }
     }
 
     pub(crate) fn evaluate(
         &mut self,
+        query: EntityBlockEffectQuery<'_>,
+    ) -> EntityBlockEffectEvaluation {
+        self.evaluate_with_boat(query, false)
+    }
+
+    pub(crate) fn evaluate_with_boat(
+        &mut self,
         mut query: EntityBlockEffectQuery<'_>,
+        is_boat: bool,
     ) -> EntityBlockEffectEvaluation {
         self.visited_blocks.clear();
         self.travel_blocks.clear();
         self.snowflake_anchor = None;
+        self.is_boat = is_boat;
         let mut evaluation = EntityBlockEffectEvaluation::from_query(&query);
         self.apply_step_on(&query, &mut evaluation);
         let mut collector = InsideEffectCollector::default();
@@ -815,17 +829,24 @@ fn apply_block_callback(
             evaluation.applied_callbacks += 1;
         }
         BlockEffectKind::BubbleColumn { drag_down } if precise => {
+            // Vanilla `BubbleColumnBlock.entityInside` (`BubbleColumnBlock.java:53-65`)
+            // dispatches `onAboveBubbleColumn` when open above and `onInsideBubbleColumn`
+            // when submerged. `AbstractBoat.onAboveBubbleColumn` (`AbstractBoat.java:154-172`)
+            // leaves client velocity untouched at the surface, while submerged boats
+            // still inherit `Entity.onInsideBubbleColumn`.
             let above = world.cell(BlockPos {
                 y: pos.y + 1,
                 ..pos
             });
             let open_above = above.is_none_or(|cell| cell.collision_empty && cell.fluid.is_none());
             if open_above {
-                evaluation.delta_movement.y = if drag_down {
-                    (-0.9_f64).max(evaluation.delta_movement.y - 0.03)
-                } else {
-                    1.8_f64.min(evaluation.delta_movement.y + 0.1)
-                };
+                if !world.is_boat {
+                    evaluation.delta_movement.y = if drag_down {
+                        (-0.9_f64).max(evaluation.delta_movement.y - 0.03)
+                    } else {
+                        1.8_f64.min(evaluation.delta_movement.y + 0.1)
+                    };
+                }
             } else {
                 evaluation.delta_movement.y = if drag_down {
                     (-0.3_f64).max(evaluation.delta_movement.y - 0.03)
@@ -1982,5 +2003,74 @@ mod tests {
             packed_data: Vec::new(),
             entry_count,
         }
+    }
+
+    #[test]
+    fn boat_bubble_column_skips_surface_impulse_but_keeps_submerged_impulse() {
+        let mut world = test_world();
+        set_block(
+            &mut world,
+            BlockPos { x: 0, y: 0, z: 0 },
+            "minecraft:bubble_column",
+            [("drag", "false")],
+        );
+        let position = EntityVec3 {
+            x: 0.5,
+            y: 0.0,
+            z: 0.5,
+        };
+        let mut movements = crate::entities::EntityBlockEffectMovements::default();
+        let mut evaluator = EntityBlockEffectWorld::new(
+            world.dimension,
+            &world.registries,
+            &world.chunks,
+            world.entity_block_effect_weather(),
+        );
+        let surface = evaluator.evaluate_with_boat(
+            test_query(position, movements.prepare_current(position, position)),
+            true,
+        );
+        assert_eq!(surface.delta_movement.y, 0.0);
+
+        drop(evaluator);
+        set_block(
+            &mut world,
+            BlockPos { x: 0, y: 0, z: 0 },
+            "minecraft:bubble_column",
+            [("drag", "true")],
+        );
+        let mut movements = crate::entities::EntityBlockEffectMovements::default();
+        let mut evaluator = EntityBlockEffectWorld::new(
+            world.dimension,
+            &world.registries,
+            &world.chunks,
+            world.entity_block_effect_weather(),
+        );
+        let surface_drag = evaluator.evaluate_with_boat(
+            test_query(position, movements.prepare_current(position, position)),
+            true,
+        );
+        assert_eq!(surface_drag.delta_movement.y, 0.0);
+
+        // Submerged (water above) still runs base `Entity.onInsideBubbleColumn`.
+        drop(evaluator);
+        set_block(
+            &mut world,
+            BlockPos { x: 0, y: 1, z: 0 },
+            "minecraft:water",
+            [("level", "0")],
+        );
+        let mut movements = crate::entities::EntityBlockEffectMovements::default();
+        let mut evaluator = EntityBlockEffectWorld::new(
+            world.dimension,
+            &world.registries,
+            &world.chunks,
+            world.entity_block_effect_weather(),
+        );
+        let submerged = evaluator.evaluate_with_boat(
+            test_query(position, movements.prepare_current(position, position)),
+            true,
+        );
+        assert!((submerged.delta_movement.y - (-0.03)).abs() <= f64::EPSILON);
     }
 }

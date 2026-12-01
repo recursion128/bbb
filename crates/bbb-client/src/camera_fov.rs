@@ -87,15 +87,14 @@ impl CameraFovTickState {
         effective_sprinting: bool,
     ) {
         for _ in 0..ticks {
-            let target = if world.local_player().camera.follows_player {
-                world.local_player_camera_fov_modifier(
-                    first_person,
-                    self.effect_scale,
-                    effective_sprinting,
-                )
-            } else {
-                1.0
-            };
+            // Vanilla `Camera.tickFov` (`Camera.java:154-168`) evaluates
+            // `AbstractClientPlayer.getFieldOfViewModifier` for whichever
+            // player owns the camera, including spectated remote players.
+            let target = world.camera_entity_fov_modifier(
+                first_person,
+                self.effect_scale,
+                effective_sprinting,
+            );
             self.old_modifier = self.modifier;
             self.modifier += (target - self.modifier) * 0.5;
             self.modifier = self.modifier.clamp(0.1, 1.5);
@@ -428,5 +427,85 @@ mod tests {
             camera_fluid_in_camera(&world, camera, [1280, 720], 70.0),
             CameraFluid::Lava
         );
+    }
+
+    #[test]
+    fn spectating_remote_player_drawing_bow_respects_fov_effect_scale() {
+        let mut world = WorldStore::new();
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 1,
+            uuid: uuid::Uuid::from_u128(1),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+            position: bbb_protocol::packets::Vec3d::default(),
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 2,
+            uuid: uuid::Uuid::from_u128(2),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+            position: bbb_protocol::packets::Vec3d::default(),
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 3,
+            uuid: uuid::Uuid::from_u128(3),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID,
+            position: bbb_protocol::packets::Vec3d::default(),
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+            entity_id: 2,
+            slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                slot: bbb_protocol::packets::EquipmentSlot::MainHand,
+                item: bbb_protocol::packets::ItemStackSummary {
+                    count: 1,
+                    item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_BOW_ID),
+                    ..bbb_protocol::packets::ItemStackSummary::empty()
+                },
+            }],
+        }));
+        let accessors = bbb_client_world::vanilla_entity_metadata_living_entity_accessors_for_entity_type(
+            bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+        )
+        .unwrap();
+        assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+            id: 2,
+            values: vec![bbb_protocol::packets::EntityDataValue {
+                data_id: accessors.flags_data_id,
+                serializer_id:
+                    bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                value: bbb_protocol::packets::EntityDataValueKind::Byte(accessors.is_using_mask),
+            }],
+        }));
+        world.advance_entity_client_animations(20);
+        assert!(world.apply_set_camera(bbb_protocol::packets::SetCamera { camera_id: 2 }));
+
+        assert!((world.camera_entity_fov_modifier(true, 1.0, false) - 0.85).abs() < 1.0e-5);
+        assert!((world.camera_entity_fov_modifier(true, 0.5, false) - 0.925).abs() < 1.0e-5);
+        assert!((world.camera_entity_fov_modifier(true, 0.0, false) - 1.0).abs() < 1.0e-5);
+
+        let mut full_scale = CameraFovTickState::new(70.0, 1.0);
+        full_scale.advance_for_world(16, &world, true, false);
+        assert!((full_scale.frame(None, CameraFluid::None, 1.0).world_degrees - 59.5).abs() < 0.05);
+
+        let mut zero_scale = CameraFovTickState::new(70.0, 0.0);
+        zero_scale.advance_for_world(16, &world, true, false);
+        assert!((zero_scale.frame(None, CameraFluid::None, 1.0).world_degrees - 70.0).abs() < 1e-4);
+
+        // Non-player camera entity stays at neutral 1.0 modifier.
+        assert!(world.apply_set_camera(bbb_protocol::packets::SetCamera { camera_id: 3 }));
+        assert_eq!(world.camera_entity_fov_modifier(true, 1.0, false), 1.0);
     }
 }

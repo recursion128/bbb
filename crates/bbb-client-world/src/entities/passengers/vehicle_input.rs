@@ -417,6 +417,14 @@ impl WorldStore {
                 position[1],
                 [position[0], eye_y, position[2]],
             );
+            // Vanilla `Entity.updateFluidInteraction` (`Entity.java:1554-1578`)
+            // applies fluid currents before `HappyGhast.travel` (`HappyGhast.java:172-175`).
+            next_transform.delta_movement =
+                crate::entities::client_movement::apply_entity_fluid_currents(
+                    next_transform.delta_movement,
+                    fluid_contact,
+                    crate::client::local_player_lava_current_push_per_tick(self),
+                );
             let stuck_multiplier = self
                 .entities
                 .consume_block_effect_stuck_speed_multiplier(vehicle_id);

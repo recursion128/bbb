@@ -989,4 +989,67 @@ mod tag_tests {
         assert_eq!(world.entity_controlling_passenger(3), None);
         assert!(!world.entity_is_locally_authoritative(3));
     }
+
+    #[test]
+    fn ridden_happy_ghast_is_pushed_by_flowing_water_current() {
+        let mut world = world_with_air_chunk();
+        let registry = crate::registries::BlockStateRegistry::vanilla_26_1();
+        for (x, level) in [(0, "0"), (1, "1"), (2, "2"), (3, "3")] {
+            let water = registry
+                .find_by_name_and_properties(
+                    "minecraft:water",
+                    &std::collections::BTreeMap::from([("level".to_string(), level.to_string())]),
+                )
+                .unwrap()
+                .id;
+            assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                pos: bbb_protocol::packets::BlockPos { x, y: 1, z: 0 },
+                block_state_id: water,
+            }));
+        }
+        world.local_player_id = Some(1);
+        add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [1.5, 1.0, 0.5]);
+        add_entity(
+            &mut world,
+            2,
+            VANILLA_ENTITY_TYPE_HAPPY_GHAST_ID,
+            [1.5, 1.0, 0.5],
+        );
+        assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+            entity_id: 2,
+            slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                slot: ProtocolEquipmentSlot::Body,
+                item: bbb_protocol::packets::ItemStackSummary {
+                    count: 1,
+                    item_id: Some(77),
+                    ..bbb_protocol::packets::ItemStackSummary::empty()
+                },
+            }],
+        }));
+        assert!(world.apply_set_passengers(ProtocolSetPassengers {
+            vehicle_id: 2,
+            passenger_ids: vec![1],
+        }));
+        world.set_local_player_pose(LocalPlayerPoseState {
+            position: ProtocolVec3d {
+                x: 1.5,
+                y: 1.0,
+                z: 0.5,
+            },
+            ..LocalPlayerPoseState::default()
+        });
+
+        let report = world
+            .advance_local_happy_ghast_vehicle_input(LocalPlayerInputState::default(), 1)
+            .unwrap();
+        assert!(
+            report.position.x > 1.5,
+            "flowing water should carry a stationary ridden Happy Ghast downstream, got x={}",
+            report.position.x
+        );
+        assert!(
+            world.entities.transform(2).unwrap().delta_movement.x > 0.0,
+            "expected positive downstream velocity"
+        );
+    }
 }

@@ -1,8 +1,10 @@
 use bbb_protocol::attribute_types::{
     VANILLA_ATTRIBUTE_ATTACK_DAMAGE_ID, VANILLA_ATTRIBUTE_ATTACK_KNOCKBACK_ID,
-    VANILLA_ATTRIBUTE_ATTACK_SPEED_ID,
+    VANILLA_ATTRIBUTE_ATTACK_SPEED_ID, VANILLA_ATTRIBUTE_KNOCKBACK_RESISTANCE_ID,
 };
-use bbb_protocol::entity_types::vanilla_entity_type_is_redirectable_projectile;
+use bbb_protocol::entity_types::{
+    vanilla_entity_type_is_redirectable_projectile, VANILLA_ENTITY_TYPE_PLAYER_ID,
+};
 use bbb_protocol::packets::{
     PlayerCombatEnd as ProtocolPlayerCombatEnd, PlayerCombatKill as ProtocolPlayerCombatKill,
 };
@@ -153,13 +155,18 @@ impl WorldStore {
             return false;
         }
 
-        let accepts_attack_hurt =
-            vanilla_entity_metadata_type_accepts_local_attack_hurt(target_type_id)
-                || crate::entities::content_facts::mod_entity_spec(
-                    target_type_id,
-                    self.content_registry(),
-                )
-                .is_some_and(|spec| spec.is_living);
+        // Vanilla `RemotePlayer.hurtClient` (`RemotePlayer.java:32-34`) returns
+        // true, so `Player.attack` (`Player.java:985-987`) reaches
+        // `causeExtraKnockback` against other players as well as accepting
+        // non-living and custom living targets.
+        let target_is_living = target_type_id == VANILLA_ENTITY_TYPE_PLAYER_ID
+            || crate::entities::content_facts::mod_entity_spec(
+                target_type_id,
+                self.content_registry(),
+            )
+            .is_some_and(|spec| spec.is_living);
+        let accepts_attack_hurt = target_is_living
+            || vanilla_entity_metadata_type_accepts_local_attack_hurt(target_type_id);
         if !accepts_attack_hurt {
             return false;
         }
@@ -191,17 +198,52 @@ impl WorldStore {
             return false;
         }
 
-        let push_direction = calculate_view_vector(0.0, player_pose.y_rot);
-        let push_x = (push_direction.x as f32 * knockback) as f64;
-        let push_z = (push_direction.z as f32 * knockback) as f64;
-        let pushed = self
-            .entities
-            .with_transform_mut(target_id, |target| {
-                target.delta_movement.x += push_x;
-                target.delta_movement.y += 0.1;
-                target.delta_movement.z += push_z;
-            })
-            .is_some();
+        // Vanilla `Player.causeExtraKnockback` (`Player.java:1120-1135`):
+        // living targets take `LivingEntity.knockback` (`LivingEntity.java:1612-1630`),
+        // non-living targets take `Entity.push`, and the attacker always slows down
+        // horizontally and stops sprinting whenever `knockback > 0`.
+        let pushed = if target_is_living {
+            let knockback_resistance = self
+                .entities
+                .attribute_value(target_id, VANILLA_ATTRIBUTE_KNOCKBACK_RESISTANCE_ID)
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0);
+            let power = f64::from(knockback) * (1.0 - knockback_resistance);
+            let yaw_rad = player_pose.y_rot * (std::f32::consts::PI / 180.0);
+            let xd = f64::from(yaw_rad.sin());
+            let zd = -f64::from(yaw_rad.cos());
+            let norm = (xd * xd + zd * zd).sqrt();
+            let (dx, dz) = if norm > 0.0 {
+                (xd / norm * power, zd / norm * power)
+            } else {
+                (0.0, 0.0)
+            };
+            self.entities
+                .with_transform_mut(target_id, |target| {
+                    if power > 0.0 {
+                        let old = target.delta_movement;
+                        target.delta_movement.x = old.x / 2.0 - dx;
+                        target.delta_movement.y = if target.on_ground.unwrap_or(false) {
+                            (old.y / 2.0 + power).min(0.4)
+                        } else {
+                            old.y
+                        };
+                        target.delta_movement.z = old.z / 2.0 - dz;
+                    }
+                })
+                .is_some()
+        } else {
+            let push_direction = calculate_view_vector(0.0, player_pose.y_rot);
+            let push_x = (push_direction.x as f32 * knockback) as f64;
+            let push_z = (push_direction.z as f32 * knockback) as f64;
+            self.entities
+                .with_transform_mut(target_id, |target| {
+                    target.delta_movement.x += push_x;
+                    target.delta_movement.y += 0.1;
+                    target.delta_movement.z += push_z;
+                })
+                .is_some()
+        };
         if !pushed {
             return false;
         }
@@ -712,5 +754,88 @@ mod tests {
         });
         assert!(!store.apply_local_player_attack_prediction(2, false));
         assert_f64_near(store.entities.transform(2).unwrap().delta_movement.z, 1.0);
+    }
+
+    #[test]
+    fn sprint_hit_on_remote_player_slows_attacker_and_applies_living_knockback() {
+        let mut store = local_player_world(7);
+        store.local_player.sprinting = true;
+        store.set_local_player_pose(crate::LocalPlayerPoseState {
+            y_rot: 0.0,
+            delta_movement: ProtocolVec3d {
+                x: 0.2,
+                y: 0.4,
+                z: -0.3,
+            },
+            ..crate::LocalPlayerPoseState::default()
+        });
+        add_target(
+            &mut store,
+            8,
+            VANILLA_ENTITY_TYPE_PLAYER_ID,
+            ProtocolVec3d {
+                x: 0.1,
+                y: 0.2,
+                z: 0.3,
+            },
+        );
+        store
+            .entities
+            .with_transform_mut(8, |target| target.on_ground = Some(true));
+        store.advance_client_level_entity_ticks_with_observation(5);
+
+        assert!(store.apply_local_player_attack_prediction(8, true));
+
+        let target = store.probe_entity_transform(8).unwrap();
+        assert_f64_near(target.delta_movement.x, 0.05);
+        assert_f64_near(target.delta_movement.y, 0.4);
+        assert_f64_near(target.delta_movement.z, 0.65);
+        let player = store.local_player_pose().unwrap();
+        assert_f64_near(player.delta_movement.x, 0.12);
+        assert_f64_near(player.delta_movement.y, 0.4);
+        assert_f64_near(player.delta_movement.z, -0.18);
+        assert!(!store.local_player_is_sprinting());
+
+        // Full knockback resistance suppresses target impulse but still slows the attacker.
+        store.local_player.sprinting = true;
+        store.set_local_player_pose(crate::LocalPlayerPoseState {
+            y_rot: 0.0,
+            delta_movement: ProtocolVec3d {
+                x: 0.5,
+                y: 0.0,
+                z: 0.5,
+            },
+            ..crate::LocalPlayerPoseState::default()
+        });
+        add_target(
+            &mut store,
+            9,
+            VANILLA_ENTITY_TYPE_PLAYER_ID,
+            ProtocolVec3d {
+                x: 0.1,
+                y: 0.0,
+                z: 0.2,
+            },
+        );
+        assert!(
+            store.apply_update_attributes(bbb_protocol::packets::UpdateAttributes {
+                entity_id: 9,
+                attributes: vec![bbb_protocol::packets::AttributeSnapshot {
+                    attribute_id: VANILLA_ATTRIBUTE_KNOCKBACK_RESISTANCE_ID,
+                    base: 1.0,
+                    modifiers: Vec::new(),
+                }],
+            })
+        );
+        store.advance_client_level_entity_ticks_with_observation(5);
+
+        assert!(store.apply_local_player_attack_prediction(9, true));
+        let resistant = store.probe_entity_transform(9).unwrap();
+        assert_f64_near(resistant.delta_movement.x, 0.1);
+        assert_f64_near(resistant.delta_movement.z, 0.2);
+        let slowed = store.local_player_pose().unwrap();
+        assert_f64_near(slowed.delta_movement.x, 0.3);
+        assert_f64_near(slowed.delta_movement.z, 0.3);
+        assert!(!store.local_player_is_sprinting());
     }
 }

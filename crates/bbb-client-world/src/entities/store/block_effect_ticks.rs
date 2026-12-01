@@ -142,40 +142,43 @@ impl EntityStore {
                     )
                 }
             };
-            let evaluation = block_effect_world.evaluate(EntityBlockEffectQuery {
-                position: transform.position,
-                bounds,
-                movements,
-                supporting_block: supporting_block_position,
-                on_ground: transform.on_ground.unwrap_or(false),
-                stepping_carefully: entity_data_pose(&metadata.data_values)
-                    == VANILLA_ENTITY_POSE_CROUCHING_ID,
-                is_living: super::super::content_facts::entity_metadata_is_living(
-                    identity.entity_type_id,
-                    &content_registry,
-                ),
-                is_fox_or_bee: matches!(
-                    identity.entity_type_id,
-                    VANILLA_ENTITY_TYPE_FOX_ID | VANILLA_ENTITY_TYPE_BEE_ID
-                ),
-                has_weaving: mob_effects
-                    .effects
-                    .contains_key(&bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_WEAVING_ID),
-                fire_immune: super::super::content_facts::entity_is_fire_immune(
-                    identity.entity_type_id,
-                    &content_registry,
-                ),
-                freeze_immune: block_effect_world.entity_type_is_in_tag(
-                    identity.entity_type_id,
-                    "minecraft:freeze_immune_entity_types",
-                    vanilla_entity_type_is_freeze_immune,
-                ),
-                ticks_frozen,
-                delta_movement: transform.delta_movement,
-                stuck_speed_multiplier: state.0,
-                remaining_fire_ticks: state.1,
-                fall_distance: state.2,
-            });
+            let evaluation = block_effect_world.evaluate_with_boat(
+                EntityBlockEffectQuery {
+                    position: transform.position,
+                    bounds,
+                    movements,
+                    supporting_block: supporting_block_position,
+                    on_ground: transform.on_ground.unwrap_or(false),
+                    stepping_carefully: entity_data_pose(&metadata.data_values)
+                        == VANILLA_ENTITY_POSE_CROUCHING_ID,
+                    is_living: super::super::content_facts::entity_metadata_is_living(
+                        identity.entity_type_id,
+                        &content_registry,
+                    ),
+                    is_fox_or_bee: matches!(
+                        identity.entity_type_id,
+                        VANILLA_ENTITY_TYPE_FOX_ID | VANILLA_ENTITY_TYPE_BEE_ID
+                    ),
+                    has_weaving: mob_effects.effects.contains_key(
+                        &bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_WEAVING_ID,
+                    ),
+                    fire_immune: super::super::content_facts::entity_is_fire_immune(
+                        identity.entity_type_id,
+                        &content_registry,
+                    ),
+                    freeze_immune: block_effect_world.entity_type_is_in_tag(
+                        identity.entity_type_id,
+                        "minecraft:freeze_immune_entity_types",
+                        vanilla_entity_type_is_freeze_immune,
+                    ),
+                    ticks_frozen,
+                    delta_movement: transform.delta_movement,
+                    stuck_speed_multiplier: state.0,
+                    remaining_fire_ticks: state.1,
+                    fall_distance: state.2,
+                },
+                policy == VanillaEntityBlockEffectTickPolicy::BoatTwice,
+            );
             transform.delta_movement = evaluation.delta_movement;
             block_effects.stuck_speed_multiplier = evaluation.stuck_speed_multiplier;
             block_effects.remaining_fire_ticks = evaluation.remaining_fire_ticks;
@@ -460,5 +463,13 @@ impl EntityStore {
         if clears {
             supporting_block.block_effects.remaining_fire_ticks = 0;
         }
+    }
+
+    /// Vanilla `LivingEntity.getTicksUsingItem()` tracked on remote players
+    /// for spectated bow-draw FOV modification (`AbstractClientPlayer.java:104-107`).
+    pub(crate) fn player_ticks_using_item(&self, id: i32) -> f32 {
+        self.record(id).map_or(0.0, |entity| {
+            entity.animations.crossbow_charge_ticks_using_item(0.0)
+        })
     }
 }
