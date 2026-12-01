@@ -108,9 +108,10 @@ impl ServerWorld {
     }
 
     /// `ClientboundSetDefaultSpawnPositionPacket(level.getRespawnData())`, the
-    /// server's one respawn data (`ServerLevel.java:1489-1491`).
+    /// server's border-adjusted effective respawn data (`ServerLevel.java:1489-1491`,
+    /// `PlayerList.java:414,648`).
     pub(super) fn default_spawn_position(&self) -> SetDefaultSpawnPosition {
-        let spawn = &self.cold.default_spawn;
+        let spawn = self.effective_default_spawn();
         SetDefaultSpawnPosition {
             dimension: self.level_key(spawn.dimension).resource_id().to_string(),
             pos: BlockPos {

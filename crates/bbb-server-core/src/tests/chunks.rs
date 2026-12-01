@@ -686,3 +686,110 @@ fn a_light_change_is_sent_only_where_the_chunk_borders_the_tracked_view() {
             .any(|packet| matches!(packet, ClientboundPlayPacket::LevelChunkWithLight(_))));
     }
 }
+
+#[test]
+fn chunk_packet_encodes_custom_block_states_above_15_bit_range() {
+    let mut builder = crate::plugin::ServerPluginRegistryBuilder::new();
+    builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+        resource_id: "modded:wide_palette".to_string(),
+        state_count: 4_000,
+        light_emission: 0,
+        destroy_speed: 1.0,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    let plugins = std::sync::Arc::new(builder.freeze().unwrap());
+    let content_registry = std::sync::Arc::clone(plugins.content_registry());
+    let spec = content_registry
+        .block_by_resource_id("modded:wide_palette")
+        .unwrap();
+    let high_state = spec.first_state_id + i32::from(spec.state_count) - 1;
+    assert!(high_state >= 32_768);
+
+    let (sender, receiver) = mailbox();
+    let mut world = ServerWorld::new(ServerWorldConfig {
+        plugins,
+        ..ServerWorldConfig::default()
+    })
+    .unwrap();
+    let overworld = Java26BuiltinDimension::Overworld;
+    world.set_test_default_spawn(
+        overworld,
+        Vec3d {
+            x: 8.5,
+            y: 64.0,
+            z: 8.5,
+        },
+    );
+    world.set_test_respawn_radius(0);
+    world.prepare_default_spawn().unwrap();
+    let base_y = 64;
+    for offset in 0..300_i32 {
+        let state = if offset == 299 {
+            high_state
+        } else {
+            spec.first_state_id + offset
+        };
+        let pos = BlockPos {
+            x: offset % 16,
+            y: base_y + (offset / 256),
+            z: (offset / 16) % 16,
+        };
+        assert!(world.set_block(overworld, pos, state, crate::fluid::SET_BLOCK_UPDATE_ALL));
+    }
+
+    enqueue(
+        &sender,
+        WorldCommand::Join {
+            client_information: Default::default(),
+            context: JoinContext::default(),
+            connection_id: ConnectionId(1),
+            profile: profile("alice", 1),
+        },
+    )
+    .unwrap();
+    let mut packets = Vec::new();
+    for _ in 0..4 {
+        let tick = world.tick(receiver.drain());
+        for event in tick.events {
+            if let WorldEvent::Send {
+                connection_id: ConnectionId(1),
+                packet: ClientboundPlayPacket::LevelChunkWithLight(chunk),
+            } = event
+            {
+                packets.push(chunk);
+            }
+        }
+        if packets.iter().any(|chunk| chunk.x == 0 && chunk.z == 0) {
+            break;
+        }
+        let _ = play(
+            &sender,
+            &receiver,
+            &mut world,
+            1,
+            PlayServerbound::ChunkBatchReceived {
+                desired_chunks_per_tick: 64.0,
+            },
+        );
+    }
+    let origin = packets
+        .iter()
+        .find(|chunk| chunk.x == 0 && chunk.z == 0)
+        .expect("origin chunk packet delivered");
+    let store = world.chunk_store_for_test(overworld);
+    let min_y = store.min_y();
+    let biome_len = store.column(0, 0).unwrap().biome_registry_len();
+    let decoded = bbb_server_types::chunk_data::ChunkColumn::decode_section_data_with_registries(
+        min_y,
+        &origin.chunk_data.section_data,
+        biome_len,
+        content_registry.total_block_state_count(),
+    )
+    .expect("16-bit global palette chunk packet decodes cleanly");
+    let high_pos = (299 % 16, base_y + (299 / 256), (299 / 16) % 16);
+    assert_eq!(
+        decoded.get_block_state(high_pos.0, high_pos.1, high_pos.2),
+        Some(high_state)
+    );
+}

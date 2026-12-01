@@ -18,8 +18,9 @@ impl ServerWorld {
         events: &mut Vec<WorldEvent>,
     ) -> SaveResult<bool> {
         let from_end = source.builtin() == Some(Java26BuiltinDimension::End);
+        let effective_spawn = self.effective_default_spawn();
         let target = if from_end {
-            self.cold.default_spawn.dimension
+            effective_spawn.dimension
         } else {
             Java26BuiltinDimension::End.into()
         };
@@ -49,7 +50,7 @@ impl ServerWorld {
             }
         }
         let spawn = if from_end {
-            block_position(self.cold.default_spawn.position)
+            block_position(effective_spawn.position)
         } else {
             END_SPAWN_POINT
         };
@@ -75,12 +76,12 @@ impl ServerWorld {
             position,
             delta_movement: Vec3d::default(),
             y_rot: if from_end {
-                self.cold.default_spawn.rotation.y_rot
+                effective_spawn.rotation.y_rot
             } else {
                 90.0
             },
             x_rot: if from_end {
-                self.cold.default_spawn.rotation.x_rot
+                effective_spawn.rotation.x_rot
             } else {
                 0.0
             },

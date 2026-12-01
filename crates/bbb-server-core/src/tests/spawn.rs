@@ -424,3 +424,115 @@ fn spawn_save_only_projects_declared_and_served_dimension_borders() {
         vec![level_key(Java26BuiltinDimension::Overworld)]
     );
 }
+
+#[test]
+fn default_respawn_and_spawn_packet_adjust_to_moved_world_border_center() {
+    let mut candidate = restore_candidate_without_tickets(40, None, Vec::new());
+    candidate.world_borders.insert(
+        level_key(Java26BuiltinDimension::Overworld),
+        bbb_server_persistence::Java26WorldBorderSettings {
+            center_x: 100.0,
+            center_z: -80.0,
+            size: 10.0,
+            lerp_time: 0,
+            lerp_target: 10.0,
+            ..bbb_server_persistence::Java26WorldBorderSettings::default()
+        },
+    );
+    let mut world = ServerWorld::restore(ServerWorldConfig::default(), &candidate).unwrap();
+    world.set_test_default_spawn(
+        Java26BuiltinDimension::Overworld,
+        Vec3d {
+            x: 0.5,
+            y: 4.0,
+            z: 0.5,
+        },
+    );
+    world.set_test_respawn_radius(0);
+
+    let (sender, receiver) = mailbox();
+    enqueue(
+        &sender,
+        WorldCommand::Join {
+            client_information: Default::default(),
+            context: JoinContext::default(),
+            connection_id: ConnectionId(1),
+            profile: profile("alice", 1),
+        },
+    )
+    .unwrap();
+    let tick = world.tick(receiver.drain());
+    let min_y = world
+        .chunk_store_for_test(Java26BuiltinDimension::Overworld)
+        .min_y();
+    // PrepareSpawnTask.java:54 uses the saved spawn for initial join (forcing radius 1
+    // because the saved spawn is outside the border), while PlayerList.sendLevelInfo
+    // (:648) advertises the border-adjusted effective spawn.
+    let joined_pos = world.publication().players[0].position;
+    assert!((-1..=1).contains(&(joined_pos.x.floor() as i32)));
+    assert!((-1..=1).contains(&(joined_pos.z.floor() as i32)));
+    let join_spawn_packet = tick
+        .events
+        .iter()
+        .find_map(|event| match event {
+            WorldEvent::Send {
+                connection_id: ConnectionId(1),
+                packet: ClientboundPlayPacket::SetDefaultSpawnPosition(update),
+            } => Some(update),
+            _ => None,
+        })
+        .expect("join sends border-adjusted SetDefaultSpawnPosition");
+    assert_eq!(join_spawn_packet.pos, BlockPos { x: 100, y: min_y, z: -80 });
+
+    // Death respawn without a personal spawn point (TeleportTransition.createDefault)
+    // searches around the effective border center and then advertises its loaded surface Y.
+    world.set_player_health_for_test(ConnectionId(1), 0.0);
+    let respawn_tick = play(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        PlayServerbound::ClientCommand(ClientCommandAction::PerformRespawn),
+    );
+    let respawned_pos = respawn_tick
+        .events
+        .iter()
+        .find_map(|event| match event {
+            WorldEvent::Send {
+                connection_id: ConnectionId(1),
+                packet: ClientboundPlayPacket::PlayerPosition(update),
+            } => Some(update.position),
+            _ => None,
+        })
+        .expect("respawn teleports player to border-adjusted spawn");
+    assert!(
+        (95.0..105.0).contains(&respawned_pos.x) && (-85.0..-75.0).contains(&respawned_pos.z),
+        "respawn landed outside moved world border: {respawned_pos:?}"
+    );
+    assert_eq!(respawned_pos.x.floor() as i32, 100);
+    assert_eq!(respawned_pos.z.floor() as i32, -80);
+
+    let respawn_spawn_packet = respawn_tick
+        .events
+        .iter()
+        .find_map(|event| match event {
+            WorldEvent::Send {
+                connection_id: ConnectionId(1),
+                packet: ClientboundPlayPacket::SetDefaultSpawnPosition(update),
+            } => Some(update),
+            _ => None,
+        })
+        .expect("respawn sends border-adjusted SetDefaultSpawnPosition");
+    assert_eq!(respawn_spawn_packet.pos.x, 100);
+    assert_eq!(respawn_spawn_packet.pos.z, -80);
+    assert!(respawn_spawn_packet.pos.y > min_y);
+
+    // Persistence continues to save the raw spawn coordinate from level data.
+    let saved = world
+        .save_request(1_786_000_000_000, 100, RegionCompression::Zlib)
+        .unwrap();
+    assert_eq!(
+        saved.level_state.spawn,
+        Java26LevelSpawn::new("minecraft:overworld".to_string(), [0, 4, 0], 0.0, 0.0)
+    );
+}

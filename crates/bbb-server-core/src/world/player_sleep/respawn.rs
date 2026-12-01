@@ -61,7 +61,7 @@ impl ServerWorld {
             }
             missing = true;
         }
-        self.find_default_spawn()
+        self.find_effective_default_spawn()
             .map(|spawn| (spawn, missing))
             .map_err(Into::into)
     }
@@ -88,10 +88,11 @@ impl ServerWorld {
             {
                 Some(direction_property(state, "facing")?)
             } else {
+                // ServerPlayer.java:1056-1065; Level.java:361-364: out-of-height cells
+                // read as void air instead of an unavailable chunk.
                 let chunks = &self.level_by_id(dimension).chunks;
                 let free = |pos: BlockPos| {
-                    chunks
-                        .get_block_state(pos.x, pos.y, pos.z)
+                    stand_up::checked_state(chunks, pos)
                         .and_then(|state| possible_to_respawn_in(state, chunks.content_registry()))
                 };
                 return Some(

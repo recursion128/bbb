@@ -670,9 +670,10 @@ impl ServerWorld {
     /// lower corner of the live `default_spawn`, facing south, in its respawn
     /// dimension.
     pub(crate) fn live_console_origin(&self) -> CommandOrigin {
-        let pos = super::player_packets::block_position(self.cold.default_spawn.position);
-        let level = if self.has_level_id(&self.cold.default_spawn.dimension) {
-            self.level_key(self.cold.default_spawn.dimension).clone()
+        let effective_spawn = self.effective_default_spawn();
+        let pos = super::player_packets::block_position(effective_spawn.position);
+        let level = if self.has_level_id(&effective_spawn.dimension) {
+            self.level_key(effective_spawn.dimension).clone()
         } else {
             Self::CONSOLE_LEVEL.into()
         };

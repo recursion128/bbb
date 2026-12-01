@@ -1188,7 +1188,9 @@ impl ServerWorld {
                 z: chunk.1,
                 chunk_data: LevelChunkData {
                     heightmaps: packet_data.heightmaps,
-                    section_data: column.encode_section_data(),
+                    section_data: column.encode_section_data_with_block_state_count(
+                        chunks.content_registry().total_block_state_count(),
+                    ),
                     block_entities: chunks
                         .block_entities()
                         .chunk(chunk)

@@ -379,11 +379,12 @@ impl ServerWorld {
                 facts
             }
         };
+        let effective_spawn = self.effective_default_spawn();
         let default_spawn = (
-            self.cold.default_spawn.dimension,
+            effective_spawn.dimension,
             Vec3d {
-                y: self.cold.default_spawn.position.y + 0.5,
-                ..self.cold.default_spawn.position
+                y: effective_spawn.position.y + 0.5,
+                ..effective_spawn.position
             },
         );
         let level = self

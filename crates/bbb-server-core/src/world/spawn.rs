@@ -83,8 +83,59 @@ pub(super) fn flat_chunks(
 }
 
 impl ServerWorld {
+    /// `MinecraftServer.updateEffectiveRespawnData` (`MinecraftServer.java:1148-1152`)
+    /// and `Level.getWorldBorderAdjustedRespawnData` (`Level.java:747-755`).
+    pub(super) fn effective_default_spawn(&self) -> WorldSpawn {
+        let mut spawn = self.cold.default_spawn.clone();
+        let Some(level) = self.level_if_present_by_id(&spawn.dimension) else {
+            return spawn;
+        };
+        let pos = BlockPos {
+            x: spawn.position.x.floor() as i32,
+            y: spawn.position.y.floor() as i32,
+            z: spawn.position.z.floor() as i32,
+        };
+        if level.world_border.contains_block_at(pos, self.game_time()) {
+            return spawn;
+        }
+        let center_x = level.world_border.center_x().floor() as i32;
+        let center_z = level.world_border.center_z().floor() as i32;
+        // Level.getHeight (`Level.java:340-352`): first available MOTION_BLOCKING Y
+        // when the center column is loaded, otherwise minY.
+        let y = level
+            .chunks
+            .final_heightmap_first_available(
+                center_x.div_euclid(16),
+                center_z.div_euclid(16),
+                VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+                center_x.rem_euclid(16),
+                center_z.rem_euclid(16),
+            )
+            .unwrap_or_else(|| level.chunks.min_y());
+        spawn.position = bottom_center(BlockPos {
+            x: center_x,
+            y,
+            z: center_z,
+        });
+        spawn
+    }
+
+    /// `PrepareSpawnTask.start` (`PrepareSpawnTask.java:54-61`): initial join
+    /// searches around the saved world spawn.
     pub(super) fn find_default_spawn(&mut self) -> SaveResult<WorldSpawn> {
-        let spawn = self.search_default_spawn()?;
+        self.find_default_spawn_from(self.cold.default_spawn.clone())
+    }
+
+    /// `TeleportTransition.createDefault` / `missingRespawnBlock`
+    /// (`TeleportTransition.java:61-95`): default respawns search around the
+    /// live border-adjusted effective spawn.
+    pub(super) fn find_effective_default_spawn(&mut self) -> SaveResult<WorldSpawn> {
+        let suggestion = self.effective_default_spawn();
+        self.find_default_spawn_from(suggestion)
+    }
+
+    fn find_default_spawn_from(&mut self, suggestion: WorldSpawn) -> SaveResult<WorldSpawn> {
+        let spawn = self.search_default_spawn(suggestion)?;
         // Whoever searches after startup has read the area it kept.
         for level in self.levels.values_mut() {
             level.chunk_lifecycle.resident_spawn_column = None;
@@ -93,8 +144,7 @@ impl ServerWorld {
     }
 
     /// `PlayerSpawnFinder.findSpawn` (`PlayerSpawnFinder.java:50-85`).
-    fn search_default_spawn(&mut self) -> SaveResult<WorldSpawn> {
-        let suggestion = self.cold.default_spawn.clone();
+    fn search_default_spawn(&mut self, suggestion: WorldSpawn) -> SaveResult<WorldSpawn> {
         self.level_mut_by_id(&suggestion.dimension)
             .chunks
             .flush_live_relights()?;

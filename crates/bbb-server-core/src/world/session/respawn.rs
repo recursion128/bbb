@@ -26,7 +26,6 @@ impl ServerWorld {
             }
         }
         let player = self.levels.player_at(connection_id);
-        let entity_id = player.entity_id();
         let game_type = player.game_type;
         let player_respawn = player.cold.respawn.clone();
         let player_dimension = player.dimension;
@@ -78,21 +77,11 @@ impl ServerWorld {
             self.trigger_player_on_death_effects(connection_id, events);
         }
         self.maps.remove_player(connection_id);
-        self.waypoint_remove_player(connection_id, events);
-
-        // `:387-388`. The tracking view goes to `ChunkTrackingView.EMPTY`
-        // (ChunkMap.java:1056), which tells the client to forget every column
-        // it was holding, and the avatar is unpaired from every tracker.
-        self.apply_chunk_tracking_view(connection_id, None, events);
-        self.remove_player_entity_tracking(
-            &player_dimension,
-            connection_id,
-            entity_id,
-            true,
-            events,
-        );
-        self.remove_level_player(&player_dimension, connection_id);
-        self.update_sleeping_player_list(&player_dimension, events);
+        // `PlayerList.java:387-388`: `removePlayerImmediately` runs `Entity.setRemoved`
+        // (`Entity.java:3852-3861`, stopping any ride before tracking teardown),
+        // clears the chunk view to `ChunkTrackingView.EMPTY`, unpairs entity and
+        // waypoint tracking, and drops the avatar from the level player list.
+        self.remove_player_avatar(connection_id, events);
 
         let now = self.tick;
         let teleport_id = self.next_teleport_id;
@@ -227,8 +216,11 @@ impl ServerWorld {
             player.hurt_marked = false;
             player.cold.last_equipment_items.clear();
             // The new Player starts at Entity's field default; `restoreFrom`
-            // does not copy the old Player's counter.
+            // does not copy the old Player's counter or vehicle state.
             player.boarding_cooldown = 0;
+            player.cold.last_vehicle = None;
+            player.cold.client_vehicle_is_floating = false;
+            player.cold.above_ground_vehicle_tick_count = 0;
             player.cold.destroy = DestroyProgress::default();
             player.inventory.suspend_menu_synchronizer();
             // `:424` re-marks the health, which `ServerPlayer.doTick`

@@ -270,3 +270,51 @@ fn known_movement_vehicle_sync_and_tick_keep_client_value_and_riding_stat() {
     world.tick(Vec::new());
     assert_eq!(world.levels[ALICE].known_movement, RAW);
 }
+
+#[test]
+fn immediate_respawn_detaches_player_from_vehicle_before_next_vehicle_tick() {
+    let mut world = world();
+    let boat = boat(&mut world, VANILLA_ENTITY_TYPE_OAK_BOAT_ID);
+    mount(&mut world, ALICE, boat);
+    let dimension = world.levels[ALICE].dimension;
+    let player_entity_id = world.levels[ALICE].entity_id();
+
+    // Place the boat far from default spawn so a stale vehicle sync is unmistakable.
+    let boat_pos = Vec3d {
+        x: 64.5,
+        y: 70.0,
+        z: 64.5,
+    };
+    entities(&mut world)
+        .get_mut(boat)
+        .unwrap()
+        .set_pos(boat_pos);
+    world.sync_external_players_after_vehicle_tick(&dimension, boat, &mut Vec::new());
+    world.levels[ALICE].cold.last_vehicle = Some(boat);
+    world.levels[ALICE].damage.health = 0.0;
+    assert!(!world.levels[ALICE].avatar_removed);
+
+    let mut respawn_events = Vec::new();
+    world.perform_respawn(ALICE, &mut respawn_events);
+    let respawn_pos = world.levels[ALICE].position();
+    assert_eq!(
+        world
+            .level(Java26BuiltinDimension::Overworld)
+            .entities
+            .external_player_vehicle(player_entity_id),
+        None
+    );
+    assert_eq!(world.levels[ALICE].cold.last_vehicle, None);
+    assert!((respawn_pos.x - boat_pos.x).abs() > 10.0);
+
+    // Moving and ticking the old boat must not pull the respawned player back.
+    entities(&mut world)
+        .get_mut(boat)
+        .unwrap()
+        .set_pos(Vec3d {
+            x: boat_pos.x + 1.0,
+            ..boat_pos
+        });
+    world.sync_external_players_after_vehicle_tick(&dimension, boat, &mut Vec::new());
+    assert_eq!(world.levels[ALICE].position(), respawn_pos);
+}

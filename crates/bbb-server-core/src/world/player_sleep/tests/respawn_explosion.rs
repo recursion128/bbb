@@ -418,3 +418,28 @@ fn forced_respawn_lands_on_plates_signs_and_banners() {
     let (_, missing) = r.world.resolve_sleep_respawn(Some(&config), false).unwrap();
     assert!(missing);
 }
+
+#[test]
+fn forced_respawn_at_build_height_ceiling_treats_above_as_void_air() {
+    let mut r = runtime("always", 1);
+    let chunks = &r.world.level(DIM).chunks;
+    let max_y = chunks.min_y() + (chunks.section_count() as i32) * 16 - 1;
+    let pos = BlockPos {
+        x: 4,
+        y: max_y,
+        z: 4,
+    };
+    let config = PlayerRespawnConfig {
+        dimension: DIM.into(),
+        pos,
+        yaw: 45.0,
+        pitch: 10.0,
+        forced: true,
+    };
+    let (spawn, missing) = r.world.resolve_sleep_respawn(Some(&config), false).unwrap();
+    assert!(!missing);
+    assert_eq!(spawn.dimension, r.world.require_level_id(&config.dimension));
+    assert_eq!(spawn.position.y, f64::from(max_y) + 0.1);
+    assert_eq!(spawn.rotation.y_rot, 45.0);
+    assert_eq!(spawn.rotation.x_rot, 10.0);
+}

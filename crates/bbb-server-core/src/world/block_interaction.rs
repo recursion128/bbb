@@ -43,20 +43,13 @@ impl ServerWorld {
         &self,
         dimension: &LevelId,
     ) -> BlockInteractionPolicy {
-        let mut spawn_position = block_position(self.cold.default_spawn.position);
-        // MinecraftServer.java:1148-1151; Level.java:747-755. Protection only reads X/Z.
-        if let Some(level) = self.level_if_present_by_id(&self.cold.default_spawn.dimension) {
-            let border = level.world_border;
-            if !border.contains_block_at(spawn_position, self.game_time()) {
-                spawn_position.x = border.center_x().floor() as i32;
-                spawn_position.z = border.center_z().floor() as i32;
-            }
-        }
+        let effective_spawn = self.effective_default_spawn();
+        let spawn_position = block_position(effective_spawn.position);
         BlockInteractionPolicy {
             operators: self.admin.lists().operators.keys().copied().collect(),
             spawn_protection_radius: self.admin.settings().spawn_protection_radius,
             dimension: *dimension,
-            spawn_dimension: self.cold.default_spawn.dimension,
+            spawn_dimension: effective_spawn.dimension,
             spawn_position,
         }
     }
