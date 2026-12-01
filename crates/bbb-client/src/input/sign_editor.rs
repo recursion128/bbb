@@ -11,6 +11,7 @@ pub(crate) struct SignEditorInputState {
     pub(super) pos: ProtocolBlockPos,
     pub(super) is_front_text: bool,
     pub(super) lines: [String; 4],
+    pub(super) last_synced_lines: [String; 4],
     pub(super) line: usize,
     /// `TextFieldHelper` positions in UTF-16 units of the active line.
     pub(super) cursor: usize,
@@ -39,6 +40,29 @@ impl ClientInputState {
         self.screen.sign_editor().is_some()
     }
 
+    /// Projects any edited sign lines onto the local `WorldStore` sign block
+    /// entity (`AbstractSignEditScreen.java:225-229`) so world sign rendering
+    /// reflects edits immediately without waiting for server echo.
+    pub(crate) fn sync_sign_editor_edits_to_world(&mut self, world: &mut WorldStore) -> bool {
+        let Some(editor) = self.screen.sign_editor_mut() else {
+            return false;
+        };
+        let mut synced = false;
+        for index in 0..editor.lines.len() {
+            if editor.lines[index] != editor.last_synced_lines[index] {
+                world.apply_local_sign_text_edit(
+                    editor.pos,
+                    editor.is_front_text,
+                    index,
+                    editor.lines[index].clone(),
+                );
+                editor.last_synced_lines[index] = editor.lines[index].clone();
+                synced = true;
+            }
+        }
+        synced
+    }
+
     /// Vanilla's per-tick sign-presence/player-range lifetime guard
     /// (`AbstractSignEditScreen.tick`).
     pub(crate) fn sync_sign_editor(
@@ -47,6 +71,7 @@ impl ClientInputState {
         counters: &mut NetCounters,
         net_commands: &Option<mpsc::Sender<NetCommand>>,
     ) -> bool {
+        self.sync_sign_editor_edits_to_world(world);
         let invalid = self
             .screen
             .sign_editor()
@@ -223,10 +248,12 @@ pub(super) fn sign_editor_input_state(
         .clone();
     let cursor = lines[0].encode_utf16().count();
     let pos = request.pos;
+    let last_synced_lines = lines.clone();
     SignEditorInputState {
         pos,
         is_front_text: request.is_front_text,
         lines,
+        last_synced_lines,
         line: 0,
         cursor,
         selection: cursor,
@@ -344,4 +371,137 @@ pub(super) fn sanitize_sign_clipboard_text(text: &str) -> String {
         }
     }
     sanitized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbb_client_world::{
+        BlockEntityRecord, BlockPos, ChunkColumn, ChunkPos, ChunkSection, ChunkState, LightData,
+        SignBlockEntityTextState, SignTextDyeColor, SignTextSideState,
+    };
+    use bbb_protocol::{
+        block_entity_types::VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID,
+        packets::{OpenSignEditor, SignUpdate},
+        StyledTextRun,
+    };
+
+    #[test]
+    fn sign_editor_edits_project_to_local_world_sign_before_server_echo() {
+        let mut world = WorldStore::with_dimension(bbb_client_world::WorldDimension {
+            min_y: 0,
+            height: 16,
+        });
+        let pos = BlockPos { x: 2, y: 4, z: 3 };
+        let initial_sign_text = SignBlockEntityTextState {
+            front: SignTextSideState {
+                lines: [
+                    vec![StyledTextRun {
+                        text: "Old".to_string(),
+                        style: bbb_protocol::ComponentStyle::default(),
+                    }],
+                    vec![StyledTextRun {
+                        text: "Keep".to_string(),
+                        style: bbb_protocol::ComponentStyle::default(),
+                    }],
+                    Vec::new(),
+                    Vec::new(),
+                ],
+                color: SignTextDyeColor::Blue,
+                has_glowing_text: true,
+                ..SignTextSideState::default()
+            },
+            back: SignTextSideState::default(),
+            is_waxed: false,
+        };
+        let record = BlockEntityRecord::empty(2, 4, 3, VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID)
+            .with_payload(bbb_client_world::BlockEntityPayload::SignText(Box::new(
+                initial_sign_text,
+            )));
+        let oak_sign_id = world
+            .registries()
+            .block_state_id_by_name_and_properties(
+                "minecraft:oak_sign",
+                &std::collections::BTreeMap::from([
+                    ("rotation".to_string(), "0".to_string()),
+                    ("waterlogged".to_string(), "false".to_string()),
+                ]),
+            )
+            .expect("oak sign state id");
+        world.insert_decoded_chunk(ChunkColumn {
+            pos: ChunkPos { x: 0, z: 0 },
+            state: ChunkState::Decoded,
+            heightmaps: Vec::new(),
+            sections: vec![std::sync::Arc::new(ChunkSection {
+                non_empty_block_count: 0,
+                fluid_count: 0,
+                block_states: bbb_client_world::PalettedContainerData {
+                    domain: bbb_client_world::PaletteDomain::BlockStates,
+                    bits_per_entry: 0,
+                    palette_kind: bbb_client_world::PaletteKind::SingleValue,
+                    palette_global_ids: vec![bbb_client_world::vanilla_air_block_state_id()],
+                    packed_data: Vec::new(),
+                    entry_count: 4096,
+                },
+                biomes: bbb_client_world::PalettedContainerData {
+                    domain: bbb_client_world::PaletteDomain::Biomes,
+                    bits_per_entry: 0,
+                    palette_kind: bbb_client_world::PaletteKind::SingleValue,
+                    palette_global_ids: vec![0],
+                    packed_data: Vec::new(),
+                    entry_count: 64,
+                },
+            })],
+            block_entities: std::sync::Arc::new(vec![record]),
+            light: LightData::default(),
+        });
+        assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+            pos,
+            block_state_id: oak_sign_id,
+        }));
+
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let commands = Some(tx);
+        world.apply_open_sign_editor(OpenSignEditor {
+            pos,
+            is_front_text: true,
+        });
+        input.apply_screen_requests(&mut world, &mut counters, &commands);
+        assert!(input.sign_editor_is_open());
+
+        let revision_before = world.stable_block_entity_render_revision();
+        assert!(handle_sign_editor_text(
+            &mut input,
+            "!",
+            &FallbackTextMeasurer,
+        ));
+        assert!(input.sync_sign_editor_edits_to_world(&mut world));
+        assert_ne!(
+            world.stable_block_entity_render_revision(),
+            revision_before
+        );
+
+        submit_sign_editor(&mut input, &mut counters, &commands);
+        assert!(!input.sign_editor_is_open());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(NetCommand::SignUpdate(SignUpdate { lines, .. })) if lines[0] == "Old!" && lines[1] == "Keep"
+        ));
+
+        let sign_state = world.sign_text_state_at(pos).expect("local sign text");
+        assert_eq!(sign_state.front.plain_lines(), ["Old!", "Keep", "", ""]);
+        assert_eq!(sign_state.front.color, SignTextDyeColor::Blue);
+        assert!(sign_state.front.has_glowing_text);
+        let sources = world.sign_model_source_states();
+        let source = sources
+            .iter()
+            .find(|source| source.pos == pos)
+            .expect("sign model source");
+        assert_eq!(
+            source.front.as_ref().unwrap().plain_lines(),
+            ["Old!", "Keep", "", ""]
+        );
+    }
 }

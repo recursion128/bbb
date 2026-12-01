@@ -441,8 +441,21 @@ impl ClientInputState {
                     screen.sync_input_with_layout(measurer);
                 }
             }
-            Some(BookClickTarget::PreviousPage) => screen.turn_page(-1, measurer),
-            Some(BookClickTarget::NextPage) => screen.turn_page(1, measurer),
+            // `PageButton.java:41-45`, `BookEditScreen.java:90-91`,
+            // `BookViewScreen.java:58-69`: held book page buttons play
+            // `item.book.page_turn` locally; lectern books stay server-driven.
+            Some(BookClickTarget::PreviousPage) => {
+                screen.turn_page(-1, measurer);
+                world.record_local_interaction_sound_action(
+                    bbb_client_world::LocalInteractionSoundAction::BookPageTurn,
+                );
+            }
+            Some(BookClickTarget::NextPage) => {
+                screen.turn_page(1, measurer);
+                world.record_local_interaction_sound_action(
+                    bbb_client_world::LocalInteractionSoundAction::BookPageTurn,
+                );
+            }
             Some(BookClickTarget::EditText) | Some(BookClickTarget::SignTitle) => {
                 screen.seek_cursor_to_point(cursor_position, surface_size, false, measurer);
                 if let Some(input) = &mut screen.input {

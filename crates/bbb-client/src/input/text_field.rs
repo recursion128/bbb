@@ -9,7 +9,7 @@ use super::DebugClipboard;
 mod multiline;
 pub(crate) use multiline::{MultilineTextField, TextLineFont};
 
-/// `EditBox.maxLength` default (EditBox.java:41).
+/// `EditBox.maxLength` default (EditBox.java:40).
 const DEFAULT_MAX_LENGTH: usize = 32;
 /// `TextCursorUtils.CURSOR_BLINK_INTERVAL_MS`.
 const CURSOR_BLINK_INTERVAL_MS: u64 = 300;

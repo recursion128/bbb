@@ -725,6 +725,12 @@ impl WorldStore {
         Some(self.record_positioned_sound(state))
     }
 
+    /// Queues a UI-triggered local interaction sound (such as a held book
+    /// `PageButton` turn) onto the shared local interaction sound queue.
+    pub fn record_local_interaction_sound_action(&mut self, action: LocalInteractionSoundAction) {
+        self.queue_local_interaction_sound_action(action);
+    }
+
     /// Resolves a client-predicted interaction into its local sound event.
     pub fn apply_local_interaction_sound_action(
         &mut self,
@@ -772,6 +778,12 @@ impl WorldStore {
             LocalInteractionSoundAction::StonecutterSelectRecipe => {
                 return Some(LocalInteractionSoundEffect::Local(self.record_local_sound(
                     ui_sound_state("minecraft:ui.stonecutter.select_recipe", 0.25, 1.0),
+                )));
+            }
+            // `PageButton.java:41-45`, `SimpleSoundInstance.java:18-20`.
+            LocalInteractionSoundAction::BookPageTurn => {
+                return Some(LocalInteractionSoundEffect::Local(self.record_local_sound(
+                    ui_sound_state("minecraft:item.book.page_turn", 0.25, 1.0),
                 )));
             }
             LocalInteractionSoundAction::CrafterSlotStateChanged { enabled } => {

@@ -607,6 +607,35 @@ impl SimulationInputRuntime {
                 || context.world.level_load().screen_is_up()
                 || self.code_of_conduct_overlay.is_visible(context.world);
             self.apply_command(command, context, &mut completion);
+            context.input.apply_pending_pause_screen_actions(
+                context.world,
+                context.net_counters,
+                context.net_commands,
+            );
+            let pause_links = context.input.take_pause_screen_link_requests();
+            if !pause_links.is_empty() {
+                let queued_effects = RefCell::new(Vec::new());
+                for request in pause_links {
+                    let url = match request {
+                        PauseScreenLinkRequest::SendFeedback { url }
+                        | PauseScreenLinkRequest::ReportBugs { url } => url,
+                    };
+                    context.input.open_chat_url(url.into());
+                }
+                collect_dialog_open_uri_effects(context.input, &queued_effects);
+                flush_platform_effects(&queued_effects, context.platform);
+            }
+            context
+                .input
+                .sync_sign_editor_edits_to_world(context.world);
+            flush_local_interaction_sound_actions(
+                context.world,
+                context.level_random,
+                context.audio_events,
+            );
+            if context.input.pause_screen_disconnect_requested() {
+                self.request_local_disconnect(context.net_commands);
+            }
             if context
                 .input
                 .pause_screen_disconnect_requested_or_local_disconnect()

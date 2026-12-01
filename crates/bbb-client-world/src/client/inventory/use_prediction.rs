@@ -202,6 +202,7 @@ pub enum LocalInteractionSoundAction {
     },
     LoomSelectPattern,
     StonecutterSelectRecipe,
+    BookPageTurn,
     CrafterSlotStateChanged {
         enabled: bool,
     },

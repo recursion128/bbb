@@ -663,13 +663,26 @@ impl ClientInputState {
                 if action != expected {
                     return;
                 }
-                match action {
-                    HudSocialInteractionsPlayerAction::Hide => {
-                        world.hide_social_player(profile_id);
-                    }
-                    HudSocialInteractionsPlayerAction::Show => {
-                        world.show_social_player(profile_id);
-                    }
+                let player_name = player.profile.name.clone();
+                let (changed, confirmation_key) = match action {
+                    HudSocialInteractionsPlayerAction::Hide => (
+                        world.hide_social_player(profile_id),
+                        "gui.socialInteractions.hidden_in_chat",
+                    ),
+                    HudSocialInteractionsPlayerAction::Show => (
+                        world.show_social_player(profile_id),
+                        "gui.socialInteractions.shown_in_chat",
+                    ),
+                };
+                // `PlayerEntry.java:125-139`, `PlayerEntry.java:249-253`:
+                // add a client system confirmation message and narrate it
+                // immediately via `Narrator.saySystemNow`.
+                if changed {
+                    world.push_translatable_client_system_chat_message_with_arguments(
+                        confirmation_key,
+                        &[player_name.as_str()],
+                        bbb_client_world::ChatNarrationKind::SystemNow,
+                    );
                 }
                 let hidden = world.social_player_is_hidden(profile_id);
                 let state = self.screen.social_mut().expect("active social screen");
@@ -1267,5 +1280,94 @@ mod tests {
             list_order: 0,
             chat_session: None,
         }
+    }
+
+    #[test]
+    fn hiding_and_showing_player_pushes_client_system_chat_and_system_now_narration() {
+        let mut world = WorldStore::new();
+        let local_id = Uuid::from_u128(0x11111111111111111111111111111111);
+        let ada_id = Uuid::from_u128(0x22222222222222222222222222222222);
+        world.set_local_player_profile_id(local_id);
+        world.apply_player_info_update(PlayerInfoUpdate {
+            actions: vec![PlayerInfoAction::AddPlayer],
+            entries: vec![
+                player_info_entry(local_id, "Local"),
+                player_info_entry(ada_id, "Ada"),
+            ],
+        });
+
+        let mut input = ClientInputState::new(true);
+        open_social(&mut input, &mut world);
+        let generation = input.social_interactions_runtime().unwrap().generation;
+
+        click_focus(
+            &mut input,
+            &mut world,
+            generation,
+            HudSocialInteractionsFocus::Player {
+                profile_id: *ada_id.as_bytes(),
+                action: HudSocialInteractionsPlayerAction::Hide,
+            },
+        );
+        assert!(world.social_player_is_hidden(ada_id));
+        let narrations = world.take_pending_chat_narrations();
+        assert_eq!(narrations.len(), 1);
+        assert_eq!(
+            narrations[0].kind,
+            bbb_client_world::ChatNarrationKind::SystemNow
+        );
+        assert_eq!(
+            narrations[0].content_component,
+            Some(NbtSummaryValue::Compound(vec![
+                NbtSummaryEntry {
+                    name: "translate".into(),
+                    value: NbtSummaryValue::string("gui.socialInteractions.hidden_in_chat"),
+                },
+                NbtSummaryEntry {
+                    name: "with".into(),
+                    value: NbtSummaryValue::List(vec![NbtSummaryValue::string("Ada")]),
+                },
+            ]))
+        );
+        assert!(world.client_chat().messages.iter().any(|msg| {
+            msg.kind == bbb_client_world::ChatMessageKind::ClientSystem
+                && msg.content_translation_key.as_deref()
+                    == Some("gui.socialInteractions.hidden_in_chat")
+        }));
+
+        click_focus(
+            &mut input,
+            &mut world,
+            generation,
+            HudSocialInteractionsFocus::Player {
+                profile_id: *ada_id.as_bytes(),
+                action: HudSocialInteractionsPlayerAction::Show,
+            },
+        );
+        assert!(!world.social_player_is_hidden(ada_id));
+        let narrations = world.take_pending_chat_narrations();
+        assert_eq!(narrations.len(), 1);
+        assert_eq!(
+            narrations[0].kind,
+            bbb_client_world::ChatNarrationKind::SystemNow
+        );
+        assert_eq!(
+            narrations[0].content_component,
+            Some(NbtSummaryValue::Compound(vec![
+                NbtSummaryEntry {
+                    name: "translate".into(),
+                    value: NbtSummaryValue::string("gui.socialInteractions.shown_in_chat"),
+                },
+                NbtSummaryEntry {
+                    name: "with".into(),
+                    value: NbtSummaryValue::List(vec![NbtSummaryValue::string("Ada")]),
+                },
+            ]))
+        );
+        assert!(world.client_chat().messages.iter().any(|msg| {
+            msg.kind == bbb_client_world::ChatMessageKind::ClientSystem
+                && msg.content_translation_key.as_deref()
+                    == Some("gui.socialInteractions.shown_in_chat")
+        }));
     }
 }

@@ -6,14 +6,17 @@
 
 use winit::dpi::PhysicalSize;
 
+use crate::hud::gui_atlas::GuiSprites;
+
 use super::{
     absolute_hud_rect, hud_coded_string_runs, hud_component_runs_width, hud_font_runs_width,
-    hud_wrap_chat_runs_with_interactions, push_hud_component_screen_text_draw,
+    hud_rich_tooltip_lines, hud_wrap_chat_runs_with_interactions,
+    push_hud_component_screen_text_draw, push_hud_component_tooltip,
     push_hud_debug_options_button, push_hud_draw, push_hud_draw_with_uv_and_tint,
-    push_hud_fill_gradient, push_hud_screen_text_draw, HudComponentScreenTextDraw,
-    HudComponentTextRun, HudDebugOptionsButtonSprites, HudDrawCommand, HudFontGlyphBook,
-    HudFontGlyphMap, HudObfuscatedGlyphPool, HudScreenTextDraw, HudSpriteGpu, HudStyledTextRun,
-    HudTextStyle, HudUvRect, HudVertex, HUD_TINT_WHITE,
+    push_hud_fill_gradient, push_hud_screen_text_draw, sanitize_hud_rich_tooltip,
+    HudComponentScreenTextDraw, HudComponentTextRun, HudDebugOptionsButtonSprites, HudDrawCommand,
+    HudFontGlyphBook, HudFontGlyphMap, HudObfuscatedGlyphPool, HudRichTooltip, HudScreenTextDraw,
+    HudSpriteGpu, HudStyledTextRun, HudTextStyle, HudUvRect, HudVertex, HUD_TINT_WHITE,
 };
 
 const MAIN_BUTTON_WIDTH: i32 = 200;
@@ -68,6 +71,10 @@ pub struct HudDeathMainScreen {
     /// Canonical component-run index for each visual cause run. Non-links are
     /// `None`; native input revalidates every `Some` index before acting.
     pub cause_link_run_indices: Vec<Option<u16>>,
+    /// Hover tooltip for each visual cause run (`DeathScreen.java:116-127`).
+    pub cause_tooltips: Vec<Option<HudRichTooltip>>,
+    pub cursor_position: Option<(i32, i32)>,
+    pub advanced_item_tooltips: bool,
     pub score_runs: Vec<HudComponentTextRun>,
     pub respawn_label: String,
     pub title_screen_label: String,
@@ -154,6 +161,11 @@ pub(super) fn sanitize_hud_death_screen(screen: HudDeathScreen) -> Option<HudDea
             screen
                 .cause_link_run_indices
                 .resize(screen.cause_runs.len(), None);
+            screen.cause_tooltips.truncate(screen.cause_runs.len());
+            for tooltip in &mut screen.cause_tooltips {
+                *tooltip = tooltip.take().and_then(sanitize_hud_rich_tooltip);
+            }
+            screen.cause_tooltips.resize(screen.cause_runs.len(), None);
             sanitize_component_runs(&mut screen.score_runs);
             sanitize_string(&mut screen.respawn_label);
             sanitize_string(&mut screen.title_screen_label);
@@ -289,30 +301,52 @@ pub(super) fn hud_death_screen_hit_target_at(
     Some(HudDeathScreenHitTarget { generation, kind })
 }
 
+fn cause_run_index_at(
+    screen: &HudDeathMainScreen,
+    fonts: &HudFontGlyphBook,
+    surface_size: PhysicalSize<u32>,
+    position: (f64, f64),
+) -> Option<usize> {
+    if position.1 < f64::from(CAUSE_Y) || position.1 >= f64::from(CAUSE_Y + 9.0) {
+        return None;
+    }
+    let total_width = hud_component_runs_width(&screen.cause_runs, fonts)?;
+    let mut x = surface_size.width.max(1) as f64 * 0.5 - f64::from(total_width) * 0.5;
+    for (index, run) in screen.cause_runs.iter().enumerate() {
+        let width = hud_component_runs_width(std::slice::from_ref(run), fonts)?;
+        let next_x = x + f64::from(width);
+        if position.0 >= x && position.0 < next_x {
+            return Some(index);
+        }
+        x = next_x;
+    }
+    None
+}
+
 fn cause_link_at(
     screen: &HudDeathMainScreen,
     fonts: &HudFontGlyphBook,
     surface_size: PhysicalSize<u32>,
     position: (f64, f64),
 ) -> Option<u16> {
-    if position.1 < f64::from(CAUSE_Y) || position.1 >= f64::from(CAUSE_Y + 9.0) {
-        return None;
-    }
-    let total_width = hud_component_runs_width(&screen.cause_runs, fonts)?;
-    let mut x = surface_size.width.max(1) as f64 * 0.5 - f64::from(total_width) * 0.5;
-    for (run, run_index) in screen
-        .cause_runs
-        .iter()
-        .zip(screen.cause_link_run_indices.iter().copied())
-    {
-        let width = hud_component_runs_width(std::slice::from_ref(run), fonts)?;
-        let next_x = x + f64::from(width);
-        if position.0 >= x && position.0 < next_x {
-            return run_index;
-        }
-        x = next_x;
-    }
-    None
+    let index = cause_run_index_at(screen, fonts, surface_size, position)?;
+    screen.cause_link_run_indices.get(index).copied().flatten()
+}
+
+fn cause_tooltip_at<'a>(
+    screen: &'a HudDeathMainScreen,
+    fonts: &HudFontGlyphBook,
+    surface_size: PhysicalSize<u32>,
+    position: (f64, f64),
+) -> Option<&'a HudRichTooltip> {
+    let index = cause_run_index_at(screen, fonts, surface_size, position)?;
+    screen
+        .cause_tooltips
+        .get(index)
+        .and_then(Option::as_ref)
+        .filter(|tooltip| {
+            !hud_rich_tooltip_lines(tooltip, screen.advanced_item_tooltips).is_empty()
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,6 +356,9 @@ pub(super) fn push_hud_death_screen<'a>(
     white_pixel: &'a HudSpriteGpu,
     inworld_menu_background: Option<&'a HudSpriteGpu>,
     button_sprites: HudDebugOptionsButtonSprites<'a>,
+    tooltip_background: Option<&'a HudSpriteGpu>,
+    tooltip_frame: Option<&'a HudSpriteGpu>,
+    gui_sprites: &'a GuiSprites,
     font_atlas: Option<&'a HudSpriteGpu>,
     fonts: &HudFontGlyphBook,
     obfuscated_pool: &HudObfuscatedGlyphPool,
@@ -353,6 +390,9 @@ pub(super) fn push_hud_death_screen<'a>(
             commands,
             white_pixel,
             button_sprites,
+            tooltip_background,
+            tooltip_frame,
+            gui_sprites,
             font_atlas,
             fonts,
             glyphs,
@@ -458,6 +498,9 @@ fn push_main<'a>(
     commands: &mut Vec<HudDrawCommand<'a>>,
     white_pixel: &'a HudSpriteGpu,
     button_sprites: HudDebugOptionsButtonSprites<'a>,
+    tooltip_background: Option<&'a HudSpriteGpu>,
+    tooltip_frame: Option<&'a HudSpriteGpu>,
+    gui_sprites: &'a GuiSprites,
     font_atlas: &'a HudSpriteGpu,
     fonts: &HudFontGlyphBook,
     glyphs: &HudFontGlyphMap,
@@ -532,6 +575,28 @@ fn push_main<'a>(
             screen.buttons_active,
             screen.hovered == Some(button) || screen.focused == button,
         );
+    }
+    if let Some((x, y)) = screen.cursor_position {
+        if let Some(tooltip) =
+            cause_tooltip_at(screen, fonts, surface_size, (f64::from(x), f64::from(y)))
+        {
+            push_hud_component_tooltip(
+                vertices,
+                commands,
+                white_pixel,
+                tooltip_background,
+                tooltip_frame,
+                gui_sprites,
+                font_atlas,
+                fonts,
+                frame_index,
+                surface_size,
+                tooltip,
+                screen.advanced_item_tooltips,
+                x,
+                y,
+            );
+        }
     }
 }
 
@@ -1049,6 +1114,9 @@ mod tests {
                 HudComponentTextRun::plain("here"),
             ],
             cause_link_run_indices: vec![None, Some(4)],
+            cause_tooltips: vec![None, None],
+            cursor_position: None,
+            advanced_item_tooltips: false,
             score_runs: vec![HudComponentTextRun::plain("Score: 9")],
             respawn_label: "Respawn".to_string(),
             title_screen_label: "Title Screen".to_string(),
@@ -1230,5 +1298,46 @@ mod tests {
                 Some(18)
             );
         }
+    }
+
+    #[test]
+    fn cause_hover_tooltip_hits_matching_run_and_sanitizes() {
+        let size = PhysicalSize::new(320, 240);
+        let fonts = HudFontGlyphBook::from(glyphs_for("fell here"));
+        let tooltip = HudRichTooltip {
+            style: None,
+            lines: vec![super::super::HudRichTooltipLine::plain("Sharp Blade")],
+            advanced_lines: None,
+            wrap_text: false,
+        };
+        let screen = HudDeathMainScreen {
+            generation: 7,
+            title: "You Died!".to_string(),
+            cause_runs: vec![
+                HudComponentTextRun::plain("fell "),
+                HudComponentTextRun::plain("here"),
+            ],
+            cause_link_run_indices: vec![None, None],
+            cause_tooltips: vec![None, Some(tooltip.clone())],
+            cursor_position: Some((170, 86)),
+            advanced_item_tooltips: false,
+            score_runs: vec![HudComponentTextRun::plain("Score: 9")],
+            respawn_label: "Respawn".to_string(),
+            title_screen_label: "Title Screen".to_string(),
+            buttons_active: true,
+            focused: HudDeathScreenButton::Respawn,
+            hovered: None,
+        };
+        let sanitized = match sanitize_hud_death_screen(HudDeathScreen::Main(screen)).unwrap() {
+            HudDeathScreen::Main(main) => main,
+            other => panic!("expected main death screen, got {other:?}"),
+        };
+        // "fell here" is 9 * 6 = 54px centered at x=160 -> [133, 187); "fell " is [133, 163), "here" is [163, 187).
+        assert_eq!(cause_tooltip_at(&sanitized, &fonts, size, (140.0, 86.0)), None);
+        assert_eq!(
+            cause_tooltip_at(&sanitized, &fonts, size, (170.0, 86.0)),
+            Some(&tooltip)
+        );
+        assert_eq!(cause_tooltip_at(&sanitized, &fonts, size, (170.0, 70.0)), None);
     }
 }

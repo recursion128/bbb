@@ -244,16 +244,28 @@ pub(super) fn run_dialog_action(
             // consulted, but the computed after-action screen is still applied.
         }
         Some(DialogActionState::SuggestCommand { .. }) => {
-            // Screen.defaultHandleClickEvent calls `activeScreen.insertText` for
-            // SuggestCommand. DialogScreen does not override Screen.insertText,
-            // so the suggestion has no text side effect, but vanilla still
-            // activates the screen computed from `after_action` below.
+            // Handled after `after_action` activates the target screen below
+            // (`DialogScreen.java:158-169`, `Screen.java:278-284`).
         }
     }
+    let suggested_command = match action {
+        Some(DialogActionState::SuggestCommand { command }) => Some(command.clone()),
+        _ => None,
+    };
     match after_action {
         "close" => {
             let closed = input.close_dialog();
             if closed {
+                if let Some(command) = suggested_command {
+                    // `DialogScreen.java:158-169`, `Screen.java:278-284`:
+                    // `defaultHandleClickEvent` calls `activeScreen.insertText(command, true)`
+                    // on the restored parent screen (`ChatScreen`).
+                    let mut glyphs = bbb_client_render::HudFontGlyphMap::new();
+                    glyphs.set_missing_glyph(bbb_client_render::HudAsciiGlyph::empty(6.0));
+                    if input.replace_chat_entry_java_text_with_measurer(command, &glyphs) {
+                        input.refresh_chat_command_suggestions(counters, world, net_commands);
+                    }
+                }
                 input.refresh_dialog_parent_suggestions(world, counters, net_commands);
             }
             closed
@@ -411,4 +423,75 @@ pub(super) fn screen_button_contains(
         && cursor.x < (button_left + i64::from(button_width)) as f64
         && cursor.y >= button_top as f64
         && cursor.y < (button_top + i64::from(BUTTON_HEIGHT)) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::{
+        event::ElementState,
+        keyboard::{KeyCode, PhysicalKey},
+    };
+
+    #[test]
+    fn suggest_command_with_close_replaces_parent_chat_draft_and_ignores_none() {
+        let mut input = crate::input::ClientInputState::new(true);
+        let mut world = WorldStore::new();
+        let mut counters = NetCounters::default();
+        crate::input::handle_key_input(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &None,
+            PhysicalKey::Code(KeyCode::KeyT),
+            ElementState::Pressed,
+        );
+        assert!(input.replace_chat_entry_text("parent draft".into()));
+        world.apply_show_dialog(bbb_protocol::packets::ShowDialog {
+            dialog: bbb_protocol::packets::DialogHolder::Direct {
+                dialog: NbtSummaryValue::Compound(vec![
+                    bbb_protocol::NbtSummaryEntry {
+                        name: "type".into(),
+                        value: NbtSummaryValue::string("minecraft:notice"),
+                    },
+                    bbb_protocol::NbtSummaryEntry {
+                        name: "title".into(),
+                        value: NbtSummaryValue::string("Notice"),
+                    },
+                ]),
+            },
+        });
+        input.apply_screen_requests(&mut world, &mut counters, &None);
+        assert!(input.current_dialog().is_some());
+        let suggest = DialogActionState::SuggestCommand {
+            command: "/say from-dialog".into(),
+        };
+        assert!(run_dialog_action(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &None,
+            None,
+            Some(&suggest),
+            "none",
+        ));
+        assert!(input.current_dialog().is_some());
+        assert!(run_dialog_action(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &None,
+            None,
+            Some(&suggest),
+            "close",
+        ));
+        assert!(input.current_dialog().is_none());
+        assert_eq!(
+            input
+                .chat_screen_status(bbb_client_world::ChatVisibilityState::Full)
+                .expect("restored chat screen")
+                .input_text,
+            "/say from-dialog"
+        );
+    }
 }

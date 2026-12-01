@@ -29,6 +29,26 @@ pub(crate) enum PauseScreenPage {
     Feedback,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PauseScreenButton {
+    ReturnToGame,
+    Advancements,
+    Stats,
+    SendFeedback,
+    ReportBugs,
+    CustomDialog,
+    Disconnect,
+    FeedbackSendFeedback,
+    FeedbackReportBugs,
+    FeedbackBack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PauseScreenPendingAction {
+    OpenAdvancements,
+    OpenStats,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DebugPauseScreenState {
     pub(crate) show_pause_menu: bool,
@@ -36,6 +56,104 @@ pub(crate) struct DebugPauseScreenState {
     pub(crate) cursor_position: Option<(i32, i32)>,
     pub(crate) custom_dialog: Option<PauseScreenCustomDialogState>,
     pub(crate) disconnect_requested: bool,
+    pub(crate) focus: Option<PauseScreenButton>,
+    pub(super) pending_action: Option<PauseScreenPendingAction>,
+}
+
+impl DebugPauseScreenState {
+    fn enabled_buttons(&self) -> Vec<PauseScreenButton> {
+        if !self.show_pause_menu {
+            return Vec::new();
+        }
+        let mut buttons = Vec::with_capacity(6);
+        match self.page {
+            PauseScreenPage::Main => {
+                buttons.push(PauseScreenButton::ReturnToGame);
+                buttons.push(PauseScreenButton::Advancements);
+                buttons.push(PauseScreenButton::Stats);
+                buttons.push(PauseScreenButton::SendFeedback);
+                if self.custom_dialog.is_some() {
+                    buttons.push(PauseScreenButton::CustomDialog);
+                } else if pause_screen_report_bugs_button_enabled() {
+                    buttons.push(PauseScreenButton::ReportBugs);
+                }
+                if !self.disconnect_requested {
+                    buttons.push(PauseScreenButton::Disconnect);
+                }
+            }
+            PauseScreenPage::Feedback => {
+                buttons.push(PauseScreenButton::FeedbackSendFeedback);
+                if pause_screen_report_bugs_button_enabled() {
+                    buttons.push(PauseScreenButton::FeedbackReportBugs);
+                }
+                buttons.push(PauseScreenButton::FeedbackBack);
+            }
+        }
+        buttons
+    }
+
+    fn step_focus(&mut self, forward: bool) {
+        let buttons = self.enabled_buttons();
+        if buttons.is_empty() {
+            self.focus = None;
+            return;
+        }
+        let next = match self
+            .focus
+            .and_then(|current| buttons.iter().position(|button| *button == current))
+        {
+            Some(index) if forward => (index + 1) % buttons.len(),
+            Some(index) => (index + buttons.len() - 1) % buttons.len(),
+            None if forward => 0,
+            None => buttons.len() - 1,
+        };
+        self.focus = Some(buttons[next]);
+    }
+
+    fn active_focused_button(&self) -> Option<PauseScreenButton> {
+        let focus = self.focus?;
+        self.enabled_buttons().contains(&focus).then_some(focus)
+    }
+
+    pub(crate) fn is_return_to_game_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::ReturnToGame)
+    }
+
+    pub(crate) fn is_advancements_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::Advancements)
+    }
+
+    pub(crate) fn is_stats_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::Stats)
+    }
+
+    pub(crate) fn is_send_feedback_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::SendFeedback)
+    }
+
+    pub(crate) fn is_report_bugs_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::ReportBugs)
+    }
+
+    pub(crate) fn is_custom_dialog_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::CustomDialog)
+    }
+
+    pub(crate) fn is_disconnect_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::Disconnect)
+    }
+
+    pub(crate) fn is_feedback_send_feedback_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::FeedbackSendFeedback)
+    }
+
+    pub(crate) fn is_feedback_report_bugs_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::FeedbackReportBugs)
+    }
+
+    pub(crate) fn is_feedback_back_focused(&self) -> bool {
+        self.focus == Some(PauseScreenButton::FeedbackBack)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +175,8 @@ impl ClientInputState {
             cursor_position: None,
             custom_dialog: None,
             disconnect_requested: false,
+            focus: None,
+            pending_action: None,
         }));
     }
 
@@ -72,6 +192,8 @@ impl ClientInputState {
             cursor_position: None,
             custom_dialog: world.pause_screen_custom_dialog(),
             disconnect_requested: false,
+            focus: None,
+            pending_action: None,
         });
         self.set_screen(screen, counters, net_commands);
     }
@@ -115,6 +237,7 @@ impl ClientInputState {
                 Some(PauseScreenPage::Feedback) => {
                     if let Some(screen) = self.screen.pause_mut() {
                         screen.page = PauseScreenPage::Main;
+                        screen.focus = None;
                     }
                 }
                 _ => self.close_debug_pause_screen(),
@@ -124,8 +247,138 @@ impl ClientInputState {
         if matches!(code, KeyCode::F3) || self.debug_modifier_down {
             return false;
         }
+        if pressed {
+            let shift_down = self.shift_down();
+            match code {
+                // `Screen.keyPressed` + `PauseScreen.java:90-120`:
+                // Tab / Shift+Tab / Arrow keys traverse enabled pause buttons,
+                // and Enter / Space activates the focused button.
+                KeyCode::Tab => {
+                    if let Some(screen) = self.screen.pause_mut() {
+                        screen.step_focus(!shift_down);
+                    }
+                }
+                KeyCode::ArrowDown | KeyCode::ArrowRight => {
+                    if let Some(screen) = self.screen.pause_mut() {
+                        screen.step_focus(true);
+                    }
+                }
+                KeyCode::ArrowUp | KeyCode::ArrowLeft => {
+                    if let Some(screen) = self.screen.pause_mut() {
+                        screen.step_focus(false);
+                    }
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                    let focused = self
+                        .screen
+                        .pause()
+                        .and_then(DebugPauseScreenState::active_focused_button);
+                    if let Some(button) = focused {
+                        self.activate_pause_screen_button(button);
+                    }
+                }
+                _ => {}
+            }
+        }
         self.set_key_down(code, false);
         true
+    }
+
+    fn activate_pause_screen_button(&mut self, button: PauseScreenButton) {
+        let custom_dialog = self
+            .screen
+            .pause()
+            .and_then(|screen| screen.custom_dialog.clone());
+        match button {
+            PauseScreenButton::ReturnToGame => {
+                self.close_debug_pause_screen();
+            }
+            PauseScreenButton::Advancements => {
+                if let Some(screen) = self.screen.pause_mut() {
+                    screen.pending_action = Some(PauseScreenPendingAction::OpenAdvancements);
+                }
+            }
+            PauseScreenButton::Stats => {
+                if let Some(screen) = self.screen.pause_mut() {
+                    screen.pending_action = Some(PauseScreenPendingAction::OpenStats);
+                }
+            }
+            PauseScreenButton::SendFeedback => {
+                if custom_dialog.is_some() {
+                    if let Some(screen) = self.screen.pause_mut() {
+                        screen.page = PauseScreenPage::Feedback;
+                        screen.focus = None;
+                    }
+                } else {
+                    self.pause_screen_link_requests
+                        .push(PauseScreenLinkRequest::SendFeedback {
+                            url: pause_screen_feedback_url(),
+                        });
+                }
+            }
+            PauseScreenButton::ReportBugs => {
+                if pause_screen_report_bugs_button_enabled() {
+                    self.pause_screen_link_requests
+                        .push(PauseScreenLinkRequest::ReportBugs {
+                            url: SNAPSHOT_BUGS_URL,
+                        });
+                }
+            }
+            PauseScreenButton::CustomDialog => {
+                if let Some(custom_dialog) = custom_dialog {
+                    self.show_dialog(custom_dialog.dialog);
+                }
+            }
+            PauseScreenButton::Disconnect => {
+                if let Some(screen) = self.screen.pause_mut() {
+                    screen.disconnect_requested = true;
+                    screen.focus = None;
+                }
+            }
+            PauseScreenButton::FeedbackSendFeedback => {
+                self.pause_screen_link_requests
+                    .push(PauseScreenLinkRequest::SendFeedback {
+                        url: pause_screen_feedback_url(),
+                    });
+            }
+            PauseScreenButton::FeedbackReportBugs => {
+                if pause_screen_report_bugs_button_enabled() {
+                    self.pause_screen_link_requests
+                        .push(PauseScreenLinkRequest::ReportBugs {
+                            url: SNAPSHOT_BUGS_URL,
+                        });
+                }
+            }
+            PauseScreenButton::FeedbackBack => {
+                if let Some(screen) = self.screen.pause_mut() {
+                    screen.page = PauseScreenPage::Main;
+                    screen.focus = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_pending_pause_screen_actions(
+        &mut self,
+        world: &mut WorldStore,
+        counters: &mut NetCounters,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+    ) {
+        let Some(action) = self
+            .screen
+            .pause_mut()
+            .and_then(|screen| screen.pending_action.take())
+        else {
+            return;
+        };
+        match action {
+            PauseScreenPendingAction::OpenAdvancements => {
+                self.open_advancements_screen(counters, world, net_commands, true);
+            }
+            PauseScreenPendingAction::OpenStats => {
+                self.open_stats_screen(counters, world, net_commands);
+            }
+        }
     }
 
     pub(crate) fn handle_debug_pause_screen_cursor_moved(
@@ -187,6 +440,7 @@ impl ClientInputState {
             } else if pause_screen_feedback_back_button_contains(cursor_position, surface_size) {
                 if let Some(screen) = self.screen.pause_mut() {
                     screen.page = PauseScreenPage::Main;
+                    screen.focus = None;
                 }
             }
             return true;
@@ -202,6 +456,7 @@ impl ClientInputState {
             if custom_dialog.is_some() {
                 if let Some(screen) = self.screen.pause_mut() {
                     screen.page = PauseScreenPage::Feedback;
+                    screen.focus = None;
                 }
             } else {
                 self.pause_screen_link_requests
@@ -584,5 +839,97 @@ mod tests {
             input.debug_pause_screen().map(|screen| screen.page),
             Some(PauseScreenPage::Main)
         );
+    }
+
+    #[test]
+    fn pause_screen_keyboard_navigation_traverses_enabled_buttons_and_activates() {
+        let mut world = custom_pause_dialog_world();
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let commands = None;
+
+        input.open_debug_pause_screen_with_menu(&world, &mut counters, &commands);
+        assert_eq!(
+            input.debug_pause_screen().and_then(|screen| screen.focus),
+            None
+        );
+
+        let press = |input: &mut ClientInputState, world: &mut WorldStore, code: KeyCode| {
+            assert!(input.handle_debug_pause_screen_key(
+                world,
+                PhysicalKey::Code(code),
+                ElementState::Pressed,
+            ));
+        };
+
+        // Tab traverses ReturnToGame -> Advancements -> Stats -> SendFeedback -> CustomDialog -> Disconnect (skipping disabled Options).
+        for expected in [
+            PauseScreenButton::ReturnToGame,
+            PauseScreenButton::Advancements,
+            PauseScreenButton::Stats,
+            PauseScreenButton::SendFeedback,
+            PauseScreenButton::CustomDialog,
+            PauseScreenButton::Disconnect,
+            PauseScreenButton::ReturnToGame,
+        ] {
+            press(&mut input, &mut world, KeyCode::Tab);
+            assert_eq!(
+                input.debug_pause_screen().and_then(|screen| screen.focus),
+                Some(expected)
+            );
+        }
+
+        // Enter on ReturnToGame closes the pause screen.
+        press(&mut input, &mut world, KeyCode::Enter);
+        assert!(!input.debug_pause_screen_is_open());
+
+        // Reopen, navigate to SendFeedback (custom dialog present -> Feedback subscreen), activate Back via keyboard.
+        input.open_debug_pause_screen_with_menu(&world, &mut counters, &commands);
+        for _ in 0..4 {
+            press(&mut input, &mut world, KeyCode::ArrowDown);
+        }
+        assert_eq!(
+            input.debug_pause_screen().and_then(|screen| screen.focus),
+            Some(PauseScreenButton::SendFeedback)
+        );
+        press(&mut input, &mut world, KeyCode::Space);
+        assert_eq!(
+            input.debug_pause_screen().map(|screen| screen.page),
+            Some(PauseScreenPage::Feedback)
+        );
+        // Shift+Tab from None lands on FeedbackBack (last enabled button).
+        input.set_shift_key(KeyCode::ShiftLeft, true);
+        press(&mut input, &mut world, KeyCode::Tab);
+        input.set_shift_key(KeyCode::ShiftLeft, false);
+        assert_eq!(
+            input.debug_pause_screen().and_then(|screen| screen.focus),
+            Some(PauseScreenButton::FeedbackBack)
+        );
+        press(&mut input, &mut world, KeyCode::Enter);
+        assert_eq!(
+            input.debug_pause_screen().map(|screen| screen.page),
+            Some(PauseScreenPage::Main)
+        );
+
+        // Navigate to Advancements and verify pending action opens advancements screen.
+        press(&mut input, &mut world, KeyCode::Tab);
+        press(&mut input, &mut world, KeyCode::Tab);
+        assert_eq!(
+            input.debug_pause_screen().and_then(|screen| screen.focus),
+            Some(PauseScreenButton::Advancements)
+        );
+        press(&mut input, &mut world, KeyCode::Enter);
+        input.apply_pending_pause_screen_actions(&mut world, &mut counters, &commands);
+        assert!(input.advancements_screen_is_open());
+
+        // Reopen pause screen, navigate to Disconnect via ArrowUp, press Enter -> disconnect_requested.
+        input.open_debug_pause_screen_with_menu(&world, &mut counters, &commands);
+        press(&mut input, &mut world, KeyCode::ArrowUp);
+        assert_eq!(
+            input.debug_pause_screen().and_then(|screen| screen.focus),
+            Some(PauseScreenButton::Disconnect)
+        );
+        press(&mut input, &mut world, KeyCode::Enter);
+        assert!(input.pause_screen_disconnect_requested());
     }
 }

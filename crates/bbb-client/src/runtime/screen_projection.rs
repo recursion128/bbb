@@ -10,34 +10,47 @@ pub(super) fn hud_pause_screen(
     let feedback_subscreen = state.page == PauseScreenPage::Feedback;
     let return_to_game_hovered = state.show_pause_menu
         && !feedback_subscreen
-        && pause_screen_return_to_game_button_contains(state.cursor_position, surface_size);
+        && (pause_screen_return_to_game_button_contains(state.cursor_position, surface_size)
+            || state.is_return_to_game_focused());
     let advancements_hovered = state.show_pause_menu
         && !feedback_subscreen
-        && pause_screen_advancements_button_contains(state.cursor_position, surface_size);
+        && (pause_screen_advancements_button_contains(state.cursor_position, surface_size)
+            || state.is_advancements_focused());
     let stats_hovered = state.show_pause_menu
         && !feedback_subscreen
-        && pause_screen_stats_button_contains(state.cursor_position, surface_size);
+        && (pause_screen_stats_button_contains(state.cursor_position, surface_size)
+            || state.is_stats_focused());
     let send_feedback_hovered = state.show_pause_menu
         && if feedback_subscreen {
             pause_screen_feedback_send_feedback_button_contains(state.cursor_position, surface_size)
+                || state.is_feedback_send_feedback_focused()
         } else {
             pause_screen_send_feedback_button_contains(state.cursor_position, surface_size)
+                || state.is_send_feedback_focused()
         };
     let report_bugs_hovered = state.show_pause_menu
         && pause_screen_report_bugs_button_enabled()
         && if feedback_subscreen {
             pause_screen_feedback_report_bugs_button_contains(state.cursor_position, surface_size)
+                || state.is_feedback_report_bugs_focused()
         } else {
             state.custom_dialog.is_none()
-                && pause_screen_report_bugs_button_contains(state.cursor_position, surface_size)
+                && (pause_screen_report_bugs_button_contains(state.cursor_position, surface_size)
+                    || state.is_report_bugs_focused())
         };
-    let custom_dialog_hovered = state.show_pause_menu
+    let custom_dialog_pointer_hovered = state.show_pause_menu
         && !feedback_subscreen
         && state.custom_dialog.is_some()
         && pause_screen_report_bugs_button_contains(state.cursor_position, surface_size);
+    let custom_dialog_hovered = custom_dialog_pointer_hovered
+        || (state.show_pause_menu
+            && !feedback_subscreen
+            && state.custom_dialog.is_some()
+            && state.is_custom_dialog_focused());
     let feedback_back_hovered = state.show_pause_menu
         && feedback_subscreen
-        && pause_screen_feedback_back_button_contains(state.cursor_position, surface_size);
+        && (pause_screen_feedback_back_button_contains(state.cursor_position, surface_size)
+            || state.is_feedback_back_focused());
     let options_button_hovered = state.show_pause_menu
         && !feedback_subscreen
         && pause_screen_options_button_contains(state.cursor_position, surface_size);
@@ -55,12 +68,13 @@ pub(super) fn hud_pause_screen(
     let disconnect_hovered = state.show_pause_menu
         && !feedback_subscreen
         && disconnect_enabled
-        && pause_screen_disconnect_button_contains(state.cursor_position, surface_size);
+        && (pause_screen_disconnect_button_contains(state.cursor_position, surface_size)
+            || state.is_disconnect_focused());
     let custom_dialog_label = state
         .custom_dialog
         .as_ref()
         .map(|dialog| dialog.external_title().text.clone());
-    let custom_dialog_tooltip = custom_dialog_hovered.then(|| {
+    let custom_dialog_tooltip = custom_dialog_pointer_hovered.then(|| {
         let (x, y) = state.cursor_position.unwrap_or_default();
         HudPauseScreenTooltip {
             text: localized_gui_text(
@@ -638,12 +652,13 @@ pub(super) fn hud_jigsaw_block_editor_screen(
         done: localized_gui_text(item_runtime, "gui.done", "Done"),
         cancel: localized_gui_text(item_runtime, "gui.cancel", "Cancel"),
         controls_enabled: state.controls_enabled,
-        joint_hovered: state.joint_editable && hovered(layout.joint),
-        levels_hovered: state.dragging_levels || hovered(layout.levels),
-        keep_jigsaws_hovered: hovered(layout.keep_jigsaws),
-        generate_hovered: hovered(layout.generate),
-        done_hovered: hovered(layout.done),
-        cancel_hovered: hovered(layout.cancel),
+        joint_hovered: state.joint_editable && (hovered(layout.joint) || state.is_joint_focused()),
+        levels_hovered: state.dragging_levels || hovered(layout.levels) || state.is_levels_focused(),
+        keep_jigsaws_hovered: hovered(layout.keep_jigsaws) || state.is_keep_jigsaws_focused(),
+        generate_hovered: hovered(layout.generate)
+            || (state.controls_enabled && state.is_generate_focused()),
+        done_hovered: hovered(layout.done) || (state.controls_enabled && state.is_done_focused()),
+        cancel_hovered: hovered(layout.cancel) || state.is_cancel_focused(),
         tooltip,
     })
 }

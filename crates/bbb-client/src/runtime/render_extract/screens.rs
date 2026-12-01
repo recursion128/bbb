@@ -70,9 +70,20 @@ pub(crate) fn hud_command_confirmation_snapshot(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn hud_death_screen(
     input: &ClientInputState,
     item_runtime: Option<&NativeItemRuntime>,
+) -> Option<HudDeathScreen> {
+    hud_death_screen_with_context(input, None, item_runtime, None, false)
+}
+
+pub(crate) fn hud_death_screen_with_context(
+    input: &ClientInputState,
+    world: Option<&WorldStore>,
+    item_runtime: Option<&NativeItemRuntime>,
+    cursor_position: Option<(i32, i32)>,
+    advanced_item_tooltips: bool,
 ) -> Option<HudDeathScreen> {
     let death = input.death_screen()?;
     let (canonical, runtime) = (&death.screen, &death.runtime);
@@ -101,6 +112,17 @@ pub(crate) fn hud_death_screen(
                         .and_then(|index| u16::try_from(index).ok())
                 })
                 .collect();
+            let cause_tooltips = localized_cause
+                .iter()
+                .map(|run| {
+                    let world = world?;
+                    super::component_hover::hud_component_hover_tooltip(
+                        world,
+                        item_runtime,
+                        run.style.hover_event.as_ref(),
+                    )
+                })
+                .collect();
             HudDeathScreen::Main(HudDeathMainScreen {
                 generation: state.generation,
                 title: localized_gui_text(
@@ -124,6 +146,9 @@ pub(crate) fn hud_death_screen(
                     })
                     .collect(),
                 cause_link_run_indices,
+                cause_tooltips,
+                cursor_position,
+                advanced_item_tooltips,
                 score_runs: death_score_runs(canonical.score, item_runtime),
                 respawn_label: localized_gui_text(
                     item_runtime,
@@ -643,5 +668,95 @@ mod command_confirmation_tests {
         assert!(hovered.contains("Cancel button"));
         assert!(hovered.contains("Click to activate"));
         assert!(!hovered.contains("Press Tab"));
+    }
+
+    #[test]
+    fn death_screen_projects_cause_hover_tooltips() {
+        let mut world = WorldStore::new();
+        world.apply_login(&bbb_protocol::packets::PlayLogin {
+            player_id: 1,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".to_string()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 6,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+                dimension_type_id: 0,
+                dimension: "minecraft:overworld".to_string(),
+                seed: 0,
+                game_type: 0,
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            enforces_secure_chat: false,
+        });
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let cause = bbb_protocol::NbtSummaryValue::Compound(vec![
+            bbb_protocol::NbtSummaryEntry {
+                name: "text".into(),
+                value: bbb_protocol::NbtSummaryValue::String("Slain by ".into()),
+            },
+            bbb_protocol::NbtSummaryEntry {
+                name: "extra".into(),
+                value: bbb_protocol::NbtSummaryValue::List(vec![
+                    bbb_protocol::NbtSummaryValue::Compound(vec![
+                        bbb_protocol::NbtSummaryEntry {
+                            name: "text".into(),
+                            value: bbb_protocol::NbtSummaryValue::String("[Blade]".into()),
+                        },
+                        bbb_protocol::NbtSummaryEntry {
+                            name: "hover_event".into(),
+                            value: bbb_protocol::NbtSummaryValue::Compound(vec![
+                                bbb_protocol::NbtSummaryEntry {
+                                    name: "action".into(),
+                                    value: bbb_protocol::NbtSummaryValue::String("show_text".into()),
+                                },
+                                bbb_protocol::NbtSummaryEntry {
+                                    name: "value".into(),
+                                    value: bbb_protocol::NbtSummaryValue::String(
+                                        "Sharpness V".into(),
+                                    ),
+                                },
+                            ]),
+                        },
+                    ]),
+                ]),
+            },
+        ]);
+        world.apply_player_combat_kill(bbb_protocol::packets::PlayerCombatKill {
+            player_id: 1,
+            message: bbb_protocol::RichTextComponent::try_from_component_nbt(cause)
+                .expect("cause component"),
+        });
+        input.apply_screen_requests(&mut world, &mut counters, &None);
+        let HudDeathScreen::Main(main) = hud_death_screen_with_context(
+            &input,
+            Some(&world),
+            None,
+            Some((160, 86)),
+            false,
+        )
+        .expect("death screen HUD") else {
+            panic!("expected main death screen");
+        };
+        assert_eq!(main.cursor_position, Some((160, 86)));
+        assert_eq!(main.cause_tooltips.len(), main.cause_runs.len());
+        assert!(main.cause_tooltips[0].is_none());
+        let tooltip = main.cause_tooltips[1]
+            .as_ref()
+            .expect("hover tooltip on second run");
+        assert!(tooltip
+            .lines
+            .iter()
+            .flat_map(|line| line.runs.iter())
+            .any(|run| run.visual.text.contains("Sharpness V")));
     }
 }

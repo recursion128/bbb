@@ -1037,3 +1037,76 @@ fn open_view(input: &mut ClientInputState, world: &mut WorldStore) {
     });
     input.apply_screen_requests(world, &mut NetCounters::default(), &None);
 }
+
+#[test]
+fn held_book_page_button_clicks_queue_book_page_turn_sound() {
+    let mut world = writable_book_world(
+        vec!["First".to_string(), "Second".to_string()],
+        vec![None, None],
+    );
+    let mut input = ClientInputState::new(true);
+    assert!(open_editor(
+        &mut input,
+        &mut world,
+        InteractionHand::MainHand,
+        false,
+    ));
+    let surface_size = PhysicalSize::new(320, 240);
+    let layout = bbb_client_render::hud_book_layout(surface_size);
+    let forward = PhysicalPosition::new(
+        f64::from(layout.origin_x + BOOK_PAGE_FORWARD_BUTTON_X + 2),
+        f64::from(layout.origin_y + BOOK_PAGE_BUTTON_Y + 2),
+    );
+    let backward = PhysicalPosition::new(
+        f64::from(layout.origin_x + BOOK_PAGE_BACK_BUTTON_X + 2),
+        f64::from(layout.origin_y + BOOK_PAGE_BUTTON_Y + 2),
+    );
+
+    let mut counters = NetCounters::default();
+    assert!(input.handle_book_screen_mouse_input(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(forward),
+        surface_size,
+        &FallbackTextMeasurer,
+    ));
+    let actions = world.take_pending_local_interaction_sound_actions();
+    assert_eq!(
+        actions,
+        vec![bbb_client_world::LocalInteractionSoundAction::BookPageTurn]
+    );
+    let effect = world.apply_local_interaction_sound_action(
+        actions[0],
+        &mut bbb_client_world::LevelEventSoundRandomState::default(),
+    );
+    match effect {
+        Some(bbb_client_world::LocalInteractionSoundEffect::Local(sound)) => {
+            assert_eq!(
+                sound.sound.location.as_deref(),
+                Some("minecraft:item.book.page_turn")
+            );
+            assert_eq!(sound.source, "ui");
+            assert_eq!(sound.volume, 0.25);
+            assert_eq!(sound.pitch, 1.0);
+        }
+        other => panic!("expected local book page turn UI sound, got {other:?}"),
+    }
+
+    assert!(input.handle_book_screen_mouse_input(
+        &mut counters,
+        &mut world,
+        &None,
+        MouseButton::Left,
+        ElementState::Pressed,
+        Some(backward),
+        surface_size,
+        &FallbackTextMeasurer,
+    ));
+    assert_eq!(
+        world.take_pending_local_interaction_sound_actions(),
+        vec![bbb_client_world::LocalInteractionSoundAction::BookPageTurn]
+    );
+}

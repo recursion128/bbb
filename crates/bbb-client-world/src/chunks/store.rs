@@ -1,6 +1,7 @@
 use bbb_protocol::{
     block_entity_types::{
-        VANILLA_BLOCK_ENTITY_TYPE_COMMAND_BLOCK_ID, VANILLA_BLOCK_ENTITY_TYPE_SKULL_ID,
+        VANILLA_BLOCK_ENTITY_TYPE_COMMAND_BLOCK_ID, VANILLA_BLOCK_ENTITY_TYPE_HANGING_SIGN_ID,
+        VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID, VANILLA_BLOCK_ENTITY_TYPE_SKULL_ID,
         VANILLA_BLOCK_ENTITY_TYPE_TRIAL_SPAWNER_ID, VANILLA_BLOCK_ENTITY_TYPE_VAULT_ID,
     },
     block_state_types::{vanilla_block_state_name, vanilla_block_state_render_facts},
@@ -489,6 +490,92 @@ impl WorldStore {
     /// if a sign block entity record exists there.
     pub fn sign_text_state_at(&self, pos: BlockPos) -> Option<&SignBlockEntityTextState> {
         self.block_entity_record_at(pos)?.sign_text()
+    }
+
+    /// Applies one edited sign line directly onto the client's local sign
+    /// block-entity state (`AbstractSignEditScreen.java:225-229`,
+    /// `SignText.java:84-94`), preserving color, glow, and unedited lines so
+    /// world sign rendering reflects edits immediately before server echo.
+    pub fn apply_local_sign_text_edit(
+        &mut self,
+        pos: BlockPos,
+        is_front_text: bool,
+        line_index: usize,
+        text: String,
+    ) -> bool {
+        if line_index >= 4 || i16::try_from(pos.y).is_err() {
+            return false;
+        }
+        let type_id = match self.block_entity_type_id_at(pos) {
+            Some(
+                id @ (VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID
+                | VANILLA_BLOCK_ENTITY_TYPE_HANGING_SIGN_ID),
+            ) => id,
+            _ => {
+                let Some((_, form)) = self
+                    .block_view(pos)
+                    .and_then(|block| block.block_name)
+                    .and_then(crate::sign_wood_and_form_for_block_name)
+                else {
+                    return false;
+                };
+                match form {
+                    crate::SignBlockForm::HangingCeiling | crate::SignBlockForm::HangingWall => {
+                        VANILLA_BLOCK_ENTITY_TYPE_HANGING_SIGN_ID
+                    }
+                    crate::SignBlockForm::Standing | crate::SignBlockForm::Wall => {
+                        VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID
+                    }
+                }
+            }
+        };
+        if self.chunks.block_entity_index(pos).is_none() {
+            self.chunks
+                .reconcile_block_entity_at(pos, false, Some(type_id));
+        }
+        let Some(record_index) = self.chunks.block_entity_index(pos) else {
+            return false;
+        };
+        let chunk_pos = pos.chunk();
+        let Some(existing) = self
+            .chunks
+            .get(chunk_pos)
+            .and_then(|chunk| chunk.block_entities.get(record_index))
+            .cloned()
+        else {
+            return false;
+        };
+        let mut sign_text = existing.sign_text().cloned().unwrap_or_default();
+        let side = if is_front_text {
+            &mut sign_text.front
+        } else {
+            &mut sign_text.back
+        };
+        let runs = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![bbb_protocol::StyledTextRun {
+                text: text.clone(),
+                style: bbb_protocol::ComponentStyle::default(),
+            }]
+        };
+        side.lines[line_index] = runs.clone();
+        if let Some(filtered) = &mut side.filtered_lines {
+            filtered[line_index] = runs;
+        }
+        if let Some(components) = &mut side.line_components {
+            components[line_index] = bbb_protocol::RichTextComponent::plain(text.clone());
+        }
+        if let Some(filtered_components) = &mut side.filtered_line_components {
+            filtered_components[line_index] = bbb_protocol::RichTextComponent::plain(text);
+        }
+        let updated = existing.with_payload(crate::BlockEntityPayload::SignText(Box::new(
+            sign_text,
+        )));
+        self.chunks
+            .replace_block_entity_in_place(chunk_pos, record_index, updated);
+        self.advance_block_entity_render_revision();
+        true
     }
 
     pub fn block_entity_type_id_at(&self, pos: BlockPos) -> Option<i32> {

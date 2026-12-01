@@ -692,7 +692,13 @@ fn extract_active_screens(
             (visible, visible, false)
         }
         Some(Screen::Death(_)) => {
-            screens.hud_death_screen = super::hud_death_screen(input, item_runtime);
+            screens.hud_death_screen = super::hud_death_screen_with_context(
+                input,
+                Some(world),
+                item_runtime,
+                basics.hud_cursor_position,
+                input.debug_advanced_item_tooltips(),
+            );
             hud_render_runtime.screen_narrations.set(
                 ScreenNarrationTarget::Death,
                 death_screen_narration_frame(input, item_runtime),

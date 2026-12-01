@@ -21,6 +21,9 @@ use super::{
 };
 
 const PRIORITY_FIELD_UTF16_UNITS: usize = 3;
+/// `JigsawBlockEditScreen` levels slider width (`JigsawBlockEditScreen.java:134`)
+/// and `AbstractSliderButton.keyPressed` step divisor (`width - 8`, `AbstractSliderButton.java:120`).
+const JIGSAW_LEVELS_SLIDER_USABLE_WIDTH: f64 = 100.0 - 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JigsawBlockEditorFocus {
@@ -30,9 +33,30 @@ pub(crate) enum JigsawBlockEditorFocus {
     FinalState,
     SelectionPriority,
     PlacementPriority,
+    Joint,
+    Levels,
+    KeepJigsaws,
+    Generate,
+    Done,
+    Cancel,
 }
 
 impl JigsawBlockEditorFocus {
+    const ALL: [Self; 12] = [
+        Self::Pool,
+        Self::Name,
+        Self::Target,
+        Self::FinalState,
+        Self::SelectionPriority,
+        Self::PlacementPriority,
+        Self::Joint,
+        Self::Levels,
+        Self::KeepJigsaws,
+        Self::Generate,
+        Self::Done,
+        Self::Cancel,
+    ];
+
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Pool => 0,
@@ -41,10 +65,16 @@ impl JigsawBlockEditorFocus {
             Self::FinalState => 3,
             Self::SelectionPriority => 4,
             Self::PlacementPriority => 5,
+            Self::Joint => 6,
+            Self::Levels => 7,
+            Self::KeepJigsaws => 8,
+            Self::Generate => 9,
+            Self::Done => 10,
+            Self::Cancel => 11,
         }
     }
 
-    fn from_index(index: usize) -> Self {
+    fn text_field_from_index(index: usize) -> Self {
         match index % 6 {
             0 => Self::Pool,
             1 => Self::Name,
@@ -53,6 +83,10 @@ impl JigsawBlockEditorFocus {
             4 => Self::SelectionPriority,
             _ => Self::PlacementPriority,
         }
+    }
+
+    pub(crate) fn is_text_field(self) -> bool {
+        self.index() < 6
     }
 }
 
@@ -65,6 +99,7 @@ pub(crate) struct JigsawBlockEditorInputState {
     pub(super) joint_editable: bool,
     pub(super) slider_value_bits: u64,
     pub(super) levels: i32,
+    pub(super) levels_can_change_value: bool,
     pub(super) keep_jigsaws: bool,
     pub(super) dragging_levels: bool,
     pub(super) mouse_position: Option<(i32, i32)>,
@@ -84,13 +119,81 @@ pub(crate) struct JigsawBlockEditorHudState<'a> {
     pub(crate) controls_enabled: bool,
 }
 
+impl JigsawBlockEditorHudState<'_> {
+    pub(crate) fn is_joint_focused(&self) -> bool {
+        self.focus_index == JigsawBlockEditorFocus::Joint.index()
+    }
+
+    pub(crate) fn is_levels_focused(&self) -> bool {
+        self.focus_index == JigsawBlockEditorFocus::Levels.index()
+    }
+
+    pub(crate) fn is_keep_jigsaws_focused(&self) -> bool {
+        self.focus_index == JigsawBlockEditorFocus::KeepJigsaws.index()
+    }
+
+    pub(crate) fn is_generate_focused(&self) -> bool {
+        self.focus_index == JigsawBlockEditorFocus::Generate.index()
+    }
+
+    pub(crate) fn is_done_focused(&self) -> bool {
+        self.focus_index == JigsawBlockEditorFocus::Done.index()
+    }
+
+    pub(crate) fn is_cancel_focused(&self) -> bool {
+        self.focus_index == JigsawBlockEditorFocus::Cancel.index()
+    }
+}
+
 impl JigsawBlockEditorInputState {
     pub(crate) fn focus_index(&self) -> usize {
         self.focus.index()
     }
 
-    fn field_mut(&mut self) -> &mut TextField {
-        &mut self.fields[self.focus.index()]
+    fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        self.fields.get_mut(self.focus.index())
+    }
+
+    fn control_is_focusable(&self, control: JigsawBlockEditorFocus) -> bool {
+        match control {
+            JigsawBlockEditorFocus::Joint => self.joint_editable,
+            JigsawBlockEditorFocus::Generate | JigsawBlockEditorFocus::Done => {
+                self.controls_enabled()
+            }
+            _ => true,
+        }
+    }
+
+    fn set_focus(&mut self, focus: JigsawBlockEditorFocus, allow_slider_arrows: bool) {
+        self.focus = focus;
+        self.levels_can_change_value =
+            focus == JigsawBlockEditorFocus::Levels && allow_slider_arrows;
+        if let Some(field) = self.focused_field_mut() {
+            field.focus();
+        }
+    }
+
+    fn step_focus(&mut self, forward: bool, allow_slider_arrows: bool) {
+        let len = JigsawBlockEditorFocus::ALL.len();
+        let start = self.focus.index();
+        for step in 1..=len {
+            let next_index = if forward {
+                (start + step) % len
+            } else {
+                (start + len - step) % len
+            };
+            let candidate = JigsawBlockEditorFocus::ALL[next_index];
+            if self.control_is_focusable(candidate) {
+                self.set_focus(candidate, allow_slider_arrows);
+                return;
+            }
+        }
+    }
+
+    fn set_slider_value(&mut self, value: f64) {
+        let clamped = value.clamp(0.0, 1.0);
+        self.slider_value_bits = clamped.to_bits();
+        self.levels = (clamped * 20.0).floor() as i32;
     }
 
     fn normalized_resources(&self) -> Option<[String; 3]> {
@@ -129,11 +232,9 @@ impl JigsawBlockEditorInputState {
 
     fn update_slider_from_mouse(&mut self, mouse_x: i32, rect: HudCommandBlockEditorRect) {
         let usable = rect.width.saturating_sub(8).max(1);
-        let value = (f64::from(mouse_x.saturating_sub(rect.x.saturating_add(4)))
-            / f64::from(usable))
-        .clamp(0.0, 1.0);
-        self.slider_value_bits = value.to_bits();
-        self.levels = (value * 20.0).floor() as i32;
+        let value =
+            f64::from(mouse_x.saturating_sub(rect.x.saturating_add(4))) / f64::from(usable);
+        self.set_slider_value(value);
     }
 }
 
@@ -187,6 +288,7 @@ impl ClientInputState {
             joint_editable: authoritative.joint_editable,
             slider_value_bits: 0.0_f64.to_bits(),
             levels: 0,
+            levels_can_change_value: false,
             keep_jigsaws: true,
             dragging_levels: false,
             mouse_position: None,
@@ -232,25 +334,143 @@ impl ClientInputState {
             self.screen.close();
             return true;
         }
-        if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
-            self.submit_jigsaw_block(counters, net_commands, false);
+        let modifiers = self.text_field_modifiers();
+        let focus = self
+            .screen
+            .jigsaw_block()
+            .expect("checked jigsaw editor")
+            .focus;
+        if code == KeyCode::Tab {
+            let editor = self
+                .screen
+                .jigsaw_block_mut()
+                .expect("checked jigsaw editor");
+            // `JigsawBlockEditScreen.java:94-161`, `AbstractSliderButton.java:96-106`:
+            // Tab traverses every visible active widget and arms slider arrows on focus.
+            editor.step_focus(!modifiers.shift, true);
             return true;
         }
-        let modifiers = self.text_field_modifiers();
-        let editor = self
-            .screen
-            .jigsaw_block_mut()
-            .expect("checked jigsaw editor");
-        if code == KeyCode::Tab {
-            let index = editor.focus.index();
-            editor.focus = JigsawBlockEditorFocus::from_index(if modifiers.shift {
-                index.wrapping_add(5)
-            } else {
-                index + 1
-            });
-            editor.field_mut().focus();
-        } else {
-            editor.field_mut().key(code, modifiers, clipboard, None);
+        if focus.is_text_field() {
+            if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
+                // `JigsawBlockEditScreen.java:209-218`: confirmation submits Done
+                // when `doneButton.active` is true.
+                self.submit_jigsaw_block(counters, net_commands, false);
+                return true;
+            }
+            let editor = self
+                .screen
+                .jigsaw_block_mut()
+                .expect("checked jigsaw editor");
+            if let Some(field) = editor.focused_field_mut() {
+                field.key(code, modifiers, clipboard, None);
+            }
+            return true;
+        }
+
+        let is_activation = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space);
+        match focus {
+            JigsawBlockEditorFocus::Levels => {
+                let editor = self
+                    .screen
+                    .jigsaw_block_mut()
+                    .expect("checked jigsaw editor");
+                // `AbstractSliderButton.java:109-126`: selection toggles arrow adjustment;
+                // Left/Right adjust by `±1 / (width - 8)` while `canChangeValue` is set.
+                if is_activation {
+                    editor.levels_can_change_value = !editor.levels_can_change_value;
+                } else if editor.levels_can_change_value
+                    && matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight)
+                {
+                    let direction = if code == KeyCode::ArrowLeft {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    let current = f64::from_bits(editor.slider_value_bits);
+                    editor.set_slider_value(
+                        current + direction / JIGSAW_LEVELS_SLIDER_USABLE_WIDTH,
+                    );
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
+                    editor.step_focus(true, false);
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {
+                    editor.step_focus(false, false);
+                }
+            }
+            JigsawBlockEditorFocus::Joint => {
+                let editor = self
+                    .screen
+                    .jigsaw_block_mut()
+                    .expect("checked jigsaw editor");
+                if is_activation && editor.joint_editable {
+                    editor.joint = match editor.joint {
+                        JigsawJoint::Rollable => JigsawJoint::Aligned,
+                        JigsawJoint::Aligned => JigsawJoint::Rollable,
+                    };
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
+                    editor.step_focus(true, false);
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {
+                    editor.step_focus(false, false);
+                }
+            }
+            JigsawBlockEditorFocus::KeepJigsaws => {
+                let editor = self
+                    .screen
+                    .jigsaw_block_mut()
+                    .expect("checked jigsaw editor");
+                if is_activation {
+                    editor.keep_jigsaws = !editor.keep_jigsaws;
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
+                    editor.step_focus(true, false);
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {
+                    editor.step_focus(false, false);
+                }
+            }
+            JigsawBlockEditorFocus::Generate => {
+                if is_activation {
+                    self.submit_jigsaw_block(counters, net_commands, true);
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
+                    self.screen
+                        .jigsaw_block_mut()
+                        .expect("checked jigsaw editor")
+                        .step_focus(true, false);
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {
+                    self.screen
+                        .jigsaw_block_mut()
+                        .expect("checked jigsaw editor")
+                        .step_focus(false, false);
+                }
+            }
+            JigsawBlockEditorFocus::Done => {
+                if is_activation {
+                    self.submit_jigsaw_block(counters, net_commands, false);
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
+                    self.screen
+                        .jigsaw_block_mut()
+                        .expect("checked jigsaw editor")
+                        .step_focus(true, false);
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {
+                    self.screen
+                        .jigsaw_block_mut()
+                        .expect("checked jigsaw editor")
+                        .step_focus(false, false);
+                }
+            }
+            JigsawBlockEditorFocus::Cancel => {
+                if is_activation {
+                    self.screen.close();
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
+                    self.screen
+                        .jigsaw_block_mut()
+                        .expect("checked jigsaw editor")
+                        .step_focus(true, false);
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {
+                    self.screen
+                        .jigsaw_block_mut()
+                        .expect("checked jigsaw editor")
+                        .step_focus(false, false);
+                }
+            }
+            _ => unreachable!("text fields handled above"),
         }
         true
     }
@@ -262,7 +482,9 @@ impl ClientInputState {
         let Some(editor) = self.screen.jigsaw_block_mut() else {
             return false;
         };
-        editor.field_mut().type_text(text, None);
+        if let Some(field) = editor.focused_field_mut() {
+            field.type_text(text, None);
+        }
         true
     }
 
@@ -295,30 +517,34 @@ impl ClientInputState {
         let layout = hud_jigsaw_block_editor_layout(surface_size);
         for (index, rect) in layout.fields.into_iter().enumerate() {
             if rect.contains(mouse_x, mouse_y) {
-                let focus = JigsawBlockEditorFocus::from_index(index);
+                let focus = JigsawBlockEditorFocus::text_field_from_index(index);
                 if editor.focus != focus {
-                    editor.focus = focus;
-                    editor.field_mut().focus();
+                    editor.set_focus(focus, false);
                 }
-                editor.field_mut().click_bordered(
-                    rect,
-                    mouse_x,
-                    measurer.command_suggestion_glyphs(),
-                    shift_down,
-                );
+                if let Some(field) = editor.focused_field_mut() {
+                    field.click_bordered(
+                        rect,
+                        mouse_x,
+                        measurer.command_suggestion_glyphs(),
+                        shift_down,
+                    );
+                }
                 return true;
             }
         }
         if layout.levels.contains(mouse_x, mouse_y) {
+            editor.set_focus(JigsawBlockEditorFocus::Levels, true);
             editor.dragging_levels = true;
             editor.update_slider_from_mouse(mouse_x, layout.levels);
             return true;
         }
         if layout.keep_jigsaws.contains(mouse_x, mouse_y) {
+            editor.set_focus(JigsawBlockEditorFocus::KeepJigsaws, false);
             editor.keep_jigsaws = !editor.keep_jigsaws;
             return true;
         }
         if editor.joint_editable && layout.joint.contains(mouse_x, mouse_y) {
+            editor.set_focus(JigsawBlockEditorFocus::Joint, false);
             editor.joint = match editor.joint {
                 JigsawJoint::Rollable => JigsawJoint::Aligned,
                 JigsawJoint::Aligned => JigsawJoint::Rollable,
@@ -359,4 +585,181 @@ impl ClientInputState {
 
 fn parse_priority(text: &str) -> i32 {
     text.parse::<i32>().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbb_client_world::JigsawBlockEntityDataState;
+
+    fn sample_jigsaw(joint_editable: bool) -> JigsawBlockEditorState {
+        JigsawBlockEditorState {
+            pos: BlockPos { x: 1, y: 64, z: 2 },
+            data: JigsawBlockEntityDataState {
+                name: "minecraft:name".to_string(),
+                target: "minecraft:target".to_string(),
+                pool: "minecraft:pool".to_string(),
+                final_state: "minecraft:air".to_string().into(),
+                joint: JigsawJoint::Rollable,
+                selection_priority: 1,
+                placement_priority: 2,
+            },
+            joint_editable,
+        }
+    }
+
+    #[test]
+    fn jigsaw_keyboard_navigation_reaches_all_controls_and_adjusts_levels_slider() {
+        let mut world = WorldStore::new();
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let commands = Some(tx);
+        let mut clipboard: Option<&mut dyn DebugClipboard> = None;
+        input.open_jigsaw_block_editor(&mut world, &mut counters, &commands, sample_jigsaw(true));
+
+        // Tab from Pool (0) across all 6 text fields -> Joint (6).
+        for expected in 1..=6 {
+            assert!(input.handle_jigsaw_block_editor_key(
+                &mut counters,
+                &commands,
+                KeyCode::Tab,
+                true,
+                &mut clipboard,
+            ));
+            assert_eq!(
+                input.jigsaw_block_editor_hud_state().unwrap().focus_index,
+                expected
+            );
+        }
+
+        // Text typing on a non-text button is ignored (doesn't corrupt text fields).
+        let pool_before = input.jigsaw_block_editor_hud_state().unwrap().fields[0].text();
+        assert!(input.handle_jigsaw_block_editor_text("abc"));
+        assert_eq!(
+            input.jigsaw_block_editor_hud_state().unwrap().fields[0].text(),
+            pool_before
+        );
+
+        // Space toggles Joint when focused.
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Space,
+            true,
+            &mut clipboard,
+        ));
+        assert_eq!(
+            input.jigsaw_block_editor_hud_state().unwrap().joint,
+            JigsawJoint::Aligned
+        );
+
+        // Tab -> Levels (7); ArrowRight steps slider by 1 / 92 (5 presses -> level 1).
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut clipboard,
+        ));
+        assert_eq!(
+            input.jigsaw_block_editor_hud_state().unwrap().focus_index,
+            JigsawBlockEditorFocus::Levels.index()
+        );
+        for _ in 0..5 {
+            assert!(input.handle_jigsaw_block_editor_key(
+                &mut counters,
+                &commands,
+                KeyCode::ArrowRight,
+                true,
+                &mut clipboard,
+            ));
+        }
+        assert_eq!(input.jigsaw_block_editor_hud_state().unwrap().levels, 1);
+
+        // Tab -> KeepJigsaws (8); Enter toggles keep_jigsaws off.
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut clipboard,
+        ));
+        assert_eq!(
+            input.jigsaw_block_editor_hud_state().unwrap().focus_index,
+            JigsawBlockEditorFocus::KeepJigsaws.index()
+        );
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Enter,
+            true,
+            &mut clipboard,
+        ));
+        assert!(!input.jigsaw_block_editor_hud_state().unwrap().keep_jigsaws);
+
+        // Tab -> Generate (9); Enter sends SetJigsawBlock + JigsawGenerate and closes.
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut clipboard,
+        ));
+        assert_eq!(
+            input.jigsaw_block_editor_hud_state().unwrap().focus_index,
+            JigsawBlockEditorFocus::Generate.index()
+        );
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Enter,
+            true,
+            &mut clipboard,
+        ));
+        assert!(!input.jigsaw_block_editor_is_active());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(NetCommand::SetJigsawBlock(packet)) if packet.joint == JigsawJoint::Aligned
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(NetCommand::JigsawGenerate(packet)) if packet.levels == 1 && !packet.keep_jigsaws
+        ));
+    }
+
+    #[test]
+    fn jigsaw_keyboard_navigation_skips_hidden_joint_and_cancel_closes_without_packet() {
+        let mut world = WorldStore::new();
+        let mut input = ClientInputState::new(true);
+        let mut counters = NetCounters::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let commands = Some(tx);
+        let mut clipboard: Option<&mut dyn DebugClipboard> = None;
+        input.open_jigsaw_block_editor(&mut world, &mut counters, &commands, sample_jigsaw(false));
+
+        // Shift+Tab from Pool wraps directly to Cancel (11).
+        input.set_shift_key(KeyCode::ShiftLeft, true);
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Tab,
+            true,
+            &mut clipboard,
+        ));
+        input.set_shift_key(KeyCode::ShiftLeft, false);
+        assert_eq!(
+            input.jigsaw_block_editor_hud_state().unwrap().focus_index,
+            JigsawBlockEditorFocus::Cancel.index()
+        );
+        assert!(input.handle_jigsaw_block_editor_key(
+            &mut counters,
+            &commands,
+            KeyCode::Space,
+            true,
+            &mut clipboard,
+        ));
+        assert!(!input.jigsaw_block_editor_is_active());
+        assert!(rx.try_recv().is_err());
+    }
 }
