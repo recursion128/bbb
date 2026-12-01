@@ -8,11 +8,15 @@ use bbb_server_types::geometry::{clip::clip_with, Aabb, Vec3Ops};
 use bbb_server_types::item_stack::RuntimeItemStack;
 
 use super::{set_animation_state, AnimationState};
+use crate::entity::ai::{MemoryGlobalPos, MemoryModuleType, MemoryValue, PackedMemory};
 use crate::entity::ai::mob::navigation::MobPathingSnapshot;
 use crate::entity::store::PendingEntitySound;
 use crate::entity::{Entity, EntityData, EntityStore};
 use crate::world::simulation_level::container_access::BlockContainer;
 use crate::world::simulation_level::LevelCtx;
+
+/// `TransportItemsBetweenContainers.java:433,445-446`: 6,000-tick memory lifetime.
+const TRANSPORT_MEMORY_TTL: i64 = 6000;
 
 #[derive(Clone, Default)]
 pub(crate) struct TransportRuntime {
@@ -21,9 +25,86 @@ pub(crate) struct TransportRuntime {
     interaction: Option<(i32, AnimationState)>,
     cooldown_until: i32,
     search_after: i32,
-    visited: Vec<BlockPos>,
-    unreachable: Vec<BlockPos>,
-    forget_at: i32,
+}
+
+fn read_transport_memory(entity: &Entity, memory_type: MemoryModuleType) -> Vec<MemoryGlobalPos> {
+    match crate::entity::spawner_brain_memory(entity, memory_type) {
+        Some(PackedMemory {
+            value: MemoryValue::GlobalPosList(positions),
+            ..
+        }) => positions.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn has_transport_memory(
+    entity: &Entity,
+    memory_type: MemoryModuleType,
+    dimension: &str,
+    pos: BlockPos,
+) -> bool {
+    crate::entity::spawner_brain_memory(entity, memory_type).is_some_and(|memory| {
+        matches!(
+            &memory.value,
+            MemoryValue::GlobalPosList(positions)
+                if positions
+                    .iter()
+                    .any(|prior| prior.dimension == dimension && prior.pos == pos)
+        )
+    })
+}
+
+fn write_transport_memory(
+    entity: &mut Entity,
+    memory_type: MemoryModuleType,
+    positions: Vec<MemoryGlobalPos>,
+) {
+    if positions.is_empty() {
+        if let EntityData::GeneralLiving(data) = &mut entity.data {
+            data.retained_brain_mut()
+                .memories
+                .retain(|entry| entry.memory_type != memory_type);
+        }
+        return;
+    }
+    crate::entity::set_spawner_brain_memory(
+        entity,
+        PackedMemory {
+            memory_type,
+            value: MemoryValue::GlobalPosList(positions),
+            time_to_live: Some(TRANSPORT_MEMORY_TTL),
+        },
+    );
+}
+
+fn clear_transport_memories(entity: &mut Entity) {
+    if let EntityData::GeneralLiving(data) = &mut entity.data {
+        data.retained_brain_mut().memories.retain(|entry| {
+            !matches!(
+                entry.memory_type,
+                MemoryModuleType::VisitedBlockPositions
+                    | MemoryModuleType::UnreachableTransportBlockPositions
+            )
+        });
+    }
+}
+
+fn tick_transport_memories(entity: &mut Entity) {
+    if let EntityData::GeneralLiving(data) = &mut entity.data {
+        data.retained_brain_mut().memories.retain_mut(|entry| {
+            if matches!(
+                entry.memory_type,
+                MemoryModuleType::VisitedBlockPositions
+                    | MemoryModuleType::UnreachableTransportBlockPositions
+            ) {
+                if let Some(ttl) = &mut entry.time_to_live {
+                    *ttl = ttl.saturating_sub(1);
+                    return *ttl > 0;
+                }
+            }
+            true
+        });
+    }
 }
 
 impl TransportRuntime {
@@ -69,8 +150,7 @@ impl TransportRuntime {
         level: &mut LevelCtx<'_, '_>,
     ) {
         self.stop(entity, store, level, true);
-        self.visited.clear();
-        self.unreachable.clear();
+        clear_transport_memories(entity);
         self.cooldown_until = entity.tick_count() + 140;
     }
 
@@ -81,6 +161,7 @@ impl TransportRuntime {
         store: &mut EntityStore,
         level: &mut LevelCtx<'_, '_>,
     ) -> Result<(), ()> {
+        tick_transport_memories(entity);
         let now = entity.tick_count();
         let panicking = store
             .mob_ai(entity.id())
@@ -100,11 +181,6 @@ impl TransportRuntime {
         }
         if now < self.cooldown_until {
             return Ok(());
-        }
-        if now >= self.forget_at {
-            self.visited.clear();
-            self.unreachable.clear();
-            self.forget_at = now + 6000;
         }
         if let Some(pos) = self.target {
             let valid = wanted_block(entity, level, pos)
@@ -129,13 +205,26 @@ impl TransportRuntime {
                 return Ok(());
             };
             let container = target_container(entity, store, level, pos).ok_or(())?;
-            self.target = Some(pos);
-            self.forget_at = now + 6000;
-            self.visited.extend(container.positions());
-            if self.visited.len() > 10 {
+            let dimension = level.dimension_key().as_str();
+            let mut visited =
+                read_transport_memory(entity, MemoryModuleType::VisitedBlockPositions);
+            for &at in container.positions() {
+                if !visited
+                    .iter()
+                    .any(|prior| prior.dimension == dimension && prior.pos == at)
+                {
+                    visited.push(MemoryGlobalPos {
+                        dimension: dimension.to_owned(),
+                        pos: at,
+                    });
+                }
+            }
+            if visited.len() > 10 {
                 self.cooldown(entity, store, level);
                 return Ok(());
             }
+            write_transport_memory(entity, MemoryModuleType::VisitedBlockPositions, visited);
+            self.target = Some(pos);
         }
         let pos = self.target.expect("selected transport target");
         let container = target_container(entity, store, level, pos).ok_or(())?;
@@ -167,8 +256,7 @@ impl TransportRuntime {
                 };
                 self.stop(entity, store, level, true);
                 if matched && (hand(entity).is_none() || wanted_source(level, pos)) {
-                    self.visited.clear();
-                    self.unreachable.clear();
+                    clear_transport_memories(entity);
                 }
                 self.search_after = now + 1;
             }
@@ -222,12 +310,37 @@ impl TransportRuntime {
             .and_then(|id| store.ground_path(id))
             .is_none();
         if (path_missing || finished_path) && !navigate(entity, store, level, pos) {
-            self.visited
-                .retain(|at| !container.positions().contains(at));
-            self.unreachable.extend(container.positions());
+            let dimension = level.dimension_key().as_str();
+            let mut visited =
+                read_transport_memory(entity, MemoryModuleType::VisitedBlockPositions);
+            visited.retain(|prior| {
+                !(prior.dimension == dimension && container.positions().contains(&prior.pos))
+            });
+            let mut unreachable = read_transport_memory(
+                entity,
+                MemoryModuleType::UnreachableTransportBlockPositions,
+            );
+            for &at in container.positions() {
+                if !unreachable
+                    .iter()
+                    .any(|prior| prior.dimension == dimension && prior.pos == at)
+                {
+                    unreachable.push(MemoryGlobalPos {
+                        dimension: dimension.to_owned(),
+                        pos: at,
+                    });
+                }
+            }
             self.stop(entity, store, level, true);
-            if self.unreachable.len() > 50 {
+            if unreachable.len() > 50 {
                 self.cooldown(entity, store, level);
+            } else {
+                write_transport_memory(entity, MemoryModuleType::VisitedBlockPositions, visited);
+                write_transport_memory(
+                    entity,
+                    MemoryModuleType::UnreachableTransportBlockPositions,
+                    unreachable,
+                );
             }
         }
         Ok(())
@@ -241,6 +354,7 @@ impl TransportRuntime {
     ) -> Option<BlockPos> {
         let origin = entity.block_position();
         let riding = store.vehicle(entity.id()).is_some();
+        let dimension = level.dimension_key().as_str().to_owned();
         let level = &level.with_entity_context(crate::entity::level::EntityBlockContext::new(
             Some(store),
             Some(entity),
@@ -260,10 +374,19 @@ impl TransportRuntime {
             .filter(|&pos| {
                 level.block_container(pos, false).is_some_and(|container| {
                     !level.container_is_locked(container)
-                        && container
-                            .positions()
-                            .iter()
-                            .all(|at| !self.visited.contains(at) && !self.unreachable.contains(at))
+                        && container.positions().iter().all(|&at| {
+                            !has_transport_memory(
+                                entity,
+                                MemoryModuleType::VisitedBlockPositions,
+                                &dimension,
+                                at,
+                            ) && !has_transport_memory(
+                                entity,
+                                MemoryModuleType::UnreachableTransportBlockPositions,
+                                &dimension,
+                                at,
+                            )
+                        })
                 })
             })
             .min_by(|&left, &right| {

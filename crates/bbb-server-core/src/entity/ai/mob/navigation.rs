@@ -1653,7 +1653,12 @@ fn evaluator_floor_level(
 }
 
 fn is_water_block(level: &LevelCtx<'_, '_>, pos: BlockPos) -> Option<bool> {
-    Some(vanilla_block_state_block_type_id(level.block_state(pos))? == VANILLA_BLOCK_WATER_ID)
+    Some(
+        bbb_server_types::block_queries::block_type_of_with_registry(
+            level.block_state(pos),
+            level.content_registry(),
+        )? == VANILLA_BLOCK_WATER_ID,
+    )
 }
 
 fn is_water_start_state(level: &LevelCtx<'_, '_>, pos: BlockPos) -> Option<bool> {
@@ -1670,8 +1675,9 @@ fn is_water_start_state(level: &LevelCtx<'_, '_>, pos: BlockPos) -> Option<bool>
 }
 
 fn fluid_is_water(level: &LevelCtx<'_, '_>, pos: BlockPos) -> Option<bool> {
-    vanilla_block_state_block_type_id(level.block_state(pos))?;
-    let fluid = block_state_fluid_state(level.block_state(pos));
+    let state = level.block_state(pos);
+    bbb_server_types::block_queries::block_type_of_with_registry(state, level.content_registry())?;
+    let fluid = block_state_fluid_state(state);
     if fluid.is_empty() {
         return Some(false);
     }

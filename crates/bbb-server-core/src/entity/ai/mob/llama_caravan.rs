@@ -117,7 +117,8 @@ impl Goal for LlamaCaravanGoal {
         let Some(head) = head(bodies, body) else {
             return false;
         };
-        if !head.is_alive() || !first_is_leashed(bodies, target_ref(body), 0) {
+        // `LlamaFollowCaravanGoal.canContinueToUse` (`LlamaFollowCaravanGoal.java:76-77`).
+        if !head.is_alive_with_health() || !first_is_leashed(bodies, target_ref(body), 0) {
             return false;
         }
         if body.position().distance_to_sqr(head.position()) > 676.0 {

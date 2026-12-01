@@ -179,9 +179,19 @@ impl SpearUseGoal {
         let store = targets.store();
         let bodies = crate::entity::store::EntityBodyReadView::new(store, Some(body), None);
         let root = store.root_vehicle(body.id());
-        // KineticWeapon.java:78-84,106,124; Entity.java:3931-3937.
+        // KineticWeapon.java:78-84,106,124; Entity.java:3931-3937:
+        // reach uses the attacker's own movement while kinetic speed resolves a
+        // non-player passenger to its root vehicle.
         let known = crate::world::ServerWorld::stored_known_movement_in_bodies(body, bodies)
             .unwrap_or_else(|| body.delta_movement());
+        let kinetic_attacker = if root != body.id() {
+            store.get(root).unwrap_or(body)
+        } else {
+            body
+        };
+        let attacker_motion =
+            crate::world::ServerWorld::stored_known_movement_in_bodies(kinetic_attacker, bodies)
+                .unwrap_or_else(|| kinetic_attacker.delta_movement());
         let look = view_vector(body.x_rot(), living.y_head_rot);
         let position = body.position();
         let reach = Reach {
@@ -208,7 +218,7 @@ impl SpearUseGoal {
                         .is_none_or(|vehicle| store.root_vehicle(vehicle) != root),
                 }
         });
-        let attacker_speed = dot(look, spear::motion(known));
+        let attacker_speed = dot(look, spear::motion(attacker_motion));
         let base_damage = living
             .attributes()
             .base_value(VANILLA_ATTRIBUTE_ATTACK_DAMAGE_ID)
@@ -224,10 +234,19 @@ impl SpearUseGoal {
                     let Some(entity) = target else {
                         continue;
                     };
+                    let target_root = store.root_vehicle(entity.id());
+                    let kinetic_target = if target_root != entity.id() {
+                        store.get(target_root).unwrap_or(entity)
+                    } else {
+                        entity
+                    };
                     (
                         entity_id,
-                        crate::world::ServerWorld::stored_known_movement_in_bodies(entity, bodies)
-                            .unwrap_or_else(|| entity.delta_movement()),
+                        crate::world::ServerWorld::stored_known_movement_in_bodies(
+                            kinetic_target,
+                            bodies,
+                        )
+                        .unwrap_or_else(|| kinetic_target.delta_movement()),
                     )
                 }
                 ProjectileTarget::Player { entity_id, .. } => {

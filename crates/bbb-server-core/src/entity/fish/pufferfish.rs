@@ -6,7 +6,7 @@ use crate::entity::ai::mob::target::{conditions::TargetingConditions, Target, Ta
 use crate::entity::living::mob_effects::add_active_effect_in_level;
 use crate::entity::{ActiveMobEffect, Entity, EntityData, EntityStore};
 use crate::world::simulation_level::LevelCtx;
-use bbb_protocol::entity_types::{vanilla_entity_type, VANILLA_ENTITY_TYPE_PUFFERFISH_ID};
+use bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PUFFERFISH_ID;
 use bbb_protocol::packets::SoundSource;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,8 +42,7 @@ fn scary<'w>(targets: &TargetView<'_, '_, 'w>, target: &Target<'_, '_, 'w>) -> b
                 && !targets.level().registry_tag_membership(
                     "minecraft:entity_type",
                     "minecraft:not_scary_for_pufferfish",
-                    vanilla_entity_type(target.entity_type_id())
-                        .map_or("", |kind| kind.resource_id),
+                    target.entity_resource_id(),
                 )
         })
 }

@@ -490,10 +490,10 @@ pub struct PendingTamedAnimal {
 }
 
 /// `Animal.finalizeSpawnChildFromBreeding`'s love-cause half
-/// (`Animal.java:220-223`): `Stats.ANIMALS_BRED` and `BRED_ANIMALS`.
+/// (`Animal.java:189-190,219-223`): `Stats.ANIMALS_BRED` and `BRED_ANIMALS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingBredAnimals {
-    pub player_uuid: Uuid,
+    pub player_uuids: [Option<Uuid>; 2],
     pub parent_id: i32,
     pub partner_id: i32,
     pub child_id: Option<i32>,

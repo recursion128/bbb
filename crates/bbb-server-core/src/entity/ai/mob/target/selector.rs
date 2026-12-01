@@ -106,9 +106,7 @@ impl TargetSelector {
             ),
             Self::UntamedWolf => !target.tame(),
             Self::AxolotlPrey => {
-                let resource_id =
-                    bbb_protocol::entity_types::vanilla_entity_type(target.entity_type_id())
-                        .map_or("", |kind| kind.resource_id);
+                let resource_id = target.entity_resource_id();
                 target.in_water()
                     && target.distance_to_facts_sqr(body) <= 64.0
                     && (world.level().registry_tag_membership(

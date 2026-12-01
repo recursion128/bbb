@@ -41,7 +41,12 @@ impl ServerWorld {
         record: crate::entity::PendingBredAnimals,
         events: &mut Vec<WorldEvent>,
     ) {
-        let Some(connection_id) = self.player_reference(record.player_uuid) else {
+        let Some(connection_id) = record
+            .player_uuids
+            .into_iter()
+            .flatten()
+            .find_map(|uuid| self.player_reference(uuid))
+        else {
             return;
         };
         self.levels[connection_id].award_stat(

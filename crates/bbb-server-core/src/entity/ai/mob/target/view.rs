@@ -524,6 +524,17 @@ impl<'a, 'l, 'w> Target<'a, 'l, 'w> {
             Subject::Player(_) | Subject::ForeignPlayer(_) => VANILLA_ENTITY_TYPE_PLAYER_ID,
         }
     }
+    pub(crate) fn entity_resource_id(&self) -> &str {
+        vanilla_entity_type(self.entity_type_id())
+            .map(|kind| kind.resource_id)
+            .or_else(|| {
+                self.level
+                    .content_registry()
+                    .entity_by_id(self.entity_type_id())
+                    .map(bbb_protocol::content_registry::ModEntityTypeSpec::resource_id)
+            })
+            .unwrap_or("")
+    }
     pub(crate) fn position(self) -> Vec3d {
         match self.subject {
             Subject::Stored(entity) | Subject::Foreign(entity, _) => entity.position(),
@@ -834,14 +845,14 @@ impl<'a, 'l, 'w> Target<'a, 'l, 'w> {
         self.level.registry_tag_membership(
             "minecraft:entity_type",
             "minecraft:illager_friends",
-            vanilla_entity_type(self.entity_type_id()).map_or("", |kind| kind.resource_id),
+            self.entity_resource_id(),
         )
     }
     pub(crate) fn wither_friend(self) -> bool {
         self.level.registry_tag_membership(
             "minecraft:entity_type",
             "minecraft:wither_friends",
-            vanilla_entity_type(self.entity_type_id()).map_or("", |kind| kind.resource_id),
+            self.entity_resource_id(),
         )
     }
     pub(crate) fn rides_body(self) -> Option<bool> {

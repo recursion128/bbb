@@ -188,12 +188,16 @@ fn finalize_spawn_child_from_breeding(
 ) -> bool {
     let body_id = body.id();
     let position = body.position();
-    // `Optional.ofNullable(this.getLoveCause()).or(...)` (`Animal.java:220-223`).
-    let cause = love_cause(body).or_else(|| store.get(partner_id).and_then(love_cause));
-    if let Some(player_uuid) = cause {
+    // `Optional.ofNullable(this.getLoveCause()).or(...)` (`Animal.java:189-190,219-223`):
+    // carry both parent feeder UUIDs so an offline first feeder falls back to the partner's.
+    let player_uuids = [
+        love_cause(body),
+        store.get(partner_id).and_then(love_cause),
+    ];
+    if player_uuids.iter().any(Option::is_some) {
         store.queue_command(crate::entity::EntityCommand::BredAnimals(
             crate::entity::PendingBredAnimals {
-                player_uuid,
+                player_uuids,
                 parent_id: body_id,
                 partner_id,
                 child_id,
