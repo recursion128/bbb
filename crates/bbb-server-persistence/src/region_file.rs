@@ -93,14 +93,7 @@ impl OpenRegion {
 
     /// Forces dirty `.mca` data and metadata to storage (`RegionFile.java:354-364`).
     fn sync_if_dirty(&mut self, path: &Path) -> SaveResult<bool> {
-        if self.writable && self.dirty {
-            self.file
-                .sync_all()
-                .map_err(|source| io_error("syncing region file", path, source))?;
-            self.dirty = false;
-            return Ok(true);
-        }
-        Ok(false)
+        sync_file_if_dirty(&self.file, self.writable, &mut self.dirty, path)
     }
 
     fn sync_if_dirty_best_effort(&mut self) -> bool {
@@ -110,6 +103,21 @@ impl OpenRegion {
         }
         false
     }
+}
+
+fn sync_file_if_dirty(
+    file: &File,
+    writable: bool,
+    dirty: &mut bool,
+    path: &Path,
+) -> SaveResult<bool> {
+    if writable && *dirty {
+        file.sync_all()
+            .map_err(|source| io_error("syncing region file", path, source))?;
+        *dirty = false;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 type RegionSlotHandle = Arc<Mutex<Option<OpenRegion>>>;
@@ -773,7 +781,11 @@ impl RegionFileStore {
                             "external chunk slot must contain only its compression byte",
                         ));
                     }
-                    CompressedPayload::External(self.read_external(global_x, global_z)?)
+                    CompressedPayload::External(self.read_external(
+                        global_x,
+                        global_z,
+                        location.offset,
+                    )?)
                 } else {
                     CompressedPayload::Inline(slot)
                 };
@@ -936,29 +948,29 @@ impl RegionFileStore {
             }
             let (mut file, initialized) = self.open_or_create_uncached()?;
             let mut dirty = initialized;
-            let mut len = file
+            let original_len = file
                 .metadata()
                 .map_err(|source| io_error("reading region metadata", &self.path, source))?
                 .len();
-            if len >= HEADER_BYTES as u64 && !len.is_multiple_of(SECTOR_BYTES as u64) {
-                let padded_len = len
+            // Validate slot bounds against the unpadded on-disk length
+            // (`RegionFile.java:79-99`) and zero cleared slots before padding
+            // a trailing partial sector so a stale boundary offset cannot
+            // become in-bounds.
+            let mut header =
+                Header::read_with_len(&mut file, &self.path, self.limits, original_len)?;
+            if original_len >= HEADER_BYTES as u64
+                && !original_len.is_multiple_of(SECTOR_BYTES as u64)
+            {
+                let padded_len = original_len
                     .div_ceil(SECTOR_BYTES as u64)
                     .checked_mul(SECTOR_BYTES as u64)
                     .ok_or_else(|| invalid_region(&self.path, "region length overflow"))?;
-                if padded_len > self.limits.max_region_bytes {
-                    return Err(SaveError::BudgetExceeded {
-                        resource: "region file",
-                        actual: padded_len,
-                        limit: self.limits.max_region_bytes,
-                    });
-                }
+                header.flush_cleared_slots(&mut file, &self.path)?;
                 file.set_len(padded_len).map_err(|source| {
                     io_error("padding trailing region sector", &self.path, source)
                 })?;
                 dirty = true;
-                len = padded_len;
             }
-            let header = Header::read_with_len(&mut file, &self.path, self.limits, len)?;
             *guard = Some(OpenRegion {
                 file,
                 writable: true,
@@ -971,24 +983,26 @@ impl RegionFileStore {
         let write_result = (|| {
             let open = guard.as_mut().expect("writable region initialized");
             let header = open.header.as_mut().expect("writable region has header");
+            header.flush_cleared_slots(&mut open.file, &self.path)?;
             let index = chunk_index(global_x, global_z);
             let previous_location = header.locations[index];
             let previous_timestamp = header.timestamps[index];
             let previous_sector_count = header.sector_count;
             let was_external = match previous_location {
-                Some(prev) if !external => {
-                    header.slot_is_external(&mut open.file, &self.path, index, prev)?
-                }
-                _ => false,
+                Some(prev) => header.slot_is_external(&mut open.file, &self.path, index, prev)?,
+                None => false,
             };
             let location = header.allocate(required_sectors, self.limits, &self.path)?;
-            let staged_external = match if external {
+            let will_truncate =
+                header.used_sector_count_replacing(index, Some(location)) < header.sector_count;
+            let ordered_sync = external || was_external || will_truncate;
+            let mut staged_external = match if external {
                 check_budget(
                     "external region chunk",
                     compressed.len(),
                     self.limits.max_external_chunk_bytes,
                 )?;
-                Some(self.stage_external(global_x, global_z, &compressed))
+                Some(self.stage_external(global_x, global_z, location.offset, &compressed))
             } else {
                 None
             } {
@@ -1017,13 +1031,23 @@ impl RegionFileStore {
                 .map_err(|source| io_error("writing region chunk", &self.path, source))?;
             open.dirty = true;
 
-            // Publish staged external `.mcc` before the `.mca` header points to it
-            // so a crash between steps never leaves a dangling external reference.
-            if let Some(staged_external) = staged_external {
-                if let Err(error) = staged_external.publish() {
-                    header.sector_count = previous_sector_count;
-                    return Err(error);
-                }
+            // Sync the newly written data sector before updating the header when
+            // transitioning sidecars or truncating trailing sectors so a crash
+            // cannot leave a durable header pointing at unwritten sectors.
+            if ordered_sync
+                && sync_file_if_dirty(&open.file, open.writable, &mut open.dirty, &self.path)?
+            {
+                #[cfg(test)]
+                self.cache.record_sync();
+            }
+
+            // Keep the sector-scoped `.c.<x>.<z>.s<offset>.mcc` staged file
+            // across the `.mca` header update and sync so neither an aborted
+            // external-to-external codec change nor a crash before sidecar
+            // promotion/deletion leaves the durable `.mca` stub mismatched or
+            // dangling (`RegionFile.java:129-143`).
+            if let Some(staged) = staged_external.as_mut() {
+                staged.arm_for_header_commit();
             }
 
             header.locations[index] = Some(location);
@@ -1036,9 +1060,28 @@ impl RegionFileStore {
                 let _ = header.write_entry(&mut open.file, &self.path, index);
                 return Err(error);
             }
+            open.dirty = true;
+            // Sync the updated `.mca` header before truncating trailing sectors
+            // or promoting/removing `.mcc` sidecars so a crash cannot leave the
+            // header pointing past EOF or at a mismatched/deleted sidecar.
+            if ordered_sync
+                && sync_file_if_dirty(&open.file, open.writable, &mut open.dirty, &self.path)?
+            {
+                #[cfg(test)]
+                self.cache.record_sync();
+            }
             header.truncate_trailing_free(&mut open.file, &self.path)?;
-            if !external && was_external {
+            if let Some(staged_external) = staged_external {
+                staged_external.publish()?;
+                if let Some(prev) = previous_location.filter(|_| was_external) {
+                    self.remove_staged_external_if_exists(global_x, global_z, prev.offset)?;
+                }
+            } else if was_external {
                 self.remove_external_if_exists(global_x, global_z)?;
+                if let Some(prev) = previous_location {
+                    self.remove_staged_external_if_exists(global_x, global_z, prev.offset)?;
+                }
+                sync_parent_dir(&self.external_path(global_x, global_z));
             }
             Ok(())
         })();
@@ -1098,6 +1141,7 @@ impl RegionFileStore {
             let Some(header) = open.header.as_mut() else {
                 return Ok(());
             };
+            header.flush_cleared_slots(&mut open.file, &self.path)?;
             let index = chunk_index(global_x, global_z);
             let Some(previous_location) = header.locations[index] else {
                 return Ok(());
@@ -1109,9 +1153,22 @@ impl RegionFileStore {
             header.external[index] = None;
             header.write_entry(&mut open.file, &self.path, index)?;
             open.dirty = true;
+            let will_truncate = header.used_sector_count() < header.sector_count;
+            if (was_external || will_truncate)
+                && sync_file_if_dirty(&open.file, open.writable, &mut open.dirty, &self.path)?
+            {
+                #[cfg(test)]
+                self.cache.record_sync();
+            }
             header.truncate_trailing_free(&mut open.file, &self.path)?;
             if was_external {
                 self.remove_external_if_exists(global_x, global_z)?;
+                self.remove_staged_external_if_exists(
+                    global_x,
+                    global_z,
+                    previous_location.offset,
+                )?;
+                sync_parent_dir(&self.external_path(global_x, global_z));
             }
             Ok(())
         })();
@@ -1219,17 +1276,36 @@ impl RegionFileStore {
             .join(format!("c.{global_x}.{global_z}.mcc"))
     }
 
-    fn read_external(&self, global_x: i32, global_z: i32) -> SaveResult<Vec<u8>> {
-        let path = self.external_path(global_x, global_z);
-        reject_existing_symlink(&path)?;
-        let file = open_nofollow(&path, true, false, false)
-            .map_err(|source| io_error("opening external chunk", &path, source))?;
-        if !open_file_matches_path(&file, &path) {
-            return Err(invalid_path(
-                &path,
-                "external chunk changed or became a symbolic link while opening",
-            ));
-        }
+    fn staged_external_path(
+        &self,
+        global_x: i32,
+        global_z: i32,
+        sector_offset: u32,
+    ) -> PathBuf {
+        self.external_dir
+            .join(format!(".c.{global_x}.{global_z}.s{sector_offset}.mcc"))
+    }
+
+    fn read_external(
+        &self,
+        global_x: i32,
+        global_z: i32,
+        sector_offset: u32,
+    ) -> SaveResult<Vec<u8>> {
+        let staged_path = self.staged_external_path(global_x, global_z, sector_offset);
+        let (path, file) = if let Some(file) = open_optional_external_file(&staged_path)? {
+            (staged_path, file)
+        } else {
+            let path = self.external_path(global_x, global_z);
+            let file = open_optional_external_file(&path)?.ok_or_else(|| {
+                io_error(
+                    "opening external chunk",
+                    &path,
+                    std::io::Error::from(std::io::ErrorKind::NotFound),
+                )
+            })?;
+            (path, file)
+        };
         let metadata = file
             .metadata()
             .map_err(|source| io_error("reading external chunk metadata", &path, source))?;
@@ -1264,6 +1340,7 @@ impl RegionFileStore {
         &self,
         global_x: i32,
         global_z: i32,
+        sector_offset: u32,
         bytes: &[u8],
     ) -> SaveResult<StagedExternal> {
         fs::create_dir_all(&self.external_dir).map_err(|source| {
@@ -1273,29 +1350,36 @@ impl RegionFileStore {
                 source,
             )
         })?;
-        let path = self.external_path(global_x, global_z);
+        let target = self.external_path(global_x, global_z);
+        let staged = self.staged_external_path(global_x, global_z, sector_offset);
         let temp = self.external_dir.join(format!(
             ".{}.{}.{}.tmp",
-            path.file_name()
+            target
+                .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("chunk"),
             std::process::id(),
             NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
         let write_result: SaveResult<StagedExternal> = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|source| io_error("creating staged external chunk", &temp, source))?;
-            file.write_all(bytes)
-                .map_err(|source| io_error("writing staged external chunk", &temp, source))?;
-            file.sync_all()
-                .map_err(|source| io_error("syncing staged external chunk", &temp, source))?;
+            {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                    .map_err(|source| io_error("creating staged external chunk", &temp, source))?;
+                file.write_all(bytes)
+                    .map_err(|source| io_error("writing staged external chunk", &temp, source))?;
+                file.sync_all()
+                    .map_err(|source| io_error("syncing staged external chunk", &temp, source))?;
+            }
+            fs::rename(&temp, &staged)
+                .map_err(|source| io_error("staging external chunk", &staged, source))?;
+            sync_parent_dir(&staged);
             Ok(StagedExternal {
-                temp: temp.clone(),
-                target: path,
-                published: false,
+                staged: staged.clone(),
+                target,
+                keep_on_drop: false,
             })
         })();
         if write_result.is_err() {
@@ -1305,13 +1389,54 @@ impl RegionFileStore {
     }
 
     fn remove_external_if_exists(&self, global_x: i32, global_z: i32) -> SaveResult<()> {
-        let path = self.external_path(global_x, global_z);
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(io_error("removing external chunk", &path, source)),
-        }
+        remove_file_if_exists(&self.external_path(global_x, global_z), "removing external chunk")
     }
+
+    fn remove_staged_external_if_exists(
+        &self,
+        global_x: i32,
+        global_z: i32,
+        sector_offset: u32,
+    ) -> SaveResult<()> {
+        remove_file_if_exists(
+            &self.staged_external_path(global_x, global_z, sector_offset),
+            "removing staged external chunk",
+        )
+    }
+}
+
+fn remove_file_if_exists(path: &Path, operation: &'static str) -> SaveResult<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error(operation, path, source)),
+    }
+}
+
+fn open_optional_external_file(path: &Path) -> SaveResult<Option<File>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(invalid_path(
+                path,
+                "managed region path must not be a symbolic link",
+            ));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_error("reading managed region metadata", path, source)),
+    }
+    let file = match open_nofollow(path, true, false, false) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_error("opening external chunk", path, source)),
+    };
+    if !open_file_matches_path(&file, path) {
+        return Err(invalid_path(
+            path,
+            "external chunk changed or became a symbolic link while opening",
+        ));
+    }
+    Ok(Some(file))
 }
 
 fn open_nofollow(path: &Path, read: bool, write: bool, create: bool) -> std::io::Result<File> {
@@ -1345,16 +1470,20 @@ fn invalid_path(path: &Path, detail: &'static str) -> SaveError {
 }
 
 struct StagedExternal {
-    temp: PathBuf,
+    staged: PathBuf,
     target: PathBuf,
-    published: bool,
+    keep_on_drop: bool,
 }
 
 impl StagedExternal {
+    fn arm_for_header_commit(&mut self) {
+        self.keep_on_drop = true;
+    }
+
     fn publish(mut self) -> SaveResult<()> {
-        fs::rename(&self.temp, &self.target)
+        fs::rename(&self.staged, &self.target)
             .map_err(|source| io_error("publishing external chunk", &self.target, source))?;
-        self.published = true;
+        self.keep_on_drop = true;
         sync_parent_dir(&self.target);
         Ok(())
     }
@@ -1362,8 +1491,8 @@ impl StagedExternal {
 
 impl Drop for StagedExternal {
     fn drop(&mut self) {
-        if !self.published {
-            let _ = fs::remove_file(&self.temp);
+        if !self.keep_on_drop {
+            let _ = fs::remove_file(&self.staged);
         }
     }
 }
@@ -1381,6 +1510,7 @@ struct Header {
     external: [Option<bool>; HEADER_ENTRIES],
     sector_count: usize,
     occupied_scratch: Vec<bool>,
+    cleared_slots: Vec<usize>,
 }
 
 impl Header {
@@ -1420,7 +1550,7 @@ impl Header {
                 limit: limits.max_region_bytes,
             });
         }
-        let sector_count = usize::try_from(padded_len / SECTOR_BYTES as u64)
+        let mut sector_count = usize::try_from(padded_len / SECTOR_BYTES as u64)
             .map_err(|_| invalid_region(path, "region file is too large for this platform"))?;
         let mut raw = [0_u8; HEADER_BYTES];
         file.seek(SeekFrom::Start(0))
@@ -1430,34 +1560,52 @@ impl Header {
         let mut locations = [None; HEADER_ENTRIES];
         let mut timestamps = [0; HEADER_ENTRIES];
         let mut occupied = vec![false; sector_count];
+        let mut cleared_slots = Vec::new();
         occupied[0] = true;
         occupied[1] = true;
+        // RegionFile.java:81-99: clear individually invalid header entries
+        // (`sectorNumber < 2`, `numSectors == 0`, or `sectorNumber * 4096L > size`)
+        // in memory while keeping all in-bounds slots (including overlapping or
+        // unpadded trailing spans bounded by `max_region_bytes`) and marking
+        // their sectors used.
         for index in 0..HEADER_ENTRIES {
-            let encoded = read_be_u32(&raw, index * 4);
-            if encoded != 0 {
-                let offset = encoded >> 8;
-                let count = encoded as u8;
-                if offset < 2 || count == 0 {
-                    return Err(invalid_region(
-                        path,
-                        "location has an invalid sector offset or count",
-                    ));
-                }
-                let end = (offset as usize)
-                    .checked_add(count as usize)
-                    .ok_or_else(|| invalid_region(path, "location sector range overflow"))?;
-                if end > sector_count {
-                    return Err(invalid_region(path, "location extends beyond region file"));
-                }
-                for slot in &mut occupied[offset as usize..end] {
-                    if *slot {
-                        return Err(invalid_region(path, "location sectors overlap"));
-                    }
-                    *slot = true;
-                }
-                locations[index] = Some(Location { offset, count });
-            }
             timestamps[index] = read_be_u32(&raw, SECTOR_BYTES + index * 4);
+            let encoded = read_be_u32(&raw, index * 4);
+            if encoded == 0 {
+                continue;
+            }
+            let offset = encoded >> 8;
+            let count = encoded as u8;
+            if offset < 2 || count == 0 {
+                cleared_slots.push(index);
+                continue;
+            }
+            let Some(start_byte) = (offset as u64).checked_mul(SECTOR_BYTES as u64) else {
+                cleared_slots.push(index);
+                continue;
+            };
+            if start_byte > length {
+                cleared_slots.push(index);
+                continue;
+            }
+            let Some(end) = (offset as usize).checked_add(count as usize) else {
+                cleared_slots.push(index);
+                continue;
+            };
+            let Some(end_bytes) = (end as u64).checked_mul(SECTOR_BYTES as u64) else {
+                cleared_slots.push(index);
+                continue;
+            };
+            if end_bytes > limits.max_region_bytes {
+                cleared_slots.push(index);
+                continue;
+            }
+            if end > occupied.len() {
+                occupied.resize(end, false);
+                sector_count = end;
+            }
+            occupied[offset as usize..end].fill(true);
+            locations[index] = Some(Location { offset, count });
         }
         Ok(Self {
             locations,
@@ -1465,7 +1613,27 @@ impl Header {
             external: [None; HEADER_ENTRIES],
             sector_count,
             occupied_scratch: occupied,
+            cleared_slots,
         })
+    }
+
+    /// Zeroes any invalid on-disk offset entries cleared during open and syncs
+    /// them before reusing or growing sectors so stale past-EOF offsets cannot
+    /// become valid again once the region grows.
+    fn flush_cleared_slots(&mut self, file: &mut File, path: &Path) -> SaveResult<()> {
+        if self.cleared_slots.is_empty() {
+            return Ok(());
+        }
+        for &index in &self.cleared_slots {
+            file.seek(SeekFrom::Start((index * 4) as u64))
+                .map_err(|source| io_error("seeking cleared region location", path, source))?;
+            file.write_all(&0_u32.to_be_bytes())
+                .map_err(|source| io_error("zeroing cleared region location", path, source))?;
+        }
+        file.sync_data()
+            .map_err(|source| io_error("syncing cleared region locations", path, source))?;
+        self.cleared_slots.clear();
+        Ok(())
     }
 
     fn slot_is_external(
@@ -1486,8 +1654,20 @@ impl Header {
         file.seek(SeekFrom::Start(flag_offset))
             .map_err(|source| io_error("seeking region chunk compression byte", path, source))?;
         let mut compression = [0_u8; 1];
-        file.read_exact(&mut compression)
-            .map_err(|source| io_error("reading region chunk compression byte", path, source))?;
+        match file.read_exact(&mut compression) {
+            Ok(()) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::UnexpectedEof => {
+                self.external[index] = Some(false);
+                return Ok(false);
+            }
+            Err(source) => {
+                return Err(io_error(
+                    "reading region chunk compression byte",
+                    path,
+                    source,
+                ));
+            }
+        }
         let external = (compression[0] & EXTERNAL_STREAM_FLAG) != 0;
         self.external[index] = Some(external);
         Ok(external)
@@ -1497,6 +1677,17 @@ impl Header {
         self.locations
             .iter()
             .flatten()
+            .map(|location| location.offset as usize + location.count as usize)
+            .max()
+            .unwrap_or(2)
+            .max(2)
+    }
+
+    fn used_sector_count_replacing(&self, index: usize, replacement: Option<Location>) -> usize {
+        self.locations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, location)| if i == index { replacement } else { *location })
             .map(|location| location.offset as usize + location.count as usize)
             .max()
             .unwrap_or(2)
@@ -2506,6 +2697,207 @@ mod tests {
         assert_eq!(reopened.read_chunk(0, 0).unwrap(), Some(document(1)));
         assert_eq!(reopened.read_chunk(1, 0).unwrap(), None);
         drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn incompressible_external_document(seed: u64) -> NamedCompound {
+        let mut state = seed | 1;
+        let mut payload = vec![0_i8; 1_100_000];
+        for byte in &mut payload {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as i8;
+        }
+        NamedCompound::new(
+            "",
+            vec![NbtSummaryEntry {
+                name: "payload".into(),
+                value: NbtSummaryValue::ByteArray(payload),
+            }],
+        )
+    }
+
+    #[test]
+    fn external_sidecar_codec_transition_survives_interrupted_publish_and_syncs_before_cleanup() {
+        let (root, path, external) = paths("external-crash-safe");
+        let cache = RegionFileCache::new(2);
+        let syncs = cache.sync_counter();
+        let store = RegionFileStore::with_cache(
+            &path,
+            &external,
+            WorldSaveLimits::default(),
+            cache.clone(),
+        )
+        .unwrap();
+
+        let doc_lz4 = incompressible_external_document(0x1111_2222);
+        let doc_zlib = incompressible_external_document(0x3333_4444);
+
+        store
+            .write_chunk(0, 0, &doc_lz4, RegionCompression::Lz4, 1)
+            .unwrap();
+        // External write syncs newly written stub sector, then syncs header before publishing `.mcc`.
+        assert_eq!(syncs.load(Ordering::Relaxed), 2);
+        let mcc = store.external_path(0, 0);
+        let old_mcc_bytes = fs::read(&mcc).unwrap();
+        let old_offset = read_be_u32(&read_header(&path), 0) >> 8;
+        assert_eq!(store.read_chunk(0, 0).unwrap(), Some(doc_lz4));
+
+        // External-to-external codec change (LZ4 -> Zlib) syncs stub sector and
+        // `.mca` header before replacing `c.0.0.mcc` and leaves no staged sidecar.
+        store
+            .write_chunk(0, 0, &doc_zlib, RegionCompression::Zlib, 2)
+            .unwrap();
+        assert_eq!(syncs.load(Ordering::Relaxed), 4);
+        let new_offset = read_be_u32(&read_header(&path), 0) >> 8;
+        assert_ne!(new_offset, old_offset);
+        let staged_new = store.staged_external_path(0, 0, new_offset);
+        assert!(!staged_new.exists());
+        assert_eq!(store.read_chunk(0, 0).unwrap(), Some(doc_zlib.clone()));
+
+        // Simulate a crash after `.mca` header sync (pointing at `new_offset`
+        // with Zlib) and before renaming `.c.0.0.s<new_offset>.mcc` over the
+        // old LZ4 `c.0.0.mcc`: reopening still decodes the committed Zlib chunk.
+        let new_mcc_bytes = fs::read(&mcc).unwrap();
+        fs::write(&staged_new, &new_mcc_bytes).unwrap();
+        fs::write(&mcc, &old_mcc_bytes).unwrap();
+        cache.evict_path(&path);
+
+        assert_eq!(store.read_chunk(0, 0).unwrap(), Some(doc_zlib));
+
+        // Transitioning back to inline syncs data sector then header before
+        // truncating and removing both the canonical `.mcc` and staged sidecar.
+        store
+            .write_chunk(0, 0, &document(77), RegionCompression::Zlib, 3)
+            .unwrap();
+        assert_eq!(syncs.load(Ordering::Relaxed), 6);
+        assert!(!mcc.exists());
+        assert!(!staged_new.exists());
+        assert_eq!(store.read_chunk(0, 0).unwrap(), Some(document(77)));
+
+        // Clearing an external chunk syncs the cleared header before truncating
+        // and deleting `.mcc`.
+        store
+            .write_chunk(1, 0, &external_document(), RegionCompression::None, 4)
+            .unwrap();
+        assert_eq!(syncs.load(Ordering::Relaxed), 8);
+        assert!(store.external_path(1, 0).exists());
+        store.clear_chunk(1, 0).unwrap();
+        assert_eq!(syncs.load(Ordering::Relaxed), 9);
+        assert!(!store.external_path(1, 0).exists());
+
+        drop(store);
+        drop(cache);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_header_slots_are_cleared_individually_while_protecting_valid_chunks() {
+        let (root, path, external) = paths("per-slot-header-recovery");
+        let store = RegionFileStore::new(&path, &external, WorldSaveLimits::default()).unwrap();
+        store
+            .write_chunk(0, 0, &document(10), RegionCompression::Zlib, 100)
+            .unwrap();
+        store
+            .write_chunk(5, 0, &document(50), RegionCompression::Zlib, 500)
+            .unwrap();
+        drop(store);
+
+        let mut bytes = fs::read(&path).unwrap();
+        let valid_slot_0 = read_be_u32(&bytes, chunk_index(0, 0) * 4);
+        // (1, 0): sector offset < 2 (overlaps header)
+        let idx_header_overlap = chunk_index(1, 0) * 4;
+        bytes[idx_header_overlap..idx_header_overlap + 4]
+            .copy_from_slice(&((1_u32 << 8) | 1).to_be_bytes());
+        // (2, 0): zero sector count
+        let idx_zero_count = chunk_index(2, 0) * 4;
+        bytes[idx_zero_count..idx_zero_count + 4].copy_from_slice(&(2_u32 << 8).to_be_bytes());
+        // (3, 0): stale past-EOF sector (sector 6 > 4-sector file) that would
+        // collide with newly grown sectors if not zeroed on disk before writes.
+        let idx_oob = chunk_index(3, 0) * 4;
+        bytes[idx_oob..idx_oob + 4].copy_from_slice(&((6_u32 << 8) | 1).to_be_bytes());
+        // (4, 0): overlaps valid slot (0, 0) (`RegionFile.java:96` keeps both).
+        let idx_overlap = chunk_index(4, 0) * 4;
+        bytes[idx_overlap..idx_overlap + 4].copy_from_slice(&valid_slot_0.to_be_bytes());
+        // (5, 0): valid trailing chunk whose declared sector count extends past
+        // an unpadded EOF (RegionFile.java:92 only rejects start sector > size).
+        let idx_5 = chunk_index(5, 0) * 4;
+        let slot_5_offset = read_be_u32(&bytes, idx_5) >> 8;
+        bytes[idx_5..idx_5 + 4].copy_from_slice(&((slot_5_offset << 8) | 3).to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        let coords =
+            RegionFileStore::occupied_local_coords_uncached(&path, WorldSaveLimits::default())
+                .unwrap();
+        assert_eq!(coords, vec![(0, 0), (4, 0), (5, 0)]);
+
+        let reopened = RegionFileStore::new(&path, &external, WorldSaveLimits::default()).unwrap();
+        assert_eq!(reopened.read_chunk(0, 0).unwrap(), Some(document(10)));
+        assert_eq!(reopened.read_chunk(4, 0).unwrap(), Some(document(10)));
+        assert_eq!(reopened.read_chunk(5, 0).unwrap(), Some(document(50)));
+        for bad_x in 1..=3 {
+            assert_eq!(reopened.read_chunk(bad_x, 0).unwrap(), None);
+        }
+
+        // Clearing one overlapping slot keeps the shared sector allocated for
+        // the remaining slot, and growing the file zeroes stale past-EOF slots
+        // on disk so they cannot resurrect after reopening.
+        reopened.clear_chunk(4, 0).unwrap();
+        assert_eq!(reopened.read_chunk(0, 0).unwrap(), Some(document(10)));
+        assert_eq!(reopened.read_chunk(4, 0).unwrap(), None);
+
+        reopened
+            .write_chunk(6, 0, &document(60), RegionCompression::Zlib, 600)
+            .unwrap();
+        reopened
+            .write_chunk(1, 0, &document(11), RegionCompression::Zlib, 110)
+            .unwrap();
+        drop(reopened);
+
+        let reopened_again =
+            RegionFileStore::new(&path, &external, WorldSaveLimits::default()).unwrap();
+        assert_eq!(reopened_again.read_chunk(0, 0).unwrap(), Some(document(10)));
+        assert_eq!(reopened_again.read_chunk(1, 0).unwrap(), Some(document(11)));
+        assert_eq!(reopened_again.read_chunk(2, 0).unwrap(), None);
+        assert_eq!(reopened_again.read_chunk(3, 0).unwrap(), None);
+        assert_eq!(reopened_again.read_chunk(4, 0).unwrap(), None);
+        assert_eq!(reopened_again.read_chunk(5, 0).unwrap(), Some(document(50)));
+        assert_eq!(reopened_again.read_chunk(6, 0).unwrap(), Some(document(60)));
+
+        drop(reopened_again);
+
+        // An unpadded 12,000-byte file with a stale slot at sector 3
+        // (`3 * 4096 = 12,288 > 12,000`) must clear that slot against the
+        // original unpadded length when opened for write before padding.
+        let unpadded_path = root.join("r.1.0.mca");
+        let unpadded_store =
+            RegionFileStore::new(&unpadded_path, &external, WorldSaveLimits::default()).unwrap();
+        unpadded_store
+            .write_chunk(32, 0, &document(70), RegionCompression::Zlib, 700)
+            .unwrap();
+        drop(unpadded_store);
+        let mut unpadded_bytes = fs::read(&unpadded_path).unwrap();
+        unpadded_bytes.truncate(12_000);
+        let idx_stale_3 = chunk_index(33, 0) * 4;
+        unpadded_bytes[idx_stale_3..idx_stale_3 + 4]
+            .copy_from_slice(&((3_u32 << 8) | 1).to_be_bytes());
+        fs::write(&unpadded_path, &unpadded_bytes).unwrap();
+
+        let unpadded_reopened =
+            RegionFileStore::new(&unpadded_path, &external, WorldSaveLimits::default()).unwrap();
+        unpadded_reopened
+            .write_chunk(34, 0, &document(72), RegionCompression::Zlib, 720)
+            .unwrap();
+        drop(unpadded_reopened);
+
+        let unpadded_verified =
+            RegionFileStore::new(&unpadded_path, &external, WorldSaveLimits::default()).unwrap();
+        assert_eq!(unpadded_verified.read_chunk(32, 0).unwrap(), Some(document(70)));
+        assert_eq!(unpadded_verified.read_chunk(33, 0).unwrap(), None);
+        assert_eq!(unpadded_verified.read_chunk(34, 0).unwrap(), Some(document(72)));
+        drop(unpadded_verified);
+
         fs::remove_dir_all(root).unwrap();
     }
 }
