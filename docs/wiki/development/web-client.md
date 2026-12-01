@@ -69,9 +69,10 @@ http://127.0.0.1:8080/?username=Steve
 - **通用 `options.txt` 透传（`?opt.<key>=<value>`）**：可传递任意目录内已知
   `options.txt` 键及 `key_*` 按键绑定（如 `?opt.renderDistance=12`、
   `?opt.key_key.attack=key.mouse.right`、`?opt.soundCategory_music=0.25`、
-  `?opt.modelPart_cape=false`）。启动前按类型与键值白名单校验，并仅对当前标签页在内存中
-  合并生效（不写入浏览器同源 `localStorage["bbb.options.txt"]`，当前页保存其他选项时保留
-  原有存储值），未知键或非法值拒绝启动；专用参数（如 `?fov=`、`?volume_<category>=`）仍生效。
+  `?opt.modelPart_cape=false`），仅对当前标签页在内存中合并生效（不写入浏览器同源
+  `localStorage["bbb.options.txt"]`，当前页保存其他选项时保留原有存储值）。URL
+  解析阶段校验键名白名单、基本编码类型以及 `key_*` 键名、`soundCategory_*`（`0.0..=1.0`）、
+  `modelPart_*`、`fullscreenResolution` 与 `tutorialStep`，不合法时拒绝启动；通过编码解析但超出单项语义范围或枚举集合的值（例如 `?opt.renderDistance=100`）会在选项绑定阶段记录警告并忽略，继续启动（需在启动前严格拒绝越界值时应使用 `?render_distance=`、`?fov=` 等专用参数）。
 - **控制、软件 GPU 与确定性步进**：`?control=1|true`（请求浏览器连接 `/control-ws` 反向隧道，需 `bbb-web-host` 已配置 `--mcp-bind` 或 `--control`）、`?software_gpu=1|true`（允许选择软件 WebGPU 适配器，供无显卡 CI / SwiftShader E2E）、`?lockstep=1|true`（虚拟时钟步进模式）。
 
 `bbb-web-host` 命令行参数（详见[命令行参考](cli-reference.md#bbb-web-hostweb-网关)）：

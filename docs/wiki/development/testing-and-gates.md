@@ -105,7 +105,7 @@ second-platform cross-check（`scripts/cross_check.py`）、workspace `cargo tes
 `<git-common-dir>/bbb/gate-log.tsv` 记录分步耗时，并在干净且未移动的 HEAD 上更新 `last-gated`。
 无本地 Vanilla 26.1 缓存时可运行 `cargo dev gate --skip-vanilla` 执行 12 步便携门禁（跳过 Vanilla verify 与
 anchors，`docs-lint` 传 `--skip-vanilla`，Python 测试跑 `--suite portable`，仅记录 `mode:portable` 而不推进 `last-gated`）。
-失败用 `cargo dev batch-gate [<good>..<bad>]` 在临时无头工作树中二分定位首个失败提交。
+失败用 `cargo dev batch-gate [<good>..<bad>]` 在临时无头工作树中沿第一父链二分查找由通过转为失败的边界提交（二分假设区间内仅存在单一通过→失败跳变；若区间内曾修复并再次引入故障，报告的 `first bad commit` 为二分命中的失败边界而非必然是全区间最早的失败提交）。
 
 ## 端到端（E2E）与四条测试线矩阵
 

@@ -242,7 +242,7 @@ CLI 参数覆盖对应选项（未显式传入的 CLI 默认值不覆盖已保�
 | `ext` | 逗号分隔或重复传入的体验增强扩展标识符（如 `zoom,hud_info,item_inspector`） |
 | `narrator` | `off`/`0`、`all`/`1`、`chat`/`2`、`system`/`3` |
 | `volume_<category>` / `soundCategory_<category>` | `0.0..=1.0` 音量覆盖；`<category>` 支持全部 11 类：`master`、`music`、`record`、`weather`、`block`、`hostile`、`neutral`、`player`、`ambient`、`voice`、`ui` |
-| `opt.<key>` | 通用 `options.txt` 键与 `key_*` 按键绑定透传（如 `opt.renderDistance=12`、`opt.key_key.attack=key.mouse.right`）；按白名单与类型校验，仅在当前标签页内存生效，不回写 `localStorage["bbb.options.txt"]`，未知键或非法值拒绝启动 |
+| `opt.<key>` | 通用 `options.txt` 键与 `key_*` 按键绑定透传（如 `opt.renderDistance=12`、`opt.key_key.attack=key.mouse.right`）；仅在当前标签页内存生效，不回写 `localStorage["bbb.options.txt"]`。URL 解析阶段校验键名白名单、基本编码类型以及 `key_*` 键名、`soundCategory_*`（`0.0..=1.0`）、`modelPart_*`、`fullscreenResolution` 与 `tutorialStep`，未知键或格式错误会拒绝启动；通过编码解析但超出单项语义范围或枚举集合的值（如 `opt.renderDistance=100`）会在选项绑定阶段记录警告并忽略，继续使用既有/默认值 |
 | `pack` | 初始 `.zip` 资源包 URL（可重复传入，经 `/proxy/pack` 校验，共享 256 MiB 上限） |
 | `control` | `1` / `true`：请求连接 `/control-ws` 反向通道（要求 `bbb-web-host` 已配置 `--mcp-bind` 或 `--control`，否则返回 `404`） |
 | `software_gpu` | `1` / `true`：允许选择软件 WebGPU 适配器（供 CI/SwiftShader E2E） |
@@ -259,7 +259,7 @@ CLI 参数覆盖对应选项（未显式传入的 CLI 默认值不覆盖已保�
 
 ## 用 MCP 建图（`cargo dev world-build`）
 
-源码入口：`scripts/mcp_world_build.py`（由 `cargo dev world-build` 包装，自动构建并使用当前目标目录下的 `bbb-server` 与 `bbb-admin`）。该入口用于通过独立服务端 MCP 端点按命令文件批量生成、落盘并可选重开校验本地 26.1 存档：
+源码入口：`scripts/mcp_world_build.py`（由 `cargo dev world-build` 包装，默认将 `BBB_WORLD_BUILD_BIN_DIR` 指向当前目标目录的 `<CARGO_TARGET_DIR>/debug` 并直接调用脚本，不会自动编译二进制）。首次运行或干净目标目录下需先执行 `cargo dev build -p bbb-server -p bbb-admin`（或用 `--bin-dir` 指定已构建目录）。该入口用于通过独立服务端 MCP 端点按命令文件批量生成、落盘并可选重开校验本地 26.1 存档：
 
 | 参数 | 必需 | 说明 |
 | --- | --- | --- |
@@ -268,11 +268,14 @@ CLI 参数覆盖对应选项（未显式传入的 CLI 默认值不覆盖已保�
 | `--seed <STRING>` / `--terrain <PRESET>` | 否 | 新建世界种子与地形预设（`normal`、`flat`、`large_biomes`、`amplified`） |
 | `--load-chunk <DIM> <BLOCK_X> <BLOCK_Z>` | 否 | 建造前强制加载并等待目标区块就绪（可重复，使用方块整数坐标） |
 | `--verify <FILE>` | 否 | 落盘停服后重新打开存档并执行的 UTF-8 校验命令文件 |
-| `--bin-dir <DIR>` | 否 | 覆盖 `bbb-server` / `bbb-admin` 所在目录（默认 `cargo dev` 构建产物或 `BBB_WORLD_BUILD_BIN_DIR`） |
+| `--bin-dir <DIR>` | 否 | 覆盖 `bbb-server` / `bbb-admin` 所在目录（默认 `<CARGO_TARGET_DIR>/debug`，由 `cargo dev world-build` 经 `BBB_WORLD_BUILD_BIN_DIR` 传入） |
 
 典型流程（支持实时勘察与批量建图）：
 
 ```sh
+# 0. 构建所需 debug 二进制（或使用 --bin-dir 指向已有构建目录）
+cargo dev build -p bbb-server -p bbb-admin
+
 # 1. 在线勘察：查看 world.* 只读工具模式与指定区域地表高度
 bbb-admin tools --matching world. --schemas
 bbb-admin call world.surface dimension=minecraft:overworld minX=0 minZ=0 maxX=15 maxZ=15

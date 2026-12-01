@@ -169,13 +169,28 @@ bind `bbb-web-host` on loopback (`127.0.0.1:8080`), forward `/ws` to the local
 permitted upstreams), keep the WASM bundle and Vanilla directory read-only, and
 leave `--mcp-bind` / `--control` disabled in production.
 
+Before starting either service, stage one of the three Minecraft Java 26.1
+layouts listed above into the configured `--vanilla-root` directory (replacing
+`/path/to/vanilla` with your prepared cache or `.minecraft` directory) and
+ensure the `bbb` service user can read it; `bbb-web-host` validates the asset
+layout at startup and exits if `--vanilla-root` is empty. On Linux,
+`bbb-web-host.service` sets `ProtectHome=true`, so stage the assets under
+`/var/lib/bbb/vanilla` (or another path outside `/home` and `/root`).
+
 #### Linux (systemd)
 
 ```sh
 install -m 0755 /tmp/bbb-target-main/x86_64-unknown-linux-gnu/release/bbb-web-host /usr/local/bin/
 install -d -o root -g root /var/lib/bbb/web-dist /var/lib/bbb/vanilla
 cp -R /tmp/bbb-web-dist/. /var/lib/bbb/web-dist/
+cp -R /path/to/vanilla/. /var/lib/bbb/vanilla/
+chmod -R a+rX /var/lib/bbb/web-dist /var/lib/bbb/vanilla
 install -d -o bbb -g bbb /var/cache/bbb-web
+# Verify one of the supported 26.1 layouts is readable by user `bbb` before starting.
+runuser -u bbb -- sh -c '
+  (test -r /var/lib/bbb/vanilla/downloads/26.1/26.1.json && test -d /var/lib/bbb/vanilla/downloads/26.1/assets/objects) ||
+  (test -r /var/lib/bbb/vanilla/versions/26.1/26.1.json && test -d /var/lib/bbb/vanilla/assets/objects)
+'
 install -m 0644 packaging/bbb-web-host.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now bbb-web-host
@@ -187,7 +202,14 @@ systemctl enable --now bbb-web-host
 install -m 0755 /tmp/bbb-target-main/aarch64-apple-darwin/release/bbb-web-host /usr/local/bin/
 install -d -o root -g wheel /usr/local/var/bbb/web-dist /usr/local/var/bbb/vanilla
 cp -R /tmp/bbb-web-dist/. /usr/local/var/bbb/web-dist/
+cp -R /path/to/vanilla/. /usr/local/var/bbb/vanilla/
+chmod -R a+rX /usr/local/var/bbb/web-dist /usr/local/var/bbb/vanilla
 install -d -o bbb -g bbb /usr/local/var/cache/bbb-web
+# Verify one of the supported 26.1 layouts is readable by user `bbb` before starting.
+sudo -u bbb sh -c '
+  (test -r /usr/local/var/bbb/vanilla/downloads/26.1/26.1.json && test -d /usr/local/var/bbb/vanilla/downloads/26.1/assets/objects) ||
+  (test -r /usr/local/var/bbb/vanilla/versions/26.1/26.1.json && test -d /usr/local/var/bbb/vanilla/assets/objects)
+'
 mkdir -p /usr/local/var/log
 touch /usr/local/var/log/bbb-web-host.log
 chown bbb:bbb /usr/local/var/log/bbb-web-host.log

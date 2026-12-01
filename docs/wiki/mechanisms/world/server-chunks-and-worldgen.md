@@ -30,7 +30,7 @@
 1. **票据刷新与批次规划**：`world::chunk_lifecycle::generation_queue` 汇总当次新增目标区块列，先按确定性顺序恢复关联存档列；含旧版 `blending_data` 邻居或 retrogen 起点的列留归串行路径。
 2. **并行纯阶段（`chunk::parallel_generation`）**：在 `rayon` 线程池并行计算缺失的 `STRUCTURE_STARTS`、`BIOMES` 以及新生成/续算至 `CARVERS` 的地形雕刻；每条随机流种子由世界种子与 `(chunk_pos, step/index, block_pos, name)` 经 wyrand 派生，与线程调度顺序无关。
 3. **主线程有序提交与波次并行装饰**：
-   - **批次边界**：`background_generation` 开启时，世界 tick 按归档顺序提交已完成的 `6×6` 瓦片批次（`crates/bbb-server-core/src/world/chunk_lifecycle/generation_queue.rs` 中 `BATCH_TILE = 6`）；启动恢复、出生点搜索、玩家所在列与同步 `set_block` 则同步等待所需窗口及 `BATCH_REACH = 8` 区块内已归档批次。
+   - **批次边界**：`background_generation` 开启时，世界 tick 扫描已暂存的 `6×6` 瓦片批次（`crates/bbb-server-core/src/world/chunk_lifecycle/generation_queue.rs` 中 `BATCH_TILE = 6`）：在 `BATCH_REACH = 8` 区块影响范围内按归档顺序提交（若前方批次仍在等待后台阶段，其影响范围内的后续批次一并延后），而位于所有阻塞批次 `BATCH_REACH` 之外且已就绪的后续批次可先行提交；启动恢复、出生点搜索、玩家所在列与同步 `set_block` 则同步等待所需窗口及 `BATCH_REACH = 8` 区块内已归档批次。
    - **光照初始化与 DAG 分层装饰**：提交阶段合并收集前置 `INITIALIZE_LIGHT` 依赖与整批 `FULL` 目标，在世界线程串行执行 `ChunkStore::initialize_light_batch`（`crates/bbb-server-core/src/chunk/lighting.rs`）并冲刷实时光照；随后由 `chunk::features_orchestration::parallel_waves` 按每个 `FEATURES` 目标的 `3×3` 邻域与引用 `StructureStart` 源区块足迹做 DAG 分层，互不重叠的波次在 `rayon` 线程池并行执行，再按规范顺序确定性归并区块、高度图、方块实体、POI 与光照变更，最后统一完成 `LIGHT` 传播、`SPAWN`（仅新生成列）与 `FULL` 晋升。
 4. **激活与下发**：晋升 `FULL` 后统一发布原型实体、登记保存计划刻、应用 `UpgradeData` 邻接修正，并在 `FULL` 就绪后进入客户端发送队列（首次登录仅同步准备出生点所在列，其余视距地形随后续 tick 流式下发）。
 

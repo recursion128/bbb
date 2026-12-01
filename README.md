@@ -28,7 +28,7 @@
 
 ### 2. 在本机开服
 
-选择 Docker 或原生包。终端输出 `server.ready` 后即可连接 `127.0.0.1:25565`。BBB 服务端以仅离线模式运行，默认同时在本机 `127.0.0.1:25585/mcp` 提供 MCP 管理接口（可用 `bbb-admin` 运维）。
+选择 Docker 或原生包。终端输出 `server.ready` 后即可连接 `127.0.0.1:25565`。BBB 服务端以仅离线模式运行，默认在自身环回地址 `127.0.0.1:25585/mcp` 提供 MCP 管理接口。
 
 **Docker（Linux x64 镜像）**：首次运行先创建隔离网络（只需执行一次），使用 `bbb-data` 卷保存世界与管理数据，方便后续同网段挂载 Web 网关：
 
@@ -40,7 +40,9 @@ docker run --rm --name bbb-server --network bbb-quickstart \
   ghcr.io/recursion128/bbb:sha-85fd2fc
 ```
 
-**原生包**：下载 [Linux x64](https://github.com/recursion128/bbb/releases/download/nightly/bbb-server-x86_64-unknown-linux-gnu.tar.gz) 或 [macOS Apple Silicon](https://github.com/recursion128/bbb/releases/download/nightly/bbb-server-aarch64-apple-darwin.tar.gz) 服务端包，解压后运行（世界保存在 `./world`）：
+容器示例仅向宿主机暴露游戏端口 `25565`，MCP 管理接口保持在容器内环回地址 `127.0.0.1:25585/mcp`；运维管理可直接调用镜像内置的 `bbb-admin`（如 `docker exec bbb-server bbb-admin status`）。若需从宿主机或远程直接访问 MCP，须为非环回 `--mcp-bind` 配置 TLS 与 OAuth 2.1 并单独发布管理端口，见[安全与部署指南](docs/wiki/development/security-and-deployment.md)。
+
+**原生包**：下载 [Linux x64](https://github.com/recursion128/bbb/releases/download/nightly/bbb-server-x86_64-unknown-linux-gnu.tar.gz) 或 [macOS Apple Silicon](https://github.com/recursion128/bbb/releases/download/nightly/bbb-server-aarch64-apple-darwin.tar.gz) 服务端包，解压后运行（世界保存在 `./world`，宿主机可直接用 `./bbb-admin status` 访问 `http://127.0.0.1:25585/mcp`）：
 
 ```sh
 ./bbb-server --bind 127.0.0.1:25565 --world ./world

@@ -26,12 +26,12 @@
 ## 平台发布门禁
 
 - **X11 发布行收据为 `not-needed`。** 声明的 Linux 发布行为 Wayland。`bbb` 保留 `winit` 的 X11 分支作为可达实现细节，但不签发 X11 平台发布收据。重开条件：仅当推翻该范围裁决时重开。
-- **macOS aarch64 客户端发布收据（`platform-macos-release`）为 `not-needed`。** 桌面客户端交付覆盖 Linux x86_64 与 Windows x86_64。客户端仍支持针对 macOS 编译，且 `scripts/cross_check.py` 持续编译验证该目标，但没有维护中的 macOS 桌面 GUI 物理运行器，因此 Cocoa/Metal/Quartz/CoreAudio 原生宿主收据不在交付范围内。重开条件：仅当推翻该裁决并具备维护中的 macOS aarch64 桌面运行器可产出收据时重开。
+- **macOS aarch64 客户端发布收据（`platform-macos-release`）为 `not-needed`。** 桌面客户端交付覆盖 Linux x86_64 与 Windows x86_64。在非 macOS 宿主上，`scripts/cross_check.py` 跨平台类型检查会排除依赖链触及 `ring` 原生构建脚本的桌面客户端 crate（如经 `bbb-client-net` 的 `rustls` 引入 `ring` 的 `bbb-client`），仅检查未触及 `ring` 的工作区 crate；原生 macOS CI 作业（`.github/workflows/ci.yml` 中 `test-server-macos`）也仅检查并测试 `bbb-server`、`bbb-admin` 与 `bbb-web-host`，且无维护中的 macOS 桌面 GUI 物理运行器，因此 macOS 桌面客户端持续编译覆盖与 Cocoa/Metal/Quartz/CoreAudio 原生宿主收据均不在当前验证与交付范围内。重开条件：仅当推翻该裁决并新增原生 macOS 桌面客户端编译检查及维护中的 macOS aarch64 桌面运行器可产出收据时重开。
 - **Windows x86_64 自动化物理宿主收据（`platform-windows-release`）为 `not-needed`。** Windows x86_64 / DX12 原生客户端构建、启动、软件 GPU WARP 端到端测试（`cargo dev e2e client --software-gpu`）与 `cargo dev` 工作流均受支持；`scripts/cross_check.py` 在非 macOS 宿主默认检查 `aarch64-apple-darwin`（在 macOS 宿主选择已安装的 `x86_64-unknown-linux-gnu` 或 `x86_64-pc-windows-msvc`，或在已安装时接受显式 `--target x86_64-pc-windows-msvc`）。由于 `scripts/platform-acceptance-gate.sh` 仅驱动 Unix 宿主且无维护中的自动化 Windows 物理 GUI 运行器，Win32/DX12/IME/WASAPI 原生宿主收据不在自动发布门禁范围内。重开条件：仅当推翻该裁决并新增维护中的 Windows x86_64 物理 GUI 运行器时重开。
 
 ## 输入、移动、菜单与交互
 
-- **触屏拆分堆叠与回弹动画为 `not-needed`。** Vanilla 将两者均门控于 `Options.touchscreen`（`AbstractContainerScreen.java:336`, `342`, `411`, `489`；回弹插值 `:146-158`），而 `bbb` 没有触屏输入模式。
+- **触屏拆分堆叠与回弹动画为 `not-needed`。** Vanilla 将两者均门控于 `Options.touchscreen`（`AbstractContainerScreen.java:336`, `342`, `411`, `489`；回弹插值 `:146-158`），而 `bbb` 没有触屏输入模式。重开条件：若客户端新增触屏输入模式与对应 `Options.touchscreen` 开关时重开。
 
 ## 渲染、HUD、调试叠加层与配置
 
@@ -39,9 +39,9 @@
 - **`setRenderBlockOutline` 为 `not-needed`。** 其在 Vanilla 中仅用于 `Minecraft.grabHugeScreenshot` 的 4096 宽全景截图前后临时关闭并恢复方块轮廓，而 `bbb` 没有全景/巨幅截图模式（运行中的 `LevelFrameRoute` 全景标志恒为 `false`）。重开条件：随任何全景截图能力一并重开。
 - **`visualize_chunks_on_server` 为 `not-needed`。** Vanilla 26.1 `ChunkDebugRenderer.emitGizmos` 仅在 `Minecraft.getSingleplayerServer()` 返回 `IntegratedServer` 时通过该服务端执行器读取 `ServerLevel` / `ServerChunkCache` 刷新数据；外部多人客户端没有内置服务端，Vanilla 等价行为为空。重开条件：若仓库新增进程内内置服务端边界时重开。
 - **实体碰撞箱本地服务端绿框与差值箭头为 `not-needed`。** Vanilla 26.1 `EntityHitboxDebugRenderer.getServerEntity` 仅通过 `Minecraft.getSingleplayerServer()` → `IntegratedServer` → `ServerLevel.getEntity` 解析服务端实体；外部多人客户端恒得 `null` 并显示 `bbb` 已实现的红色 `Missing Server Entity` 3D 公告牌。重开条件：随进程内内置服务端边界重开。
-- **无外部客户端 HUD 行的单人专用调试条目为 `not-needed`。** `LocalDifficulty`、`EntitySpawnCounts` 与 `ChunkGenerationStats` 均读取内置本地服务端镜像（`ServerLevel`、`NaturalSpawner.SpawnState`、`ChunkGenerator` / `RandomState` / `BiomeSource`），外部客户端不拥有这些对象。
+- **无外部客户端 HUD 行的单人专用调试条目为 `not-needed`。** `LocalDifficulty`、`EntitySpawnCounts` 与 `ChunkGenerationStats` 均读取内置本地服务端镜像（`ServerLevel`、`NaturalSpawner.SpawnState`、`ChunkGenerator` / `RandomState` / `BiomeSource`），外部客户端不拥有这些对象。重开条件：若仓库新增进程内内置单人服务端边界时重开。
 - **与 Vanilla 截图逐像素黄金哈希一致为 `not-needed`。** 驱动与浮点光栅抖动使跨独立 GPU 技术栈的全帧像素哈希不可靠。重开条件：仅当同后端、同驱动确定性光栅化合同可用时重开。
-- **`F3+F4` `GameModeSwitcherScreen` 鼠标释放修饰键路径为 `not-needed`。** Vanilla 仅对 `keyDebugModifier.matchesMouse(event)` 使用 `mouseReleased`（`KeyMapping.matchesMouse` 仅对 `MOUSE` 类型绑定为真），而 `bbb` 的调试修饰键固定为键盘 `F3` 路径。
+- **`F3+F4` `GameModeSwitcherScreen` 鼠标释放修饰键路径为 `not-needed`。** Vanilla 仅对 `keyDebugModifier.matchesMouse(event)` 使用 `mouseReleased`（`KeyMapping.matchesMouse` 仅对 `MOUSE` 类型绑定为真），而 `bbb` 的调试修饰键固定为键盘 `F3` 路径。重开条件：若客户端允许将调试修饰键绑定至鼠标按键时重开。
 - **游戏内设置 UI 与 UI 驱动的运行时选项修改器为 `not-needed`。** 配置通过命令行/URL 查询参数在启动时提供（例如 `--advanced-item-tooltips`），并配合 Vanilla `options.txt`（及浏览器 `localStorage["bbb.options.txt"]`）加载/迁移与快捷键回写（`F11`、`Ctrl+B`、`F3+H`、`F3+P`）；`bbb` 不提供游戏内配置界面。此裁决同时覆盖 `Minecraft.updateMaxMipLevel`（Vanilla 26.1 唯一调用方为 `VideoSettingsScreen`，`bbb` 使用 Vanilla 默认 mip 级别 4）。重开条件：若 CLI 或受支持的运行时接口在启动后变更 mipmap 级别（并原子重建完整资源与 GPU 代次）时重开。
 - **世界访问/删除、资源包复制与内置服务端区块存储 `SystemToast` 辅助函数为 `not-needed`。** `SystemToast.onWorldAccessFailure`、`onWorldDeleteFailure` 与 `onPackCopyFailure` 仅由标题/选世界界面或游戏内选包界面调用，`onChunkLoadFailure`/`onChunkSaveFailure` 仅由 `IntegratedServer` 调用（`SystemToast.java:132-188`、`IntegratedServer.java:352-363`）。重开条件：前一组随受支持的世界/资源包选择界面重开，后一组随内置服务端重开。
 - **Vanilla OpenGL GPU 警告列表重载监听器为 `not-needed`。** `GpuWarnlistManager.Preparations.apply` 仅在 `GpuDevice.getBackendName()` 严格等于 `OpenGL` 时返回警告，用于驱动 `Options`/`VideoSettingsScreen` 的增强透明分支及 `Minecraft.fillSystemReport` 可选输出。`bbb` 使用 `wgpu` 的 Vulkan/Metal/DX12/WebGPU 后端且无游戏内设置界面，Vanilla 谓词恒为空。重开条件：仅当 OpenGL 后端与增强透明警告进入产品范围时重开。
@@ -60,6 +60,6 @@
 - **自定义/数据包村民类型与职业定义为 `not-needed`。** 两个默认注册表均位于 `BuiltInRegistries`（`VillagerType::bootstrap`、`VillagerProfession::bootstrap`）且不在 `WORLDGEN_REGISTRIES` / `SYNCHRONIZED_REGISTRIES` 中，7 项与 15 项固定目录已自动生成。重开条件：若任一注册表变为网络同步时重开。
 - **自定义/数据包饰纹陶罐纹样定义为 `not-needed`。** Vanilla 26.1 通过 `BuiltInRegistries.registerSimple`（`DecoratedPotPatterns::bootstrap`）在 `WORLDGEN_REGISTRIES` 与 `SYNCHRONIZED_REGISTRIES` 之外注册 `minecraft:decorated_pot_pattern`。重开条件：若陶罐纹样变为网络同步注册表时重开。
 - **自定义/数据包菜单类型定义为 `not-needed`。** Vanilla 26.1 通过 `BuiltInRegistries.registerSimple` 在 `WORLDGEN_REGISTRIES` 与 `SYNCHRONIZED_REGISTRIES` 之外注册 `minecraft:menu`，25 项固定菜单目录已自动生成。重开条件：若菜单类型变为网络同步注册表时重开。
-- **自定义难度、装备槽位/槽位组、实体姿态与声音来源枚举值为 `not-needed`。** Vanilla 26.1 将 `Difficulty`（4 项）、`EquipmentSlot` / `EquipmentSlotGroup`、`Pose`（18 项）与 `SoundSource`（11 项）定义为封闭 Java 枚举并已生成固定目录，无服务端或数据包扩展面。
-- **自定义实体数据序列化器与客户端游戏事件包类型为 `not-needed`。** Vanilla 26.1 在代码中静态分配 43 项 `EntityDataSerializers` 与 14 项 `ClientboundGameEventPacket.Type` 字节 ID，无网络同步注册表面。
-- **自定义物品、方块或方块状态注册表定义为 `not-needed`。** Vanilla 26.1 物品协议 ID（1506 项）与方块/全局方块状态 ID（29,873 个状态）来自固定内置客户端注册而非网络同步的服务端/数据包注册表；修改内置注册顺序的模组客户端不在 Vanilla 26.1 线协议目标范围内。
+- **自定义难度、装备槽位/槽位组、实体姿态与声音来源枚举值为 `not-needed`。** Vanilla 26.1 将 `Difficulty`（4 项）、`EquipmentSlot` / `EquipmentSlotGroup`、`Pose`（18 项）与 `SoundSource`（11 项）定义为封闭 Java 枚举并已生成固定目录，无服务端或数据包扩展面。重开条件：若目标协议将上述任一枚举改为网络同步或数据包可扩展注册表时重开。
+- **自定义实体数据序列化器与客户端游戏事件包类型为 `not-needed`。** Vanilla 26.1 在代码中静态分配 43 项 `EntityDataSerializers` 与 14 项 `ClientboundGameEventPacket.Type` 字节 ID，无网络同步注册表面。重开条件：若目标协议将实体数据序列化器或游戏事件类型改为网络同步注册表时重开。
+- **自定义物品、方块或方块状态注册表定义为 `not-needed`。** Vanilla 26.1 物品协议 ID（1506 项）与方块/全局方块状态 ID（29,873 个状态）来自固定内置客户端注册而非网络同步的服务端/数据包注册表；修改内置注册顺序的模组客户端不在 Vanilla 26.1 线协议目标范围内。重开条件：若目标协议支持通过网络同步扩展客户端方块或物品注册表时重开。
