@@ -19,7 +19,7 @@ mod gpu;
 pub(super) use gpu::ParticleQuad;
 pub(super) use gpu::{
     create_particle_atlas_gpu, create_particle_core_pipelines, create_selected_particle_pipeline,
-    update_particle_atlas_gpu, ParticleAtlasGpu, ParticleCorePipelines,
+    update_particle_atlas_patches_gpu, ParticleAtlasGpu, ParticleCorePipelines,
 };
 pub use gpu::{ParticleGpuInstance, ParticleQuadBuffer};
 

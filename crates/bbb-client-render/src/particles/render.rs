@@ -34,11 +34,14 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn update_particle_atlas(&mut self, rgba: &[u8]) -> Result<()> {
+    pub fn update_particle_atlas_patches(
+        &mut self,
+        patches: &[bbb_client_assets::AtlasMipPatch],
+    ) -> Result<()> {
         let Some(atlas) = self.pack.particle_atlas.as_ref() else {
             return Ok(());
         };
-        update_particle_atlas_gpu(&self.queue, atlas, rgba)
+        update_particle_atlas_patches_gpu(&self.queue, atlas, patches)
     }
 
     /// Terrain-atlas sprites in terrain texture index order.

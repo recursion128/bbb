@@ -14,6 +14,7 @@ use std::{
 use anyhow::{Context, Result};
 use bbb_client_assets::{
     AtlasLayout, AtlasPacker, AtlasSprite, ContentRegistryAssetProjection, PackRoots, SpriteImage,
+    MISSING_TEXTURE_ID,
 };
 use bbb_client_render::item_model::NativeItemRuntime;
 use bbb_client_render::{ParticleSpriteUv, ParticleUvRect, Renderer};
@@ -46,8 +47,8 @@ use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::item_types::{VANILLA_ITEM_ENDER_EYE_ID, VANILLA_ITEM_SPLASH_POTION_ID};
 use bbb_protocol::packets::{
     BlockPos, ClientParticleStatus, Direction as ProtocolDirection, FireworkExplosionShapeSummary,
-    FireworkExplosionSummary, ItemStackSummary, ItemStackTemplateSummary, LevelEvent,
-    LevelParticles, ParticleOptions, ParticlePayload, SoundSource, Vec3d,
+    ItemStackSummary, ItemStackTemplateSummary, LevelEvent, LevelParticles, ParticleOptions,
+    ParticlePayload, SoundSource, Vec3d,
 };
 use bbb_protocol::particle_types::VanillaParticleCodecFamily;
 use bbb_protocol::sound_event_types::vanilla_sound_event_registry_id;
@@ -479,9 +480,18 @@ impl NativeParticleResources {
         let defined = ParticleKind::all()
             .map(|kind| definition(kind).is_some() || definitionless_particle_kind(kind))
             .collect();
+        let missing_sprite = sprite_indices
+            .get(MISSING_TEXTURE_ID)
+            .copied()
+            .unwrap_or(MISSING_PARTICLE_SPRITE);
+        // Vanilla `ParticleResources.java:227-247`: unresolved texture IDs and
+        // explicitly empty texture lists both bind the stitched `minecraft:missingno` sprite.
         let kind_sprites: Vec<Box<[u32]>> = ParticleKind::all()
             .map(|kind| {
                 definition(kind).map_or_else(Box::default, |definition| {
+                    if definition.textures.is_empty() {
+                        return Box::from([missing_sprite]);
+                    }
                     definition
                         .textures
                         .iter()
@@ -489,7 +499,7 @@ impl NativeParticleResources {
                             sprite_indices
                                 .get(texture.as_str())
                                 .copied()
-                                .unwrap_or(MISSING_PARTICLE_SPRITE)
+                                .unwrap_or(missing_sprite)
                         })
                         .collect()
                 })
@@ -551,31 +561,22 @@ impl NativeParticleRenderRuntime {
         if !self.atlas.has_animation() {
             return;
         }
-        let Some(tick) = advance_particle_texture_animation_tick(self, bbb_client_clock::now())
+        let Some((previous_tick, tick)) =
+            advance_particle_texture_animation_tick(self, bbb_client_clock::now())
         else {
             return;
         };
-        match self.atlas.animation_atlas_frame(tick) {
-            Ok(Some(frame)) => {
-                if frame.width != self.atlas.width || frame.height != self.atlas.height {
-                    tracing::warn!(
-                        width = frame.width,
-                        height = frame.height,
-                        atlas_width = self.atlas.width,
-                        atlas_height = self.atlas.height,
-                        "animated particle atlas frame dimensions changed"
-                    );
-                    return;
-                }
-                if let Err(err) = renderer.update_particle_atlas(&frame.rgba) {
+        match self.atlas.animation_atlas_patches(previous_tick, tick) {
+            Ok(patches) if patches.is_empty() => {}
+            Ok(patches) => {
+                if let Err(err) = renderer.update_particle_atlas_patches(&patches) {
                     tracing::warn!(?err, "failed to update animated particle texture atlas");
                 }
             }
-            Ok(None) => {}
             Err(err) => {
                 tracing::warn!(
                     ?err,
-                    "failed to stitch animated particle texture atlas frame"
+                    "failed to build animated particle texture atlas patches"
                 );
             }
         }

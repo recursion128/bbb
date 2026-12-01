@@ -3,11 +3,12 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use bbb_protocol::packets::SoundSource;
+use bbb_protocol::packets::{FireworkExplosionSummary, SoundSource};
 
 use crate::{ParticleBlockFluidSurfaceSample, TakeItemEntityPickupParticleState, WorldStore};
 
 mod descriptors;
+mod firework;
 mod instance;
 mod kinds;
 
@@ -23,6 +24,9 @@ pub use kinds::{
 };
 
 const MAX_PARTICLES_PER_GROUP: usize = 16_384;
+/// Byte budget across all live multi-star firework starters so overlapping
+/// high-color-count rockets cannot retain unbounded descriptor memory.
+const MAX_FIREWORK_STARTER_BYTES: usize = 4 * 1024 * 1024;
 /// Sprite slot that names no atlas sprite (an unresolved texture id); keeps the
 /// slot count, and so the sprite RNG draws, of the definition it came from.
 pub const MISSING_PARTICLE_SPRITE: u32 = u32::MAX;
@@ -425,6 +429,8 @@ impl ParticleSpriteTable {
 #[derive(Debug, Clone)]
 pub struct ParticleEngine {
     pending: PendingParticles,
+    firework_starters: VecDeque<firework::FireworkStarter>,
+    firework_starter_bytes: usize,
     active: [VecDeque<ParticleInstance>; ParticleRenderGroup::ALL.len()],
     sounds: VecDeque<ParticleSound>,
     scheduled_sounds: Vec<ScheduledParticleSound>,
@@ -443,6 +449,8 @@ impl ParticleEngine {
     fn with_seed(seed: i64) -> Self {
         Self {
             pending: PendingParticles::default(),
+            firework_starters: VecDeque::new(),
+            firework_starter_bytes: 0,
             active: Default::default(),
             sounds: VecDeque::new(),
             scheduled_sounds: Vec::new(),
@@ -452,21 +460,22 @@ impl ParticleEngine {
         }
     }
 
-    /// A new sprite table also drops live and queued particles, whose sprite
-    /// indices point into the old one (`Minecraft.java:608`:
+    /// A new sprite table also drops live, queued, and scheduled particles
+    /// plus pending/delayed particle sounds, matching Vanilla's reload hook
+    /// (`Minecraft.java:608`:
     /// `particleResources.onReload(particleEngine::clearParticles)`).
     pub fn set_sprites(&mut self, sprites: ParticleSpriteTable) {
         self.sprites = sprites;
-        self.pending = PendingParticles::default();
-        for group in &mut self.active {
-            group.clear();
-        }
+        self.clear();
     }
 
     /// Drops all live particles, queued spawns, emitters, and pending/delayed
-    /// particle sounds on level replacement or disconnect (`ParticleEngine.clearParticles`).
+    /// particle sounds on level replacement, resource reload, or disconnect
+    /// (`ParticleEngine.clearParticles`).
     pub fn clear(&mut self) {
         self.pending = PendingParticles::default();
+        self.firework_starters.clear();
+        self.firework_starter_bytes = 0;
         for group in &mut self.active {
             group.clear();
         }
@@ -476,6 +485,84 @@ impl ParticleEngine {
 
     pub fn spawn(&mut self, spawn: ParticleSpawn) {
         self.pending.push(spawn);
+    }
+
+    /// Emits star 0 of a firework explosion immediately into `pending` and
+    /// retains only the remaining explosion descriptors to generate one star
+    /// every 2 client ticks (`FireworkParticles.java:240-270`) without
+    /// pre-allocating future bursts past `MAX_PARTICLES_PER_GROUP` or
+    /// `MAX_FIREWORK_STARTER_BYTES`.
+    pub fn spawn_firework_explosion(
+        &mut self,
+        position: [f64; 3],
+        movement: [f64; 3],
+        explosions: &[FireworkExplosionSummary],
+        emit_firework: bool,
+        emit_flash: bool,
+    ) {
+        let Some((first, rest)) = explosions.split_first() else {
+            return;
+        };
+        firework::emit_firework_explosion_group(
+            &mut self.pending,
+            &mut self.random,
+            position,
+            movement,
+            first,
+            emit_firework,
+            emit_flash,
+        );
+        if rest.is_empty() || (!emit_firework && !emit_flash) {
+            return;
+        }
+        let mut kept = Vec::new();
+        let mut color_bytes = 0usize;
+        let mut estimated_bytes = 0usize;
+        for explosion in rest {
+            let entry_bytes = firework::firework_explosion_entry_bytes(explosion);
+            if estimated_bytes.saturating_add(entry_bytes) > MAX_FIREWORK_STARTER_BYTES {
+                break;
+            }
+            let cloned = explosion.clone();
+            color_bytes =
+                color_bytes.saturating_add(firework::firework_explosion_color_bytes(&cloned));
+            estimated_bytes = estimated_bytes.saturating_add(entry_bytes);
+            kept.push(cloned);
+        }
+        if kept.is_empty() {
+            return;
+        }
+        kept.shrink_to_fit();
+        let queued = VecDeque::from(kept);
+        let queued_bytes = queued
+            .capacity()
+            .saturating_mul(std::mem::size_of::<FireworkExplosionSummary>())
+            .saturating_add(color_bytes);
+        if queued_bytes > MAX_FIREWORK_STARTER_BYTES {
+            return;
+        }
+        while self.firework_starters.len() == MAX_PARTICLES_PER_GROUP
+            || self.firework_starter_bytes.saturating_add(queued_bytes) > MAX_FIREWORK_STARTER_BYTES
+        {
+            let Some(evicted) = self.firework_starters.pop_front() else {
+                break;
+            };
+            self.firework_starter_bytes = self
+                .firework_starter_bytes
+                .saturating_sub(evicted.retained_bytes);
+        }
+        self.firework_starter_bytes = self.firework_starter_bytes.saturating_add(queued_bytes);
+        self.firework_starters.push_back(firework::FireworkStarter {
+            position,
+            movement,
+            explosions: queued,
+            retained_bytes: queued_bytes,
+            emit_firework,
+            emit_flash,
+            // Star 0 enters `active` on tick 1, so star 1 is due on tick 3
+            // (2 ticks later) and subsequent stars follow every 2 ticks.
+            delay_ticks: 3,
+        });
     }
 
     /// Vanilla `ItemPickupParticle`, created directly by
@@ -513,8 +600,46 @@ impl ParticleEngine {
         for _ in 0..ticks {
             self.tick_active(level, context);
             self.update_scheduled_sounds(context.sound_camera_position);
+            self.tick_firework_starters();
             self.drain_pending(context.scope);
         }
+    }
+
+    fn tick_firework_starters(&mut self) {
+        let Self {
+            pending,
+            firework_starters,
+            firework_starter_bytes,
+            random,
+            ..
+        } = self;
+        firework_starters.retain_mut(|starter| {
+            starter.delay_ticks = starter.delay_ticks.saturating_sub(1);
+            if starter.delay_ticks != 0 {
+                return true;
+            }
+            if let Some(explosion) = starter.explosions.pop_front() {
+                let freed = firework::firework_explosion_color_bytes(&explosion);
+                starter.retained_bytes = starter.retained_bytes.saturating_sub(freed);
+                *firework_starter_bytes = firework_starter_bytes.saturating_sub(freed);
+                firework::emit_firework_explosion_group(
+                    pending,
+                    random,
+                    starter.position,
+                    starter.movement,
+                    &explosion,
+                    starter.emit_firework,
+                    starter.emit_flash,
+                );
+            }
+            if starter.explosions.is_empty() {
+                *firework_starter_bytes =
+                    firework_starter_bytes.saturating_sub(starter.retained_bytes);
+                return false;
+            }
+            starter.delay_ticks = 2;
+            true
+        });
     }
 
     fn update_scheduled_sounds(&mut self, camera_position: Option<[f64; 3]>) {

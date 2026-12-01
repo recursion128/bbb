@@ -670,7 +670,7 @@ impl ParticleRandom {
         high.wrapping_add(low)
     }
 
-    pub(super) fn next_gaussian(&mut self) -> f64 {
+    pub(crate) fn next_gaussian(&mut self) -> f64 {
         if let Some(next) = self.next_next_gaussian.take() {
             return next;
         }
@@ -694,7 +694,7 @@ impl ParticleRandom {
         ((high << 27) | low) as f64 / (1_u64 << 53) as f64
     }
 
-    fn next_index(&mut self, len: usize) -> Option<usize> {
+    pub(crate) fn next_index(&mut self, len: usize) -> Option<usize> {
         if len == 0 {
             return None;
         }

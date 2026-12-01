@@ -51,35 +51,32 @@ impl NativeParticleRuntime {
         }
     }
 
-    /// `FireworkParticles.Starter`: blast sound, sparks and flash per
-    /// explosion, then the delayed twinkle.
+    /// `FireworkParticles.Starter` (`FireworkParticles.java:215-281`): blast
+    /// sound, one explosion group's sparks and flash every 2 client ticks,
+    /// then the delayed twinkle.
     pub(crate) fn spawn_firework_explosion_particles(
         &mut self,
         out: &mut ParticleEngine,
         state: &FireworkRocketExplosionParticleState,
         camera_position: Option<[f64; 3]>,
     ) {
-        let firework = self.defined(ParticleKind::FIREWORK);
-        let flash = self.defined(ParticleKind::FLASH);
-        let position = state.position;
-        let movement = state.delta_movement;
+        let emit_firework = self.defined(ParticleKind::FIREWORK).is_some();
+        let emit_flash = self.defined(ParticleKind::FLASH).is_some();
 
         if !state.explosions.is_empty() {
             let sound = self.firework_blast_sound(state, camera_position);
             out.play_sound(sound);
-        }
-
-        for explosion in &state.explosions {
-            if let Some(firework) = firework {
-                self.spawn_firework_explosion_sparks(out, firework, position, movement, explosion);
-            }
-            if let Some(flash) = flash {
-                let colors = firework_explosion_colors(explosion);
-                out.spawn(
-                    particle_spawn(flash, position, Vec3d::default())
-                        .with_params(ParticleParams::Color(firework_argb_color(colors[0]))),
-                );
-            }
+            out.spawn_firework_explosion(
+                [state.position.x, state.position.y, state.position.z],
+                [
+                    state.delta_movement.x,
+                    state.delta_movement.y,
+                    state.delta_movement.z,
+                ],
+                &state.explosions,
+                emit_firework,
+                emit_flash,
+            );
         }
 
         if state
@@ -182,201 +179,6 @@ impl NativeParticleRuntime {
             far_sound: Some((sounds.twinkle_far, 256.0)),
         }
     }
-
-    fn spawn_firework_explosion_sparks(
-        &mut self,
-        out: &mut ParticleEngine,
-        kind: ParticleKind,
-        position: Vec3d,
-        movement: Vec3d,
-        explosion: &FireworkExplosionSummary,
-    ) {
-        let colors = firework_explosion_colors(explosion);
-        let spark = FireworkSpark {
-            kind,
-            position,
-            colors: &colors,
-            explosion,
-        };
-        match explosion.shape {
-            FireworkExplosionShapeSummary::SmallBall => {
-                self.spawn_firework_particle_ball(out, &spark, 0.25, 2);
-            }
-            FireworkExplosionShapeSummary::LargeBall => {
-                self.spawn_firework_particle_ball(out, &spark, 0.5, 4);
-            }
-            FireworkExplosionShapeSummary::Star => {
-                self.spawn_firework_particle_shape(
-                    out,
-                    &spark,
-                    0.5,
-                    FIREWORK_STAR_PARTICLE_COORDS,
-                    false,
-                );
-            }
-            FireworkExplosionShapeSummary::Creeper => {
-                self.spawn_firework_particle_shape(
-                    out,
-                    &spark,
-                    0.5,
-                    FIREWORK_CREEPER_PARTICLE_COORDS,
-                    true,
-                );
-            }
-            FireworkExplosionShapeSummary::Burst => {
-                self.spawn_firework_particle_burst(out, &spark, movement);
-            }
-        }
-    }
-
-    fn spawn_firework_particle_ball(
-        &mut self,
-        out: &mut ParticleEngine,
-        spark: &FireworkSpark<'_>,
-        base_speed: f64,
-        steps: i32,
-    ) {
-        for y_step in -steps..=steps {
-            for x_step in -steps..=steps {
-                let mut z_step = -steps;
-                while z_step <= steps {
-                    let xa =
-                        f64::from(x_step) + (self.random.next_f64() - self.random.next_f64()) * 0.5;
-                    let ya =
-                        f64::from(y_step) + (self.random.next_f64() - self.random.next_f64()) * 0.5;
-                    let za =
-                        f64::from(z_step) + (self.random.next_f64() - self.random.next_f64()) * 0.5;
-                    let len = (xa * xa + ya * ya + za * za).sqrt() / base_speed
-                        + self.random.next_gaussian() * 0.05;
-                    let velocity = Vec3d {
-                        x: xa / len,
-                        y: ya / len,
-                        z: za / len,
-                    };
-                    self.spawn_firework_spark(out, spark, velocity);
-                    if y_step != -steps && y_step != steps && x_step != -steps && x_step != steps {
-                        z_step += steps * 2 - 1;
-                    }
-                    z_step += 1;
-                }
-            }
-        }
-    }
-
-    fn spawn_firework_particle_shape(
-        &mut self,
-        out: &mut ParticleEngine,
-        spark: &FireworkSpark<'_>,
-        base_speed: f64,
-        coords: &[[f64; 2]],
-        flat: bool,
-    ) {
-        let sx = coords[0][0];
-        let sy = coords[0][1];
-        self.spawn_firework_spark(
-            out,
-            spark,
-            Vec3d {
-                x: sx * base_speed,
-                y: sy * base_speed,
-                z: 0.0,
-            },
-        );
-        let base_angle = f64::from(self.random.next_float()) * std::f64::consts::PI;
-        let angle_mod = if flat { 0.034 } else { 0.34 };
-
-        for angle_step in 0..3 {
-            let angle = base_angle + f64::from(angle_step) * std::f64::consts::PI * angle_mod;
-            let mut ox = sx;
-            let mut oy = sy;
-            for coord in coords.iter().skip(1) {
-                let tx = coord[0];
-                let ty = coord[1];
-                for sub_step_index in 1..=4 {
-                    let sub_step = f64::from(sub_step_index) * 0.25;
-                    let mut xa = lerp_f64(sub_step, ox, tx) * base_speed;
-                    let ya = lerp_f64(sub_step, oy, ty) * base_speed;
-                    let za = xa * angle.sin();
-                    xa *= angle.cos();
-                    for flip in [-1.0, 1.0] {
-                        self.spawn_firework_spark(
-                            out,
-                            spark,
-                            Vec3d {
-                                x: xa * flip,
-                                y: ya,
-                                z: za * flip,
-                            },
-                        );
-                    }
-                }
-                ox = tx;
-                oy = ty;
-            }
-        }
-    }
-
-    fn spawn_firework_particle_burst(
-        &mut self,
-        out: &mut ParticleEngine,
-        spark: &FireworkSpark<'_>,
-        movement: Vec3d,
-    ) {
-        let base_off_x = self.random.next_gaussian() * 0.05;
-        let base_off_z = self.random.next_gaussian() * 0.05;
-        for _ in 0..70 {
-            let velocity = Vec3d {
-                x: movement.x * 0.5 + self.random.next_gaussian() * 0.15 + base_off_x,
-                y: movement.y * 0.5 + self.random.next_f64() * 0.5,
-                z: movement.z * 0.5 + self.random.next_gaussian() * 0.15 + base_off_z,
-            };
-            self.spawn_firework_spark(out, spark, velocity);
-        }
-    }
-
-    /// `FireworkParticles.Starter.createParticle`.
-    fn spawn_firework_spark(
-        &mut self,
-        out: &mut ParticleEngine,
-        spark: &FireworkSpark<'_>,
-        velocity: Vec3d,
-    ) {
-        let color = firework_spark_color(random_firework_color(spark.colors, &mut self.random));
-        let fade_to = (!spark.explosion.fade_colors.is_empty()).then(|| {
-            let [red, green, blue, _] = firework_argb_color(random_firework_color(
-                &spark.explosion.fade_colors,
-                &mut self.random,
-            ));
-            [red, green, blue]
-        });
-        out.spawn(
-            particle_spawn(spark.kind, spark.position, velocity).with_params(
-                ParticleParams::FireworkSpark {
-                    color,
-                    fade_to,
-                    trail: spark.explosion.has_trail,
-                    twinkle: spark.explosion.has_twinkle,
-                    half_lifetime: false,
-                },
-            ),
-        );
-    }
-}
-
-/// The per-explosion inputs every spark shares.
-struct FireworkSpark<'a> {
-    kind: ParticleKind,
-    position: Vec3d,
-    colors: &'a [i32],
-    explosion: &'a FireworkExplosionSummary,
-}
-
-fn firework_explosion_colors(explosion: &FireworkExplosionSummary) -> Vec<i32> {
-    if explosion.colors.is_empty() {
-        vec![FIREWORK_BLACK_COLOR]
-    } else {
-        explosion.colors.clone()
-    }
 }
 
 fn firework_twinkle_delay_ticks(explosion_count: usize) -> u32 {
@@ -387,45 +189,97 @@ fn firework_twinkle_delay_ticks(explosion_count: usize) -> u32 {
     }
 }
 
-fn random_firework_color(colors: &[i32], random: &mut LegacyRandom) -> i32 {
-    let index = random.next_i32(colors.len() as i32) as usize;
-    colors[index]
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbb_client_world::{
+        particles::{ParticleLevel, ParticleTickContext},
+        ParticleBlockFluidSurfaceSample,
+    };
+    use bbb_protocol::packets::FireworkExplosionSummary;
 
-fn firework_spark_color(rgb: i32) -> [f32; 4] {
-    let [red, green, blue, _] = firework_argb_color(rgb);
-    [red, green, blue, 0.99]
-}
+    struct OpenAirLevel;
 
-fn firework_argb_color(argb: i32) -> [f32; 4] {
-    [
-        ((argb >> 16) & 0xff) as f32 / 255.0,
-        ((argb >> 8) & 0xff) as f32 / 255.0,
-        (argb & 0xff) as f32 / 255.0,
-        ((argb >> 24) & 0xff) as f32 / 255.0,
-    ]
-}
+    impl ParticleLevel for OpenAirLevel {
+        fn entity_position(&self, _id: i32) -> Option<[f64; 3]> {
+            None
+        }
 
-const FIREWORK_BLACK_COLOR: i32 = 1_973_019;
-const FIREWORK_CREEPER_PARTICLE_COORDS: &[[f64; 2]] = &[
-    [0.0, 0.2],
-    [0.2, 0.2],
-    [0.2, 0.6],
-    [0.6, 0.6],
-    [0.6, 0.2],
-    [0.2, 0.2],
-    [0.2, 0.0],
-    [0.4, 0.0],
-    [0.4, -0.6],
-    [0.2, -0.6],
-    [0.2, -0.4],
-    [0.0, -0.4],
-];
-const FIREWORK_STAR_PARTICLE_COORDS: &[[f64; 2]] = &[
-    [0.0, 1.0],
-    [0.3455, 0.309],
-    [0.9511, 0.309],
-    [0.3795918367346939, -0.12653061224489795],
-    [0.6122448979591837, -0.8040816326530612],
-    [0.0, -0.35918367346938773],
-];
+        fn clip_movement(
+            &self,
+            _position: [f64; 3],
+            movement: [f64; 3],
+            _half_width: f64,
+            _height: f64,
+        ) -> [f64; 3] {
+            movement
+        }
+
+        fn block_fluid_surface(&self, _position: [f64; 3]) -> ParticleBlockFluidSurfaceSample {
+            ParticleBlockFluidSurfaceSample::default()
+        }
+    }
+
+    fn test_explosion(color: i32, has_twinkle: bool) -> FireworkExplosionSummary {
+        FireworkExplosionSummary {
+            shape: FireworkExplosionShapeSummary::SmallBall,
+            colors: vec![color],
+            fade_colors: Vec::new(),
+            has_trail: false,
+            has_twinkle,
+        }
+    }
+
+    #[test]
+    fn multi_star_firework_staggers_stars_every_two_ticks_and_clears_on_reload() {
+        let mut runtime = NativeParticleRuntime::for_tests();
+        let mut engine = ParticleEngine::default();
+        let state = FireworkRocketExplosionParticleState {
+            entity_id: 1,
+            position: Vec3d {
+                x: 0.0,
+                y: 80.0,
+                z: 0.0,
+            },
+            delta_movement: Vec3d::default(),
+            has_explosions: true,
+            explosions: vec![
+                test_explosion(0xff0000, false),
+                test_explosion(0x00ff00, true),
+                test_explosion(0x0000ff, false),
+            ],
+        };
+        runtime.spawn_firework_explosion_particles(&mut engine, &state, Some([0.0, 80.0, 0.0]));
+
+        let level = OpenAirLevel;
+        let ctx = ParticleTickContext::default();
+        let flash_count = |engine: &ParticleEngine| {
+            engine
+                .instances()
+                .filter(|instance| instance.kind == ParticleKind::FLASH)
+                .count()
+        };
+
+        // Tick 1 activates only star 0 (its sparks + 1 flash).
+        engine.advance(1, &level, ctx);
+        let star_0_total = engine.len();
+        assert_eq!(flash_count(&engine), 1);
+        assert!(star_0_total > 1);
+
+        // Tick 2 does not release star 1 yet.
+        engine.advance(1, &level, ctx);
+        assert_eq!(flash_count(&engine), 1);
+
+        // Tick 3 releases star 1 (2 ticks after star 0).
+        engine.advance(1, &level, ctx);
+        assert_eq!(flash_count(&engine), 2);
+        assert!(engine.len() > star_0_total);
+
+        // Resource reload before star 2 drops live particles, star 2, and delayed twinkle.
+        let _ = engine.drain_sounds().count();
+        engine.set_sprites(ParticleSpriteTable::default());
+        engine.advance(30, &level, ctx);
+        assert!(engine.is_empty());
+        assert_eq!(engine.drain_sounds().count(), 0);
+    }
+}

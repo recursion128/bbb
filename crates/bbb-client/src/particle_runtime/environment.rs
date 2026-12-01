@@ -30,7 +30,7 @@ impl NativeParticleRuntime {
                 z: spawn.position[2],
             };
             if !self.should_spawn_level_particle(
-                kind.override_limiter(),
+                kind.override_limiter_with_registry(&self.content_registry),
                 spawn.always_show,
                 position,
                 camera_position,
@@ -117,4 +117,53 @@ pub(crate) fn particle_utils_axis_sample(
         },
     };
     (position, velocity)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use bbb_client_world::particles::{ParticleEngine, ParticleKind};
+    use bbb_protocol::{
+        content_registry::{ContentRegistryBuilder, ModParticleRegistration},
+        packets::ClientParticleStatus,
+    };
+
+    use super::*;
+    use crate::particle_runtime::ClientParticle;
+
+    #[test]
+    fn custom_environment_particle_honors_registry_override_limiter_under_minimal_status() {
+        let mut builder = ContentRegistryBuilder::new();
+        builder.register_particle(ModParticleRegistration {
+            resource_id: "bbb_demo:always_visible_ambient".to_string(),
+            override_limiter: true,
+        });
+        let registry = Arc::new(builder.freeze().expect("valid modded registry"));
+        let mod_id = registry
+            .particle_by_resource_id("bbb_demo:always_visible_ambient")
+            .unwrap()
+            .id;
+        let kind = ParticleKind::from_protocol_id_with_registry(mod_id, &registry).unwrap();
+
+        let mut runtime = NativeParticleRuntime::for_tests();
+        runtime.particle_status = ClientParticleStatus::Minimal;
+        runtime.sync_content_registry(registry, None);
+
+        let mut engine = ParticleEngine::default();
+        runtime.spawn_environment_particles(
+            &mut engine,
+            &[EnvironmentParticleSpawn {
+                particle: ClientParticle::simple(kind),
+                position: [0.5, 64.5, 0.5],
+                velocity: [0.0; 3],
+                always_show: false,
+                color_source: None,
+            }],
+            Some([0.5, 64.5, 0.5]),
+            None,
+            None,
+        );
+        assert_eq!(engine.pending_len(), 1);
+    }
 }

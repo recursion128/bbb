@@ -10,7 +10,7 @@ use crate::{
     pipeline_builder::{depth_stencil_state, RenderPipelineBuilder},
     texture_sampling::{
         create_camera_texture_bind_group, create_nearest_clamp_sampler, upload_rgba_texture,
-        validate_rgba, write_texture_rgba,
+        validate_rgba,
     },
 };
 
@@ -622,14 +622,19 @@ pub(crate) fn create_particle_atlas_gpu(
     })
 }
 
-pub(crate) fn update_particle_atlas_gpu(
+pub(crate) fn update_particle_atlas_patches_gpu(
     queue: &wgpu::Queue,
     atlas: &ParticleAtlasGpu,
-    rgba: &[u8],
+    patches: &[bbb_client_assets::AtlasMipPatch],
 ) -> Result<()> {
-    validate_rgba(atlas.width, atlas.height, rgba)?;
-    write_texture_rgba(queue, &atlas.texture, 0, atlas.width, atlas.height, rgba);
-    Ok(())
+    crate::gpu::write_texture_atlas_mip_patches_gpu(
+        queue,
+        &atlas.texture,
+        atlas.width,
+        atlas.height,
+        1,
+        patches,
+    )
 }
 
 fn particle_vertex_layout() -> wgpu::VertexBufferLayout<'static> {

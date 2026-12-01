@@ -177,18 +177,86 @@ fn spore_limit_rejects_a_burst_before_it_can_evict_other_quads() {
     assert_eq!(engine.pending_len(), 0);
 }
 
-/// A resource reload swaps the sprite table and drops every particle.
+/// A resource reload swaps the sprite table and drops every particle,
+/// firework starter, and pending/delayed particle sound (`Minecraft.java:608`).
 #[test]
 fn new_sprite_table_clears_particles() {
+    use bbb_protocol::packets::{FireworkExplosionShapeSummary, FireworkExplosionSummary};
+
     let level = FloorLevel { floor: 0.0 };
     let mut engine = ParticleEngine::default();
     let drip = || ParticleSpawn::new(ParticleKind::FALLING_WATER, [0.5, 64.6, 0.5], [0.0; 3]);
     engine.spawn(drip());
     tick(&mut engine, &level);
     engine.spawn(drip());
+    let star = FireworkExplosionSummary {
+        shape: FireworkExplosionShapeSummary::SmallBall,
+        colors: vec![0xff0000],
+        fade_colors: Vec::new(),
+        has_trail: false,
+        has_twinkle: false,
+    };
+    engine.spawn_firework_explosion(
+        [0.5, 64.6, 0.5],
+        [0.0; 3],
+        &[star.clone(), star],
+        true,
+        true,
+    );
+    let sound = ParticleSound {
+        sound: 1,
+        source: SoundSource::Ambient,
+        position: [0.5, 64.6, 0.5],
+        volume: 1.0,
+        pitch: 1.0,
+        seed: 7,
+        distance_delay: true,
+    };
+    engine.play_sound(sound);
+    engine.schedule_sound(ScheduledParticleSound {
+        sound,
+        delay_ticks: 2,
+        far_sound: None,
+    });
     engine.set_sprites(ParticleSpriteTable::default());
-    tick(&mut engine, &level);
+    assert_eq!(engine.drain_sounds().count(), 0);
+    for _ in 0..4 {
+        tick(&mut engine, &level);
+    }
     assert!(engine.is_empty());
+    assert_eq!(engine.drain_sounds().count(), 0);
+}
+
+#[test]
+fn multi_star_firework_generates_stars_lazily_without_filling_pending_queue() {
+    use bbb_protocol::packets::{FireworkExplosionShapeSummary, FireworkExplosionSummary};
+
+    let level = FloorLevel { floor: -100.0 };
+    let mut engine = ParticleEngine::default();
+    let large_star = FireworkExplosionSummary {
+        shape: FireworkExplosionShapeSummary::LargeBall,
+        colors: vec![0xff0000],
+        fade_colors: Vec::new(),
+        has_trail: false,
+        has_twinkle: false,
+    };
+    let explosions = vec![large_star; 64];
+    engine.spawn_firework_explosion([0.0, 80.0, 0.0], [0.0; 3], &explosions, true, true);
+
+    // Only star 0 is materialized in `pending`; remaining 63 stars stay as descriptors.
+    assert!(engine.pending_len() < 500);
+    assert_eq!(engine.firework_starters.len(), 1);
+    assert_eq!(engine.firework_starters[0].explosions.len(), 63);
+
+    tick(&mut engine, &level);
+    assert_eq!(count(&engine, ParticleKind::FLASH), 1);
+
+    tick(&mut engine, &level);
+    assert_eq!(count(&engine, ParticleKind::FLASH), 1);
+
+    tick(&mut engine, &level);
+    assert_eq!(count(&engine, ParticleKind::FLASH), 2);
+    assert_eq!(engine.firework_starters[0].explosions.len(), 62);
 }
 
 #[test]
