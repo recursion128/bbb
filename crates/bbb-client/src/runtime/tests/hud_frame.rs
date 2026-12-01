@@ -2017,6 +2017,46 @@ fn hud_player_list_projection_uses_scores_rich_names_and_vanilla_visibility() {
         })
     );
 
+    world.apply_player_info_update(bbb_protocol::packets::PlayerInfoUpdate {
+        actions: vec![bbb_protocol::packets::PlayerInfoAction::UpdateDisplayName],
+        entries: vec![bbb_protocol::packets::PlayerInfoEntry {
+            profile_id: uuid::Uuid::from_u128(2),
+            profile: None,
+            listed: true,
+            latency: 900,
+            game_mode: bbb_protocol::packets::GameType::Spectator,
+            display_name: Some(
+                bbb_protocol::RichTextComponent::try_from_component_nbt(
+                    bbb_protocol::NbtSummaryValue::Compound(vec![
+                        bbb_protocol::NbtSummaryEntry {
+                            name: "text".into(),
+                            value: bbb_protocol::NbtSummaryValue::String("Zulu".into()),
+                        },
+                        bbb_protocol::NbtSummaryEntry {
+                            name: "italic".into(),
+                            value: bbb_protocol::NbtSummaryValue::Byte(0),
+                        },
+                        bbb_protocol::NbtSummaryEntry {
+                            name: "underlined".into(),
+                            value: bbb_protocol::NbtSummaryValue::Byte(1),
+                        },
+                    ]),
+                )
+                .unwrap(),
+            ),
+            show_hat: false,
+            list_order: 5,
+            chat_session: None,
+        }],
+    });
+    let spectator_list =
+        hud_player_list_from_world(&input, &world, None, 43, false).expect("spectator list");
+    assert!(spectator_list.entries[1].name_runs.iter().all(|run| {
+        run.style.italic
+            && run.style.underlined
+            && (run.style.explicit_false_flags & HudTextStyle::EXPLICIT_FALSE_ITALIC) == 0
+    }));
+
     crate::input::handle_key_input(
         &mut input,
         &mut NetCounters::default(),

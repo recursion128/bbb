@@ -250,7 +250,19 @@ impl MusicRuntime {
         }
 
         match (self.current_music.as_deref(), active_music) {
-            (Some(current), Some(active)) if current == active => false,
+            (Some(current), Some(active)) if current == active => {
+                if self.current_sound_name.is_none() {
+                    if let Some(sound_name) = active_sound_name {
+                        self.current_sound_name = Some(sound_name.to_string());
+                        if self.final_music_volume > 0.0 {
+                            world.show_now_playing_music(sound_name.to_string());
+                        } else {
+                            world.clear_now_playing_music();
+                        }
+                    }
+                }
+                false
+            }
             (Some(_), None) => {
                 self.current_music = None;
                 self.current_sound_name = None;
@@ -327,6 +339,7 @@ impl MusicRuntime {
     ) {
         audio.play_managed_music(&music_sound(world, &selected.event_id));
         self.current_music = Some(selected.event_id);
+        self.current_sound_name = None;
         self.pending_start = Some(observation);
         self.next_song_delay = i32::MAX;
     }
@@ -780,6 +793,37 @@ mod tests {
         );
         assert_eq!(world.now_playing_toast().sound_name, None);
         assert_eq!(world.now_playing_toast().mutation_sequence, 0);
+    }
+
+    #[test]
+    fn deferred_music_waits_for_audible_activation_before_showing_now_playing() {
+        let mut world = world_in_dimension("minecraft:overworld", 0);
+        let mut runtime = MusicRuntime::configured(crate::startup::MusicFrequencyArg::Default, 1.0);
+        let mut audio = RecordingAudio::default();
+        runtime.set_win_screen(Some(1));
+
+        runtime.advance_for_ticks(&mut world, 1, 1, &mut audio);
+
+        // Backend retains the deferred managed music event while suspended,
+        // withholding its sound name until playback actually starts.
+        audio.counters.active_music_event_id = Some(CREDITS_MUSIC_EVENT.to_string());
+        audio.counters.active_music_sound_name = None;
+        audio.counters.commands_submitted = 1;
+        runtime.advance_for_ticks(&mut world, 1, 2, &mut audio);
+        assert_eq!(audio.effects.len(), 1);
+        assert_eq!(world.now_playing_toast().sound_name, None);
+        assert_eq!(world.now_playing_toast().mutation_sequence, 0);
+
+        // Once audio activates and reports the playing track, show the toast once.
+        audio.counters.active_music_sound_name =
+            Some("minecraft:music/game/end/credits1".to_string());
+        runtime.advance_for_ticks(&mut world, 1, 2, &mut audio);
+        assert_eq!(
+            world.now_playing_toast().sound_name.as_deref(),
+            Some("minecraft:music/game/end/credits1")
+        );
+        assert!(world.now_playing_toast().wanted_visible);
+        assert_eq!(world.now_playing_toast().mutation_sequence, 1);
     }
 
     #[test]

@@ -22,6 +22,9 @@ pub(crate) const MINIMUM_SOURCE_LIFETIME_TICKS: u64 = 20;
 pub(crate) trait VoiceHandle {
     fn stop(&mut self);
     fn is_active(&self) -> bool;
+    fn is_audible_playback(&self) -> bool {
+        true
+    }
     fn holds_channel(&self) -> bool;
     fn is_streaming(&self) -> bool;
     fn set_volume(&mut self, gain: f32);
@@ -151,6 +154,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
 
     pub(crate) fn active_music_sound_name(&self) -> Option<&str> {
         self.latest_retained_music()
+            .filter(|sound| sound.handle.is_audible_playback())
             .map(|sound| sound.sound_name.as_str())
     }
 
@@ -1135,5 +1139,65 @@ mod tests {
             name: None,
         });
         assert!(!scheduler.playing[0].handle.is_active());
+    }
+
+    #[test]
+    fn deferred_managed_music_withholds_sound_name_until_audible() {
+        struct DeferredMockHandle {
+            active: bool,
+            audible: bool,
+        }
+
+        impl VoiceHandle for DeferredMockHandle {
+            fn stop(&mut self) {
+                self.active = false;
+                self.audible = false;
+            }
+            fn is_active(&self) -> bool {
+                self.active
+            }
+            fn is_audible_playback(&self) -> bool {
+                self.audible
+            }
+            fn holds_channel(&self) -> bool {
+                self.active
+            }
+            fn is_streaming(&self) -> bool {
+                true
+            }
+            fn set_volume(&mut self, _gain: f32) {}
+            fn set_playback_rate(&mut self, _playback_rate: f32) {}
+            fn set_position(&mut self, _position: [f32; 3]) {}
+        }
+
+        let mut scheduler =
+            VoiceScheduler::<DeferredMockHandle>::new(AudioChannelLimits::from_mono_sources(256));
+        scheduler.push_voice(
+            &test_resolved_sound("minecraft:music.game"),
+            AudioCategory::Music,
+            None,
+            [0.0; 3],
+            None,
+            DeferredMockHandle {
+                active: true,
+                audible: false,
+            },
+            false,
+            false,
+            true,
+            1.0,
+            1.0,
+        );
+        assert_eq!(
+            scheduler.active_music_event_id(),
+            Some("minecraft:music.game")
+        );
+        assert_eq!(scheduler.active_music_sound_name(), None);
+
+        scheduler.playing[0].handle.audible = true;
+        assert_eq!(
+            scheduler.active_music_sound_name(),
+            Some("minecraft:music.game")
+        );
     }
 }

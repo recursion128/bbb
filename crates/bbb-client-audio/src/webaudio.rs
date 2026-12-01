@@ -55,6 +55,7 @@ const WEB_LOGICAL_MONO_SOURCES: usize = 256;
 const WEB_CHANNEL_CAPACITY_ORIGIN: &str = "webaudio-logical-sources";
 const AUDIO_CACHE_STORAGE_NAME: &str = "bbb-audio-v1";
 const MAX_CONCURRENT_PRELOAD_DECODES: usize = 6;
+const MAX_CONCURRENT_STATIC_PLAYBACK_DECODES: usize = 16;
 const INITIAL_AUDIO_FETCH_RESERVE_BYTES: usize = 1024 * 1024;
 const PENDING_ONE_SHOT_TIMEOUT_TICKS: u64 = 10;
 const PENDING_ONE_SHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -108,6 +109,18 @@ struct CompletedAudioDecode {
     key: AudioBufferKey,
     was_preload: bool,
     result: Result<AudioBuffer, AsyncDecodeError>,
+}
+
+#[derive(Clone, Copy)]
+struct InFlightDecode {
+    streaming: bool,
+    was_preload: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueDecodeStatus {
+    Queued,
+    Saturated,
 }
 
 #[derive(Clone, Copy)]
@@ -170,7 +183,7 @@ pub struct WebAudioRuntime {
     use_sequence: u64,
     residency_obs: AudioResidencyObservation,
     preload_obs: AudioPreloadObservation,
-    in_flight_decodes: HashMap<AudioBufferKey, bool>,
+    in_flight_decodes: HashMap<AudioBufferKey, InFlightDecode>,
     pending_preload_keys: HashSet<AudioBufferKey>,
     queued_preload_keys: VecDeque<AudioBufferKey>,
     completed_decodes: Rc<RefCell<VecDeque<CompletedAudioDecode>>>,
@@ -339,8 +352,8 @@ impl WebAudioRuntime {
     fn pump_preload_queue(&mut self) {
         let mut active_preloads = self
             .in_flight_decodes
-            .keys()
-            .filter(|key| self.pending_preload_keys.contains(*key))
+            .values()
+            .filter(|entry| entry.was_preload)
             .count();
         while active_preloads < MAX_CONCURRENT_PRELOAD_DECODES {
             let Some(key) = self.queued_preload_keys.pop_front() else {
@@ -360,9 +373,10 @@ impl WebAudioRuntime {
                 continue;
             }
             match self.queue_ogg_decode(key.clone(), false, true) {
-                Ok(()) => {
+                Ok(QueueDecodeStatus::Queued) => {
                     active_preloads += 1;
                 }
+                Ok(QueueDecodeStatus::Saturated) => break,
                 Err(err) => {
                     self.pending_preload_keys.remove(&key);
                     self.preload_obs.failures = self.preload_obs.failures.saturating_add(1);
@@ -381,8 +395,9 @@ impl WebAudioRuntime {
         self.scheduler.reset_generation();
         self.buffer_cache.clear();
         self.stream_cache.clear();
-        self.in_flight_decodes.clear();
-        self.completed_decodes.borrow_mut().clear();
+        for completed in self.completed_decodes.borrow_mut().drain(..) {
+            self.in_flight_decodes.remove(&completed.key);
+        }
         self.resource_generation = resource_generation;
         self.residency_obs.static_buffers = 0;
         self.residency_obs.static_decoded_bytes = 0;
@@ -488,21 +503,6 @@ impl WebAudioRuntime {
         }
     }
 
-    fn supersede_pending_one_shots(&mut self, sound: &ResolvedSound) {
-        for voice in &mut self.scheduler.playing {
-            if matches!(
-                &voice.handle,
-                WebSoundHandle::Pending {
-                    key,
-                    deadline: Some(_),
-                    ..
-                } if key.generation == sound.resource_generation && key.path == sound.ogg_path
-            ) {
-                voice.handle = WebSoundHandle::Stopped;
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn play_local_sound_with_role(
         &mut self,
@@ -514,20 +514,6 @@ impl WebAudioRuntime {
         ambient_loop: bool,
         managed_music: bool,
     ) -> Result<()> {
-        if !looping && !managed_music {
-            self.supersede_pending_one_shots(sound);
-        } else if managed_music {
-            for voice in &mut self.scheduler.playing {
-                if voice.managed_music
-                    && matches!(
-                        voice.handle,
-                        WebSoundHandle::Pending { .. } | WebSoundHandle::Deferred { .. }
-                    )
-                {
-                    voice.handle = WebSoundHandle::Stopped;
-                }
-            }
-        }
         let Some(launch) =
             self.scheduler
                 .prepare_local_launch(sound, &category, channel_gain, playback_rate)
@@ -545,6 +531,18 @@ impl WebAudioRuntime {
         )?;
         if matches!(handle, WebSoundHandle::Stopped) {
             return Ok(());
+        }
+        if managed_music {
+            for voice in &mut self.scheduler.playing {
+                if voice.managed_music
+                    && matches!(
+                        voice.handle,
+                        WebSoundHandle::Pending { .. } | WebSoundHandle::Deferred { .. }
+                    )
+                {
+                    voice.handle = WebSoundHandle::Stopped;
+                }
+            }
         }
         if sound.stream {
             self.residency_obs.streaming_starts =
@@ -606,9 +604,6 @@ impl WebAudioRuntime {
         linear_attenuation: bool,
         tickable: bool,
     ) -> Result<()> {
-        if !looping {
-            self.supersede_pending_one_shots(sound);
-        }
         let Some(launch) = self.scheduler.prepare_spatial_launch(
             sound,
             &category,
@@ -720,14 +715,24 @@ impl WebAudioRuntime {
                     spatial,
                 );
             }
-            self.queue_ogg_decode(key.clone(), true, false)?;
-            return Ok(WebSoundHandle::Pending {
-                key,
-                looping,
-                streaming: true,
-                spatial,
-                deadline: pending_deadline,
-            });
+            return match self.queue_ogg_decode(key.clone(), true, false)? {
+                QueueDecodeStatus::Queued => Ok(WebSoundHandle::Pending {
+                    key,
+                    looping,
+                    streaming: true,
+                    spatial,
+                    deadline: pending_deadline,
+                }),
+                QueueDecodeStatus::Saturated if suspended && defer_while_suspended => {
+                    Ok(WebSoundHandle::Deferred {
+                        key,
+                        looping,
+                        streaming: true,
+                        spatial,
+                    })
+                }
+                QueueDecodeStatus::Saturated => Ok(WebSoundHandle::Stopped),
+            };
         }
         if let Some(buffer) = self.lookup_cached_buffer(&key) {
             self.residency_obs.static_cache_hits =
@@ -750,16 +755,28 @@ impl WebAudioRuntime {
                 spatial,
             );
         }
-        self.residency_obs.static_cache_misses =
-            self.residency_obs.static_cache_misses.saturating_add(1);
-        self.queue_ogg_decode(key.clone(), false, false)?;
-        Ok(WebSoundHandle::Pending {
-            key,
-            looping,
-            streaming: false,
-            spatial,
-            deadline: pending_deadline,
-        })
+        match self.queue_ogg_decode(key.clone(), false, false)? {
+            QueueDecodeStatus::Queued => {
+                self.residency_obs.static_cache_misses =
+                    self.residency_obs.static_cache_misses.saturating_add(1);
+                Ok(WebSoundHandle::Pending {
+                    key,
+                    looping,
+                    streaming: false,
+                    spatial,
+                    deadline: pending_deadline,
+                })
+            }
+            QueueDecodeStatus::Saturated if suspended && defer_while_suspended => {
+                Ok(WebSoundHandle::Deferred {
+                    key,
+                    looping,
+                    streaming: false,
+                    spatial,
+                })
+            }
+            QueueDecodeStatus::Saturated => Ok(WebSoundHandle::Stopped),
+        }
     }
 
     fn lookup_stream_buffer(&mut self, key: &AudioBufferKey) -> Option<AudioBuffer> {
@@ -788,20 +805,53 @@ impl WebAudioRuntime {
         Some(entry.buffer.clone())
     }
 
+    fn playback_decode_limit(&self, streaming: bool) -> usize {
+        if streaming {
+            self.scheduler.channel_limits.streaming_capacity
+        } else {
+            MAX_CONCURRENT_STATIC_PLAYBACK_DECODES
+                .min(self.scheduler.channel_limits.static_capacity)
+        }
+    }
+
+    fn active_playback_decode_count(&self, streaming: bool) -> usize {
+        self.in_flight_decodes
+            .values()
+            .filter(|entry| !entry.was_preload && entry.streaming == streaming)
+            .count()
+    }
+
+    fn can_admit_playback_decode(&self, streaming: bool) -> bool {
+        self.active_playback_decode_count(streaming) < self.playback_decode_limit(streaming)
+    }
+
     fn queue_ogg_decode(
         &mut self,
         key: AudioBufferKey,
         streaming: bool,
         was_preload: bool,
-    ) -> Result<()> {
-        if let Some(existing_streaming) = self.in_flight_decodes.get_mut(&key) {
-            *existing_streaming |= streaming;
-            return Ok(());
+    ) -> Result<QueueDecodeStatus> {
+        if let Some(existing) = self.in_flight_decodes.get_mut(&key) {
+            existing.streaming |= streaming;
+            return Ok(QueueDecodeStatus::Queued);
+        }
+        if !was_preload && !self.can_admit_playback_decode(streaming) {
+            self.scheduler.channel_admission_rejections = self
+                .scheduler
+                .channel_admission_rejections
+                .saturating_add(1);
+            return Ok(QueueDecodeStatus::Saturated);
         }
         let Some(ctx) = self.ctx.clone() else {
             return Err(anyhow!("WebAudio context is unavailable"));
         };
-        self.in_flight_decodes.insert(key.clone(), streaming);
+        self.in_flight_decodes.insert(
+            key.clone(),
+            InFlightDecode {
+                streaming,
+                was_preload,
+            },
+        );
         let queue = Rc::clone(&self.completed_decodes);
         let path = key.path.clone();
         spawn_local(async move {
@@ -812,7 +862,7 @@ impl WebAudioRuntime {
                 result,
             });
         });
-        Ok(())
+        Ok(QueueDecodeStatus::Queued)
     }
 
     fn drain_completed_decodes(&mut self) -> bool {
@@ -823,7 +873,10 @@ impl WebAudioRuntime {
         }
         let mut preload_changed = false;
         for item in completed {
-            let allow_streaming = self.in_flight_decodes.remove(&item.key).unwrap_or(false);
+            let allow_streaming = self
+                .in_flight_decodes
+                .remove(&item.key)
+                .is_some_and(|entry| entry.streaming);
             if item.key.generation != self.resource_generation {
                 if item.was_preload {
                     self.preload_obs.stale_results =
@@ -984,16 +1037,22 @@ impl WebAudioRuntime {
                     spatial,
                 )
                 .unwrap_or(WebSoundHandle::Stopped);
-            } else if self.queue_ogg_decode(key.clone(), streaming, false).is_ok() {
-                self.scheduler.playing[index].handle = WebSoundHandle::Pending {
-                    key,
-                    looping,
-                    streaming,
-                    spatial,
-                    deadline: None,
-                };
             } else {
-                self.scheduler.playing[index].handle = WebSoundHandle::Stopped;
+                match self.queue_ogg_decode(key.clone(), streaming, false) {
+                    Ok(QueueDecodeStatus::Queued) => {
+                        self.scheduler.playing[index].handle = WebSoundHandle::Pending {
+                            key,
+                            looping,
+                            streaming,
+                            spatial,
+                            deadline: None,
+                        };
+                    }
+                    Ok(QueueDecodeStatus::Saturated) => {}
+                    Err(_) => {
+                        self.scheduler.playing[index].handle = WebSoundHandle::Stopped;
+                    }
+                }
             }
         }
     }
@@ -1348,6 +1407,10 @@ impl VoiceHandle for WebSoundHandle {
             Self::Active { ended, .. } => !ended.get(),
             Self::Stopped => false,
         }
+    }
+
+    fn is_audible_playback(&self) -> bool {
+        matches!(self, Self::Active { .. })
     }
 
     fn holds_channel(&self) -> bool {
@@ -2135,6 +2198,7 @@ mod tests {
 
         assert_eq!(runtime.scheduler.channel_counts(), (1, 1));
         assert_eq!(runtime.active_music_event_id(), Some("minecraft:music.game"));
+        assert_eq!(runtime.active_music_sound_name(), None);
 
         runtime.scheduler.tick_count = PENDING_ONE_SHOT_TIMEOUT_TICKS;
         runtime.expire_stale_pending_sounds();
@@ -2143,5 +2207,200 @@ mod tests {
         assert!(runtime.scheduler.playing[1].handle.is_active());
         assert_eq!(runtime.scheduler.channel_counts(), (0, 1));
         assert_eq!(runtime.active_music_event_id(), Some("minecraft:music.game"));
+        assert_eq!(runtime.active_music_sound_name(), None);
+    }
+
+    #[test]
+    fn independent_pending_one_shots_and_muted_requests_do_not_cancel_existing_voices() {
+        let mut runtime = test_web_runtime(1);
+        let note_key = AudioBufferKey {
+            generation: 1,
+            path: PathBuf::from("/__bbb_mem__/harp.ogg"),
+        };
+        let music_key = AudioBufferKey {
+            generation: 1,
+            path: PathBuf::from("/__bbb_mem__/calm1.ogg"),
+        };
+        let push_pending_note = |runtime: &mut WebAudioRuntime, pos: [f32; 3]| {
+            runtime.scheduler.playing.push(ScheduledVoice {
+                event_id: "minecraft:block.note_block.harp".into(),
+                sound_name: "minecraft:note/harp".into(),
+                category: AudioCategory::Records,
+                entity_id: None,
+                position: pos,
+                jukebox_pos: None,
+                handle: WebSoundHandle::Pending {
+                    key: note_key.clone(),
+                    looping: false,
+                    streaming: false,
+                    spatial: Some(SpatialConfig {
+                        linear_attenuation: true,
+                        max_distance: 48.0,
+                    }),
+                    deadline: Some(PendingOneShotDeadline::for_now(0, bbb_client_clock::now())),
+                },
+                tickable: false,
+                ambient_loop: false,
+                managed_music: false,
+                base_channel_gain: 1.0,
+                playback_rate: 1.0,
+                minimum_delete_tick: 20,
+            });
+        };
+        push_pending_note(&mut runtime, [0.0, 64.0, 0.0]);
+        push_pending_note(&mut runtime, [10.0, 64.0, 0.0]);
+        runtime.scheduler.playing.push(ScheduledVoice {
+            event_id: "minecraft:music.game".into(),
+            sound_name: "minecraft:music/game/calm1".into(),
+            category: AudioCategory::Music,
+            entity_id: None,
+            position: [0.0; 3],
+            jukebox_pos: None,
+            handle: WebSoundHandle::Deferred {
+                key: music_key.clone(),
+                looping: false,
+                streaming: true,
+                spatial: None,
+            },
+            tickable: false,
+            ambient_loop: false,
+            managed_music: true,
+            base_channel_gain: 1.0,
+            playback_rate: 1.0,
+            minimum_delete_tick: 20,
+        });
+
+        let note_sound = ResolvedSound {
+            event_id: "minecraft:block.note_block.harp".into(),
+            sound_name: "minecraft:note/harp".into(),
+            ogg_path: note_key.path.clone(),
+            resource_generation: 1,
+            stream: false,
+            preload: false,
+            attenuation_distance: 16,
+            entry_volume: 1.0,
+            entry_pitch: 1.0,
+        };
+        runtime
+            .play_spatial_sound(
+                &note_sound,
+                AudioCategory::Records,
+                None,
+                [20.0, 64.0, 0.0],
+                1.0,
+                0.0,
+                1.0,
+                None,
+                None,
+                false,
+                true,
+                false,
+            )
+            .unwrap();
+        let music_sound = ResolvedSound {
+            event_id: "minecraft:music.creative".into(),
+            sound_name: "minecraft:music/game/creative/creative1".into(),
+            ogg_path: music_key.path.clone(),
+            resource_generation: 1,
+            stream: true,
+            preload: false,
+            attenuation_distance: 16,
+            entry_volume: 1.0,
+            entry_pitch: 1.0,
+        };
+        runtime
+            .play_local_sound_with_role(
+                &music_sound,
+                AudioCategory::Music,
+                0.0,
+                1.0,
+                false,
+                false,
+                true,
+            )
+            .unwrap();
+
+        assert!(runtime.scheduler.playing[0].handle.is_active());
+        assert!(runtime.scheduler.playing[1].handle.is_active());
+        assert!(runtime.scheduler.playing[2].handle.is_active());
+        assert_eq!(runtime.scheduler.channel_counts(), (2, 1));
+    }
+
+    #[test]
+    fn expired_pending_one_shots_keep_playback_decode_cap_until_completion() {
+        let mut runtime = test_web_runtime(1);
+        runtime.scheduler.channel_limits = AudioChannelLimits {
+            static_capacity: 2,
+            streaming_capacity: 1,
+        };
+        let key_a = AudioBufferKey {
+            generation: 1,
+            path: PathBuf::from("/__bbb_mem__/a.ogg"),
+        };
+        let key_b = AudioBufferKey {
+            generation: 1,
+            path: PathBuf::from("/__bbb_mem__/b.ogg"),
+        };
+        let key_c = AudioBufferKey {
+            generation: 1,
+            path: PathBuf::from("/__bbb_mem__/c.ogg"),
+        };
+        for key in [&key_a, &key_b] {
+            runtime.in_flight_decodes.insert(
+                key.clone(),
+                InFlightDecode {
+                    streaming: false,
+                    was_preload: false,
+                },
+            );
+            runtime.scheduler.playing.push(ScheduledVoice {
+                event_id: "minecraft:block.stone.break".into(),
+                sound_name: "minecraft:dig/stone1".into(),
+                category: AudioCategory::Blocks,
+                entity_id: None,
+                position: [0.0; 3],
+                jukebox_pos: None,
+                handle: WebSoundHandle::Pending {
+                    key: key.clone(),
+                    looping: false,
+                    streaming: false,
+                    spatial: None,
+                    deadline: Some(PendingOneShotDeadline::for_now(0, bbb_client_clock::now())),
+                },
+                tickable: false,
+                ambient_loop: false,
+                managed_music: false,
+                base_channel_gain: 1.0,
+                playback_rate: 1.0,
+                minimum_delete_tick: 20,
+            });
+        }
+
+        // Expiring pending voices frees voice channels, but still-running
+        // playback decodes continue bounding new distinct decode admission.
+        runtime.scheduler.tick_count = PENDING_ONE_SHOT_TIMEOUT_TICKS;
+        runtime.expire_stale_pending_sounds();
+        assert_eq!(runtime.scheduler.channel_counts(), (0, 0));
+        assert_eq!(
+            runtime.queue_ogg_decode(key_c.clone(), false, false).unwrap(),
+            QueueDecodeStatus::Saturated
+        );
+        assert_eq!(runtime.scheduler.channel_admission_rejections, 1);
+        // Joining an already in-flight decode does not spawn extra work.
+        assert_eq!(
+            runtime.queue_ogg_decode(key_a.clone(), false, false).unwrap(),
+            QueueDecodeStatus::Queued
+        );
+
+        runtime
+            .completed_decodes
+            .borrow_mut()
+            .push_back(CompletedAudioDecode {
+                key: key_a,
+                was_preload: false,
+                result: Err(AsyncDecodeError::Fetch("timed out".into())),
+            });
+        runtime.drain_completed_decodes();
+        assert!(runtime.can_admit_playback_decode(false));
     }
 }

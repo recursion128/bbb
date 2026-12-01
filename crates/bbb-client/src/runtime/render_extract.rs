@@ -907,7 +907,7 @@ fn hud_player_list_entries_from_world(
             );
             if entry.is_spectator() {
                 for run in &mut name_runs {
-                    run.style.italic = true;
+                    run.style.set_italic(true);
                 }
             }
             let score =
