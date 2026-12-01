@@ -1627,11 +1627,14 @@ pub(super) fn rule_test_matches<L: WorldGenLevel>(
 ) -> bool {
     match test {
         RuleTest::AlwaysTrue => true,
-        RuleTest::BlockMatch(block) => block_is(state, block),
+        RuleTest::BlockMatch(block) => {
+            block_is_with_registry(state, block, level.content_registry())
+        }
         RuleTest::BlockStateMatch(want) => state == *want,
         RuleTest::TagMatch(tag) => level.block_state_in_tag(state, tag),
         RuleTest::RandomBlockMatch { block, probability } => {
-            block_is(state, block) && random.next_float() < *probability
+            block_is_with_registry(state, block, level.content_registry())
+                && random.next_float() < *probability
         }
         RuleTest::RandomBlockStateMatch {
             state: want,

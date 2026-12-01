@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
 use super::biome::BiomeFeatures;
@@ -61,12 +62,25 @@ pub struct CarverDebugSettings {
 
 impl ConfiguredCarver {
     pub fn decode(value: &Json) -> Result<Self> {
-        let obj = Obj::of(value)?;
-        let type_id = obj.type_id("type")?;
-        obj.req("config", |config| Self::decode_config(&type_id, config))
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
     }
 
-    fn decode_config(type_id: &str, config: &Json) -> Result<Self> {
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
+        let obj = Obj::of(value)?;
+        let type_id = obj.type_id("type")?;
+        obj.req("config", |config| {
+            Self::decode_config(&type_id, config, content_registry)
+        })
+    }
+
+    fn decode_config(
+        type_id: &str,
+        config: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let c = Obj::of(config)?;
         let any_float = |name| c.req(name, value::decode_float_provider);
         let kind = match type_id {
@@ -105,7 +119,11 @@ impl ConfiguredCarver {
             lava_level: c.req("lava_level", VerticalAnchor::decode)?,
             debug_settings: c.opt("debug_settings", |debug| {
                 let d = Obj::of(debug)?;
-                let state = |name| d.opt(name, value::block_state);
+                let state = |name| {
+                    d.opt(name, |v| {
+                        value::block_state_with_content_registry(v, content_registry)
+                    })
+                };
                 Ok(CarverDebugSettings {
                     debug_mode: d.or("debug_mode", false, json::boolean)?,
                     air_state: state("air_state")?,
@@ -114,7 +132,9 @@ impl ConfiguredCarver {
                     barrier_state: state("barrier_state")?,
                 })
             })?,
-            replaceable: c.req("replaceable", HolderSet::blocks)?,
+            replaceable: c.req("replaceable", |v| {
+                HolderSet::blocks_with_content_registry(v, content_registry)
+            })?,
         })
     }
 
@@ -140,15 +160,33 @@ pub struct BiomeCarvers {
 impl BiomeCarvers {
     /// Decodes a biome's `carvers` field, returning `Ok(None)` when the field is absent.
     pub fn decode_optional(biome: &Json) -> Result<Option<Self>> {
+        Self::decode_optional_with_content_registry(biome, ContentRegistry::vanilla())
+    }
+
+    /// Content-registry-aware form of [`Self::decode_optional`].
+    pub fn decode_optional_with_content_registry(
+        biome: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Option<Self>> {
         let obj = Obj::of(biome)?;
         match obj.get("carvers") {
-            Some(carvers) => Self::decode_value(carvers).at("carvers").map(Some),
+            Some(carvers) => Self::decode_value_with_content_registry(carvers, content_registry)
+                .at("carvers")
+                .map(Some),
             None => Ok(None),
         }
     }
 
     /// Decodes a biome's `carvers` holder-set value: a `#tag`, one holder, or a homogeneous list.
     pub fn decode_value(value: &Json) -> Result<Self> {
+        Self::decode_value_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    /// Content-registry-aware form of [`Self::decode_value`].
+    pub fn decode_value_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let holders = match value {
             Json::String(_) => {
                 let raw = json::string(value)?;
@@ -158,7 +196,7 @@ impl BiomeCarvers {
                 }
             }
             Json::Object(_) => vec![BiomeCarverHolder::Inline(Arc::new(
-                ConfiguredCarver::decode(value)?,
+                ConfiguredCarver::decode_with_content_registry(value, content_registry)?,
             ))],
             Json::Array(items) => {
                 let mut kind = None;
@@ -174,7 +212,8 @@ impl BiomeCarvers {
                             BiomeCarverHolder::Named(json::id(item).at_index(index)?)
                         }
                         Json::Object(_) => BiomeCarverHolder::Inline(Arc::new(
-                            ConfiguredCarver::decode(item).at_index(index)?,
+                            ConfiguredCarver::decode_with_content_registry(item, content_registry)
+                                .at_index(index)?,
                         )),
                         _ => {
                             return fail("must list named or inline configured carvers")
@@ -208,11 +247,20 @@ impl BiomeCarvers {
 /// settings and collects their references; named and tag holders are
 /// checked by the biome codec itself.
 pub fn biome_inline_generation_refs(biome: &Json, features: &BiomeFeatures) -> Result<Refs> {
+    biome_inline_generation_refs_with_content_registry(biome, features, ContentRegistry::vanilla())
+}
+
+/// Content-registry-aware form of [`biome_inline_generation_refs`].
+pub fn biome_inline_generation_refs_with_content_registry(
+    biome: &Json,
+    features: &BiomeFeatures,
+    content_registry: &ContentRegistry,
+) -> Result<Refs> {
     let obj = Obj::of(biome)?;
     let mut refs = Refs::default();
     if let Some(carvers) = obj.get("carvers") {
         inline_holders(carvers, &mut refs, |value, refs| {
-            ConfiguredCarver::decode(value)?.refs(refs);
+            ConfiguredCarver::decode_with_content_registry(value, content_registry)?.refs(refs);
             Ok(())
         })
         .at("carvers")?;

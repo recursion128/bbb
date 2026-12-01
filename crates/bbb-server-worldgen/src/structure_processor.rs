@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use crate::random::WorldgenRandom;
-use bbb_protocol::block_state_types::vanilla_block_state_block_type_id;
 use bbb_protocol::packets::BlockPos;
 use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
 use bbb_registry_codec::random_source::RandomSource;
@@ -50,7 +49,7 @@ fn process_block<L: WorldGenLevel>(
         StructureProcessor::BlockIgnore { blocks } => Some(
             (!blocks
                 .iter()
-                .any(|state| same_block(*state, processed.state)))
+                .any(|state| same_block(*state, processed.state, level.content_registry())))
             .then_some(processed),
         ),
         StructureProcessor::BlockRot {
@@ -519,11 +518,15 @@ fn clamped_linear_chance(
     min_chance + factor * (max_chance - min_chance)
 }
 
-fn same_block(left: i32, right: i32) -> bool {
+fn same_block(
+    left: i32,
+    right: i32,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> bool {
     matches!(
         (
-            vanilla_block_state_block_type_id(left),
-            vanilla_block_state_block_type_id(right)
+            crate::block_type_id_with_registry(left, content_registry),
+            crate::block_type_id_with_registry(right, content_registry),
         ),
         (Some(left), Some(right)) if left == right
     )
@@ -768,11 +771,16 @@ mod tests {
         world_surface_wg: i32,
         world_surface: i32,
         server_level: bool,
+        content_registry: Arc<bbb_protocol::content_registry::ContentRegistry>,
     }
 
     impl WorldGenLevel for TestLevel {
         fn ensure_can_write(&self, _origin: BlockPos) -> bool {
             true
+        }
+
+        fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+            &self.content_registry
         }
 
         fn registry_tag_contains(&self, registry_id: &str, tag_id: &str, element_id: &str) -> bool {
@@ -1228,5 +1236,71 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1]
         );
+    }
+
+    #[test]
+    fn matching_blocks_block_match_and_block_ignore_match_registered_mod_blocks() {
+        let mut builder = bbb_protocol::content_registry::ContentRegistryBuilder::new();
+        builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+            resource_id: "testmod:marble".into(),
+            state_count: 2,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let content_registry = Arc::new(builder.freeze_for_session().unwrap());
+        let mod_spec = content_registry
+            .block_by_resource_id("testmod:marble")
+            .unwrap();
+        let mod_default = mod_spec.first_state_id;
+        let mod_alt = mod_spec.first_state_id + 1;
+        let stone = state("minecraft:stone", &[]);
+        let origin = BlockPos { x: 0, y: 0, z: 0 };
+
+        let mut level = TestLevel {
+            default_block: stone,
+            content_registry: Arc::clone(&content_registry),
+            ..TestLevel::default()
+        };
+        level.blocks.insert((0, 0, 0), mod_alt);
+
+        let pred = bbb_server_datapack::worldgen::BlockPredicate::MatchingBlocks {
+            offset: (0, 0, 0),
+            blocks: bbb_server_datapack::worldgen::HolderSet::Direct(vec![
+                "testmod:marble".to_owned()
+            ]),
+        };
+        assert_eq!(
+            crate::block_predicates::block_predicate_test(&pred, &level, origin),
+            Some(true)
+        );
+
+        let mut rng = WorldgenRandom::with_seed(1);
+        assert!(rule_test_matches(
+            &level,
+            &RuleTest::BlockMatch("testmod:marble".to_owned()),
+            mod_alt,
+            &mut rng,
+        ));
+        assert!(rule_test_matches(
+            &level,
+            &RuleTest::RandomBlockMatch {
+                block: "testmod:marble".to_owned(),
+                probability: 1.0,
+            },
+            mod_alt,
+            &mut rng,
+        ));
+        assert!(run(
+            &level,
+            &[StructureProcessor::BlockIgnore {
+                blocks: vec![mod_default],
+            }],
+            &[info(origin, mod_alt)],
+            1,
+        )
+        .unwrap()
+        .is_empty());
     }
 }

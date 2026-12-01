@@ -219,9 +219,13 @@ pub struct PerlinNoise {
 
 impl PerlinNoise {
     /// Each octave draws from its own stream keyed by `seed` and its octave.
+    /// `PerlinNoise.java:90-95,145-162`: empty and all-zero amplitude lists create
+    /// no active octaves and sample `0.0`.
     fn create(seed: i64, first_octave: i32, amplitudes: &[f64]) -> Option<Self> {
         if amplitudes.is_empty() {
-            return None;
+            return Some(Self {
+                active_octaves: Vec::new(),
+            });
         }
         let octaves = amplitudes.len() as i32;
         let zero_octave_index = -first_octave;
@@ -554,9 +558,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normal_noise_with_all_zero_amplitudes_does_not_overflow() {
-        let noise = NormalNoise::create(&mut WorldgenRandom::with_seed(123), -4, &[0.0, 0.0])
+    fn normal_noise_with_all_zero_and_empty_amplitudes_samples_zero() {
+        let zero = NormalNoise::create(&mut WorldgenRandom::with_seed(123), -4, &[0.0, 0.0])
             .expect("all-zero non-empty amplitudes should construct a zero noise");
-        assert_eq!(noise.get_value(12.5, -3.0, 7.25), 0.0);
+        assert_eq!(zero.get_value(12.5, -3.0, 7.25), 0.0);
+
+        let empty = NormalNoise::create(&mut WorldgenRandom::with_seed(123), -4, &[])
+            .expect("empty amplitudes should construct a zero noise");
+        assert_eq!(empty.get_value(12.5, -3.0, 7.25), 0.0);
     }
 }

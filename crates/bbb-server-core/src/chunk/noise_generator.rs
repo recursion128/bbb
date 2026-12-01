@@ -4,6 +4,7 @@
 //! keeps the stem in `unserved_levels` until surface, carver, persistence and
 //! serving owners consume this program through a complete level source.
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::heightmap_types::{
     VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
 };
@@ -19,7 +20,7 @@ use bbb_server_datapack::dynamic_registry::LoadedDynamicRegistry;
 use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_types::chunk_data::{ChunkColumn, ChunkGenerationState};
 use bbb_server_types::fluid::{
-    block_state_blocks_motion, block_state_fluid_state, block_state_is_air,
+    block_state_blocks_motion_with_registry, block_state_fluid_state, block_state_is_air,
 };
 use bbb_server_worldgen::noise::aquifer::Aquifer;
 use bbb_server_worldgen::noise::beardifier::JigsawBeardifier;
@@ -116,6 +117,7 @@ pub(crate) enum SettingsDrivenStructureFamily {
 
 pub struct NoiseFinalDensityProgram {
     source: Arc<NoiseDensitySource>,
+    content_registry: Arc<ContentRegistry>,
     world_seed: i64,
     biome_source: Option<Arc<NoiseBiomeSource>>,
     biome_names: Vec<String>,
@@ -1408,7 +1410,8 @@ impl NoiseFinalDensityProgram {
             generated.postprocessing_positions = positions;
             generated
         } else {
-            let (ocean_floor_wg, world_surface_wg) = prime_worldgen_heightmaps(saved_column);
+            let (ocean_floor_wg, world_surface_wg) =
+                prime_worldgen_heightmaps(saved_column, &self.content_registry);
             NoiseGeneratedChunk {
                 chunk_x,
                 chunk_z,
@@ -1529,9 +1532,9 @@ impl NoiseFinalDensityProgram {
         // Single-column height probes use disabled aquifers so structure placement does
         // not construct an 81-point preliminary surface grid per (x, z) query.
         let mut aquifer = Aquifer::Disabled;
-        let matches: fn(i32) -> bool = match heightmap_kind_id {
-            VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID => |state| !block_state_is_air(state),
-            VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID => block_state_blocks_motion,
+        let check_motion_blocking = match heightmap_kind_id {
+            VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID => false,
+            VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID => true,
             _ => return None,
         };
         let mut sampler =
@@ -1543,7 +1546,12 @@ impl NoiseFinalDensityProgram {
                 let state = aquifer_decision
                     .state
                     .unwrap_or(self.source.default_block_state_id());
-                matches(state).then(|| y.checked_add(1))
+                let matched = if check_motion_blocking {
+                    block_state_blocks_motion_with_registry(state, &self.content_registry)
+                } else {
+                    !block_state_is_air(state)
+                };
+                matched.then(|| y.checked_add(1))
             })
             .unwrap_or(Some(self.dimension_shape.min_y))
     }
@@ -1755,7 +1763,10 @@ impl NoiseFinalDensityProgram {
                                 builder.set(local_x as usize, local_y, local_z as usize, state);
                                 let height_index = (local_x + local_z * 16) as usize;
                                 let first_available = y + 1;
-                                if block_state_blocks_motion(state) {
+                                if block_state_blocks_motion_with_registry(
+                                    state,
+                                    &self.content_registry,
+                                ) {
                                     ocean_floor_wg[height_index] =
                                         ocean_floor_wg[height_index].max(first_available);
                                 }
@@ -1862,7 +1873,10 @@ impl NoiseFinalDensityProgram {
                                 material.set_state(local_x, y, local_z, state);
                                 let height_index = (local_x + local_z * 16) as usize;
                                 let first_available = y + 1;
-                                if block_state_blocks_motion(state) {
+                                if block_state_blocks_motion_with_registry(
+                                    state,
+                                    &self.content_registry,
+                                ) {
                                     material.ocean_floor_wg[height_index] =
                                         material.ocean_floor_wg[height_index].max(first_available);
                                 }
@@ -2016,13 +2030,46 @@ impl NoiseGeneratedChunk {
 }
 
 // `Heightmap.Types` WORLD_SURFACE_WG / OCEAN_FLOOR_WG share the final kinds' predicates.
-fn prime_worldgen_heightmaps(column: &ChunkColumn) -> ([i32; 256], [i32; 256]) {
-    let primed = bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::prime(column);
-    let values = |kind| *primed.values(kind).expect("a final heightmap kind");
-    (
-        values(bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID),
-        values(bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_ID),
-    )
+pub(crate) fn prime_worldgen_heightmaps(
+    column: &ChunkColumn,
+    content_registry: &ContentRegistry,
+) -> ([i32; 256], [i32; 256]) {
+    if content_registry.is_vanilla_only() {
+        let primed =
+            bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::prime(column);
+        let values = |kind| *primed.values(kind).expect("a final heightmap kind");
+        return (
+            values(bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID),
+            values(bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_ID),
+        );
+    }
+    let min_y = column.min_y();
+    let max_y_exclusive = min_y + i32::try_from(column.section_count()).unwrap_or(0) * 16;
+    let mut ocean_floor_wg = [min_y; 256];
+    let mut world_surface_wg = [min_y; 256];
+    for local_z in 0..16 {
+        for local_x in 0..16 {
+            let index = (local_z * 16 + local_x) as usize;
+            let mut found_ocean = false;
+            let mut found_surface = false;
+            for y in (min_y..max_y_exclusive).rev() {
+                let state = column.get_block_state(local_x, y, local_z).unwrap_or(0);
+                if !found_surface && !block_state_is_air(state) {
+                    world_surface_wg[index] = y + 1;
+                    found_surface = true;
+                }
+                if !found_ocean && block_state_blocks_motion_with_registry(state, content_registry)
+                {
+                    ocean_floor_wg[index] = y + 1;
+                    found_ocean = true;
+                }
+                if found_ocean && found_surface {
+                    break;
+                }
+            }
+        }
+    }
+    (ocean_floor_wg, world_surface_wg)
 }
 
 /// Compiles the `NoiseRouter.finalDensity` program named by one saved stem.
@@ -2174,7 +2221,8 @@ pub fn compile_noise_final_density(
     let surface = if biome_source.is_some() {
         Some(
             NoiseSurfaceProgram::from_registry(generation, &settings_id, world_seed, &source)
-                .map_err(|error| invalid_schema(&settings_path, error.to_string()))?,
+                .map_err(|error| invalid_schema(&settings_path, error.to_string()))?
+                .with_content_registry(Arc::clone(&startup.content_registry)),
         )
     } else {
         None
@@ -2189,6 +2237,7 @@ pub fn compile_noise_final_density(
                 OverworldCarverProgram::from_registry(
                     generation,
                     &startup.tags,
+                    Arc::clone(&startup.content_registry),
                     world_seed,
                     &possible_biomes,
                 )
@@ -2206,6 +2255,7 @@ pub fn compile_noise_final_density(
                 NetherCarverProgram::from_registry(
                     generation,
                     &startup.tags,
+                    Arc::clone(&startup.content_registry),
                     world_seed,
                     &source,
                     biome_source
@@ -2224,6 +2274,7 @@ pub fn compile_noise_final_density(
         compile_end_carvers(
             generation,
             &startup.tags,
+            Arc::clone(&startup.content_registry),
             world_seed,
             end_biomes,
             &settings_path,
@@ -2244,6 +2295,7 @@ pub fn compile_noise_final_density(
         .collect();
     Ok(NoiseFinalDensityProgram {
         source: Arc::new(source),
+        content_registry: Arc::clone(&startup.content_registry),
         world_seed,
         biome_source: biome_source.map(Arc::new),
         biome_names,

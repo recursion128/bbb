@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_server_datapack::dynamic_registry::DatapackGeneration;
 use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_datapack::tag_loader::TagLoadReport;
@@ -17,12 +18,19 @@ use super::{
 pub(super) fn compile_end_carvers(
     generation: &DatapackGeneration,
     tags: &TagLoadReport,
+    content_registry: Arc<ContentRegistry>,
     world_seed: i64,
     end_biomes: &[&str],
     path: &str,
 ) -> SaveResult<(Option<BuiltInCarverProgram>, bool)> {
-    let program = OverworldCarverProgram::from_registry(generation, tags, world_seed, end_biomes)
-        .map_err(|error| invalid_schema(path, error.to_string()))?;
+    let program = OverworldCarverProgram::from_registry(
+        generation,
+        tags,
+        content_registry,
+        world_seed,
+        end_biomes,
+    )
+    .map_err(|error| invalid_schema(path, error.to_string()))?;
     if program.is_empty() {
         Ok((None, true))
     } else {
@@ -79,6 +87,7 @@ impl NoiseFinalDensityProgram {
             compile_end_carvers(
                 &startup.registries,
                 &startup.tags,
+                Arc::clone(&startup.content_registry),
                 self.world_seed,
                 end_biomes,
                 &path,
@@ -94,6 +103,7 @@ impl NoiseFinalDensityProgram {
                         OverworldCarverProgram::from_registry(
                             &startup.registries,
                             &startup.tags,
+                            Arc::clone(&startup.content_registry),
                             self.world_seed,
                             &possible_biomes,
                         )
@@ -108,6 +118,7 @@ impl NoiseFinalDensityProgram {
                         NetherCarverProgram::from_registry(
                             &startup.registries,
                             &startup.tags,
+                            Arc::clone(&startup.content_registry),
                             self.world_seed,
                             &self.source,
                             biome_source,
@@ -169,6 +180,7 @@ impl NoiseFinalDensityProgram {
         }
         Self {
             source: Arc::clone(&self.source),
+            content_registry: Arc::clone(&self.content_registry),
             world_seed: self.world_seed,
             biome_source: self.biome_source.as_ref().map(Arc::clone),
             biome_names: self.biome_names.clone(),

@@ -2,6 +2,7 @@
 
 use crate::random::large_feature_random;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::random::WorldgenRandom;
 use bbb_protocol::block_state_types::{
@@ -12,6 +13,7 @@ use bbb_protocol::block_types::{
     VANILLA_BLOCK_GRASS_BLOCK_ID, VANILLA_BLOCK_LAVA_ID, VANILLA_BLOCK_MYCELIUM_ID,
     VANILLA_BLOCK_WATER_ID,
 };
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_server_datapack::worldgen::{CanyonShape, CarverKind, FloatProvider, VerticalAnchor};
 
 use crate::configured_float_provider::sample_float_provider;
@@ -131,6 +133,7 @@ impl BuiltInCarverProgram {
 
 pub struct OverworldCarverProgram {
     world_seed: i64,
+    content_registry: Arc<ContentRegistry>,
     plan: RegistryCarverPlan,
 }
 
@@ -138,6 +141,7 @@ impl OverworldCarverProgram {
     pub fn from_registry(
         generation: &DatapackGeneration,
         tags: &TagLoadReport,
+        content_registry: Arc<ContentRegistry>,
         world_seed: i64,
         possible_biomes: &[&str],
     ) -> Result<Self, NoiseDensityError> {
@@ -145,9 +149,12 @@ impl OverworldCarverProgram {
         if possible_biomes.is_empty() {
             return Err(error(path, "carver runtime requires possible biomes"));
         }
+        let plan =
+            RegistryCarverPlan::compile(generation, tags, &content_registry, possible_biomes)?;
         Ok(Self {
             world_seed,
-            plan: RegistryCarverPlan::compile(generation, tags, possible_biomes)?,
+            content_registry,
+            plan,
         })
     }
 
@@ -285,6 +292,7 @@ impl OverworldCarverProgram {
             source,
             biome_source,
             surface,
+            content_registry: &self.content_registry,
             search: biome_source.create_search(),
             column,
             ocean_floor_wg,
@@ -344,6 +352,7 @@ pub struct CarverRuntime<'a> {
     source: &'a NoiseDensitySource,
     biome_source: &'a NoiseBiomeSource,
     surface: &'a NoiseSurfaceProgram,
+    content_registry: &'a ContentRegistry,
     search: NoiseBiomeSearch,
     column: &'a mut ChunkColumn,
     ocean_floor_wg: &'a mut [i32; 256],
@@ -799,7 +808,11 @@ impl CarverRuntime<'_> {
             .column
             .get_block_state(local_x, y, local_z)
             .unwrap_or(self.source.air_block_state_id());
-        let old_type = vanilla_block_state_block_type_id(old);
+        let old_type = vanilla_block_state_block_type_id(old).or_else(|| {
+            self.content_registry
+                .block_by_state_id(old)
+                .map(|(spec, _)| spec.block_id)
+        });
         if matches!(
             old_type,
             Some(VANILLA_BLOCK_GRASS_BLOCK_ID | VANILLA_BLOCK_MYCELIUM_ID)
@@ -853,6 +866,7 @@ impl CarverRuntime<'_> {
             self.ocean_floor_wg,
             self.world_surface_wg,
             self.postprocessing,
+            self.content_registry,
             local_x,
             y,
             local_z,
@@ -888,6 +902,7 @@ impl CarverRuntime<'_> {
                         self.ocean_floor_wg,
                         self.world_surface_wg,
                         self.postprocessing,
+                        self.content_registry,
                         local_x,
                         below_y,
                         local_z,
@@ -917,8 +932,12 @@ impl CarverRuntime<'_> {
             .column
             .get_block_state(local_x, y, local_z)
             .unwrap_or(self.source.air_block_state_id());
-        if !vanilla_block_state_block_type_id(old).is_some_and(|block| replaceable.contains(&block))
-        {
+        let old_type = vanilla_block_state_block_type_id(old).or_else(|| {
+            self.content_registry
+                .block_by_state_id(old)
+                .map(|(spec, _)| spec.block_id)
+        });
+        if !old_type.is_some_and(|block| replaceable.contains(&block)) {
             return false;
         }
         let state = if y <= self.generation_min_y.saturating_add(31) {
@@ -932,6 +951,7 @@ impl CarverRuntime<'_> {
             self.ocean_floor_wg,
             self.world_surface_wg,
             self.postprocessing,
+            self.content_registry,
             local_x,
             y,
             local_z,

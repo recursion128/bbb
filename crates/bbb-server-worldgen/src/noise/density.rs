@@ -1179,16 +1179,6 @@ pub fn normal_noise_from_registry(
         .noises
         .get(&reference)
         .ok_or_else(|| refuse(&path, "noise holder is absent"))?;
-    if !parameters
-        .amplitudes
-        .iter()
-        .any(|amplitude| *amplitude != 0.0)
-    {
-        return Err(refuse(
-            &path,
-            "noise amplitudes must include a non-zero value",
-        ));
-    }
     create_normal_noise(
         world_seed,
         &reference,

@@ -1679,7 +1679,12 @@ pub(super) fn block_in_holder_set<L: WorldGenLevel>(
 ) -> bool {
     match blocks {
         HolderSet::Tag(tag) => level.block_state_in_tag(state, tag),
-        HolderSet::Direct(members) => members.iter().any(|member| block_is(state, member)),
+        HolderSet::Direct(members) => {
+            let content_registry = level.content_registry();
+            members
+                .iter()
+                .any(|member| block_is_with_registry(state, member, content_registry))
+        }
     }
 }
 

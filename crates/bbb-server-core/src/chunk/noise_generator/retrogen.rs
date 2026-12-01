@@ -124,7 +124,8 @@ impl NoiseFinalDensityProgram {
                 }
             }
             replace_old_bedrock_and_apply_mask(&path, &mut generated.column, retrogen)?;
-            let (ocean_floor_wg, world_surface_wg) = prime_worldgen_heightmaps(&generated.column);
+            let (ocean_floor_wg, world_surface_wg) =
+                prime_worldgen_heightmaps(&generated.column, &self.content_registry);
             generated.ocean_floor_wg = ocean_floor_wg;
             generated.world_surface_wg = world_surface_wg;
             generated
@@ -135,7 +136,8 @@ impl NoiseFinalDensityProgram {
                 .extend(saved_postprocessing.iter().copied());
             generated
         } else {
-            let (ocean_floor_wg, world_surface_wg) = prime_worldgen_heightmaps(saved_column);
+            let (ocean_floor_wg, world_surface_wg) =
+                prime_worldgen_heightmaps(saved_column, &self.content_registry);
             NoiseGeneratedChunk {
                 chunk_x,
                 chunk_z,
@@ -156,7 +158,8 @@ impl NoiseFinalDensityProgram {
                 .postprocessing_positions
                 .retain(|&(_, y, _)| y < RETROGEN_MAX_Y);
             chunk.postprocessing_positions.extend(old_postprocessing);
-            let (ocean_floor_wg, world_surface_wg) = prime_worldgen_heightmaps(&chunk.column);
+            let (ocean_floor_wg, world_surface_wg) =
+                prime_worldgen_heightmaps(&chunk.column, &self.content_registry);
             chunk.ocean_floor_wg = ocean_floor_wg;
             chunk.world_surface_wg = world_surface_wg;
         }

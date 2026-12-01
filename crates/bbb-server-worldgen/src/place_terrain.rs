@@ -486,9 +486,31 @@ pub(super) fn place_glowstone_blob<L: WorldGenLevel>(
 }
 
 pub(super) fn block_is(state_id: i32, block_name: &str) -> bool {
-    vanilla_block_state_block_type_id(state_id)
-        .and_then(vanilla_block_type)
-        .is_some_and(|block| block.resource_id == block_name)
+    block_is_with_registry(state_id, block_name, ContentRegistry::vanilla())
+}
+
+pub(super) fn block_is_with_registry(
+    state_id: i32,
+    block_name: &str,
+    content_registry: &ContentRegistry,
+) -> bool {
+    if let Some(block) = vanilla_block_state_block_type_id(state_id).and_then(vanilla_block_type) {
+        return block.resource_id == block_name;
+    }
+    content_registry
+        .block_by_state_id(state_id)
+        .is_some_and(|(spec, _)| spec.resource_id == block_name)
+}
+
+pub(super) fn block_type_id_with_registry(
+    state_id: i32,
+    content_registry: &ContentRegistry,
+) -> Option<i32> {
+    vanilla_block_state_block_type_id(state_id).or_else(|| {
+        content_registry
+            .block_by_state_id(state_id)
+            .map(|(spec, _)| spec.block_id)
+    })
 }
 
 /// Vanilla `EndIslandFeature.place` (`EndIslandFeature.java:18-36`).

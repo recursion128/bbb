@@ -175,7 +175,10 @@ pub fn pool_element_from_nbt(
                     bbb_server_datapack::structure_pool::PoolFeatureHolder::Named(id)
                 }
                 other @ NbtSummaryValue::Compound(_) => {
-                    bbb_server_datapack::structure_pool::parse_inline_feature_nbt(other)?
+                    bbb_server_datapack::structure_pool::parse_inline_feature_nbt(
+                        other,
+                        &startup.content_registry,
+                    )?
                 }
                 _ => return None,
             };
@@ -197,7 +200,10 @@ pub fn pool_element_from_nbt(
                     ProcessorListHolder::Named(id)
                 }
                 other @ (NbtSummaryValue::Compound(_) | NbtSummaryValue::List(_)) => {
-                    bbb_server_datapack::structure_pool::parse_inline_processors_nbt(other)?
+                    bbb_server_datapack::structure_pool::parse_inline_processors_nbt(
+                        other,
+                        &startup.content_registry,
+                    )?
                 }
                 _ => return None,
             };

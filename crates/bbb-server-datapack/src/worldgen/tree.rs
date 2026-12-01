@@ -1,6 +1,7 @@
 //! `TreeConfiguration` with its trunk, foliage and root placers, feature size
 //! and decorators.
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::Direction;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
@@ -27,20 +28,33 @@ pub struct TreeConfiguration {
 
 impl TreeConfiguration {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let c = Obj::of(value)?;
+        let provider =
+            |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
         Ok(Self {
-            trunk_provider: c.req("trunk_provider", BlockStateProvider::decode)?,
-            trunk_placer: c.req("trunk_placer", TrunkPlacer::decode)?,
-            foliage_provider: c.req("foliage_provider", BlockStateProvider::decode)?,
+            trunk_provider: c.req("trunk_provider", provider)?,
+            trunk_placer: c.req("trunk_placer", |v| {
+                TrunkPlacer::decode(v, content_registry)
+            })?,
+            foliage_provider: c.req("foliage_provider", provider)?,
             foliage_placer: c.req("foliage_placer", FoliagePlacer::decode)?,
-            root_placer: c.opt("root_placer", RootPlacer::decode)?,
+            root_placer: c.opt("root_placer", |v| RootPlacer::decode(v, content_registry))?,
             minimum_size: c.req("minimum_size", FeatureSize::decode)?,
-            decorators: c.req("decorators", |v| json::list(v, TreeDecorator::decode))?,
+            decorators: c.req("decorators", |v| {
+                json::list(v, |v| {
+                    TreeDecorator::decode_with_content_registry(v, content_registry)
+                })
+            })?,
             ignore_vines: c.or_else("ignore_vines", false, json::boolean),
             below_trunk_provider: c
-                .or_else("below_trunk_provider", None, |v| {
-                    BlockStateProvider::decode(v).map(Some)
-                })
+                .or_else("below_trunk_provider", None, |v| provider(v).map(Some))
                 .unwrap_or_else(place_below_overworld_trunks),
         })
     }
@@ -127,7 +141,7 @@ pub struct TrunkPlacer {
 }
 
 impl TrunkPlacer {
-    fn decode(value: &Json) -> Result<Self> {
+    fn decode(value: &Json, content_registry: &ContentRegistry) -> Result<Self> {
         let c = Obj::of(value)?;
         let ints =
             |name: &str, min, max| c.req(name, |v| value::decode_int_provider_in(v, min, max));
@@ -147,7 +161,9 @@ impl TrunkPlacer {
                 place_branch_per_log_probability: c
                     .req("place_branch_per_log_probability", unit_float)?,
                 extra_branch_length: ints("extra_branch_length", 0, i32::MAX)?,
-                can_grow_through: c.req("can_grow_through", HolderSet::blocks)?,
+                can_grow_through: c.req("can_grow_through", |v| {
+                    HolderSet::blocks_with_content_registry(v, content_registry)
+                })?,
             },
             "minecraft:cherry_trunk_placer" => {
                 let (min, max) = c.req("branch_start_offset_from_top", |v| {
@@ -303,20 +319,22 @@ pub struct RootPlacer {
 }
 
 impl RootPlacer {
-    fn decode(value: &Json) -> Result<Self> {
+    fn decode(value: &Json, content_registry: &ContentRegistry) -> Result<Self> {
         let c = Obj::of(value)?;
+        let provider =
+            |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
+        let blocks = |v: &Json| HolderSet::blocks_with_content_registry(v, content_registry);
         match c.type_id("type")?.as_str() {
             "minecraft:mangrove_root_placer" => {}
             other => return fail(format!("unknown root placer type `{other}`")).at("type"),
         }
         Ok(Self {
             trunk_offset_y: c.req("trunk_offset_y", value::decode_int_provider)?,
-            root_provider: c.req("root_provider", BlockStateProvider::decode)?,
+            root_provider: c.req("root_provider", provider)?,
             above_root_placement: c.opt("above_root_placement", |v| {
                 let above = Obj::of(v)?;
                 Ok(AboveRootPlacement {
-                    above_root_provider: above
-                        .req("above_root_provider", BlockStateProvider::decode)?,
+                    above_root_provider: above.req("above_root_provider", provider)?,
                     above_root_placement_chance: above
                         .req("above_root_placement_chance", unit_float)?,
                 })
@@ -324,10 +342,9 @@ impl RootPlacer {
             mangrove_root_placement: c.req("mangrove_root_placement", |v| {
                 let m = Obj::of(v)?;
                 Ok(MangroveRootPlacement {
-                    can_grow_through: m.req("can_grow_through", HolderSet::blocks)?,
-                    muddy_roots_in: m.req("muddy_roots_in", HolderSet::blocks)?,
-                    muddy_roots_provider: m
-                        .req("muddy_roots_provider", BlockStateProvider::decode)?,
+                    can_grow_through: m.req("can_grow_through", blocks)?,
+                    muddy_roots_in: m.req("muddy_roots_in", blocks)?,
+                    muddy_roots_provider: m.req("muddy_roots_provider", provider)?,
                     max_root_width: m.req("max_root_width", |v| json::int_in(v, 1, 12))?,
                     max_root_length: m.req("max_root_length", |v| json::int_in(v, 1, 64))?,
                     random_skew_chance: m.req("random_skew_chance", unit_float)?,
@@ -431,7 +448,16 @@ pub enum TreeDecorator {
 
 impl TreeDecorator {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let c = Obj::of(value)?;
+        let provider =
+            |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
         let probability = |name: &str| c.req(name, unit_float);
         let directions = || c.req("directions", |v| json::nonempty_list(v, value::direction));
         let non_negative =
@@ -448,20 +474,20 @@ impl TreeDecorator {
                 probability: probability("probability")?,
             },
             "minecraft:alter_ground" => Self::AlterGround {
-                provider: c.req("provider", BlockStateProvider::decode)?,
+                provider: c.req("provider", provider)?,
             },
             "minecraft:attached_to_leaves" => Self::AttachedToLeaves {
                 probability: probability("probability")?,
                 exclusion_radius_xz: c.req("exclusion_radius_xz", |v| json::int_in(v, 0, 16))?,
                 exclusion_radius_y: c.req("exclusion_radius_y", |v| json::int_in(v, 0, 16))?,
-                block_provider: c.req("block_provider", BlockStateProvider::decode)?,
+                block_provider: c.req("block_provider", provider)?,
                 required_empty_blocks: c
                     .req("required_empty_blocks", |v| json::int_in(v, 1, 16))?,
                 directions: directions()?,
             },
             "minecraft:attached_to_logs" => Self::AttachedToLogs {
                 probability: probability("probability")?,
-                block_provider: c.req("block_provider", BlockStateProvider::decode)?,
+                block_provider: c.req("block_provider", provider)?,
                 directions: directions()?,
             },
             "minecraft:creaking_heart" => Self::CreakingHeart {
@@ -476,7 +502,7 @@ impl TreeDecorator {
                 tries: c.or_else("tries", 128, positive_int),
                 radius: non_negative("radius", 2),
                 height: non_negative("height", 1),
-                block_state_provider: c.req("block_state_provider", BlockStateProvider::decode)?,
+                block_state_provider: c.req("block_state_provider", provider)?,
             },
             other => return fail(format!("unknown tree decorator type `{other}`")).at("type"),
         })

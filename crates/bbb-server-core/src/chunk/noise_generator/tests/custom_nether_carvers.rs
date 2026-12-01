@@ -135,8 +135,15 @@ fn compile_nether(
     let surface = NoiseSurfaceProgram::from_registry(generation, "minecraft:nether", seed, &source)
         .map_err(|error| error.to_string())?;
     let carvers = BuiltInCarverProgram::Nether(
-        NetherCarverProgram::from_registry(generation, &startup.tags, seed, &source, &biome_source)
-            .map_err(|error| error.to_string())?,
+        NetherCarverProgram::from_registry(
+            generation,
+            &startup.tags,
+            Arc::clone(&startup.content_registry),
+            seed,
+            &source,
+            &biome_source,
+        )
+        .map_err(|error| error.to_string())?,
     );
     let biome_ids = generation
         .registry("minecraft:worldgen/biome")

@@ -197,3 +197,39 @@ fn biome_set_covers_low_high_and_custom_ids() {
         assert!(!set.contains(absent), "unexpected biome {absent}");
     }
 }
+
+#[test]
+fn surface_program_builds_when_surface_noise_amplitudes_are_zero_or_empty() {
+    use bbb_server_datapack::registry_data_loader::DatapackLoadLimits;
+    use bbb_server_datapack::startup::{DatapackStartup, DatapackStartupOptions};
+    use bbb_server_datapack::worldgen::noise::NOISE_REGISTRY;
+    use bbb_server_datapack::worldgen::WorldgenElement;
+
+    for raw in [
+        br#"{"firstOctave":-6,"amplitudes":[0.0]}"#.as_slice(),
+        br#"{"firstOctave":-6,"amplitudes":[]}"#.as_slice(),
+    ] {
+        let mut startup = DatapackStartup::load(&DatapackStartupOptions {
+            datapacks_dir: None,
+            saved_data_packs: None,
+            safe_mode: false,
+            limits: DatapackLoadLimits::default(),
+        })
+        .unwrap();
+        let generation = &mut *startup.registries;
+        let parsed = bbb_registry_codec::parse_registry_json(raw).unwrap();
+        generation.worldgen.insert(
+            "minecraft:surface".to_owned(),
+            WorldgenElement::decode(NOISE_REGISTRY, &parsed)
+                .unwrap()
+                .unwrap(),
+        );
+        let source =
+            NoiseDensitySource::from_registry_with_climate(generation, "minecraft:overworld", 0)
+                .unwrap();
+        let program =
+            NoiseSurfaceProgram::from_registry(generation, "minecraft:overworld", 0, &source)
+                .unwrap();
+        assert_eq!(program.surface.get_value(12.0, 64.0, -7.0), 0.0);
+    }
+}

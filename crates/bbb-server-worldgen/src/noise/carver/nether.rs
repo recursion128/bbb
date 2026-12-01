@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_server_datapack::dynamic_registry::DatapackGeneration;
 use bbb_server_datapack::tag_loader::TagLoadReport;
 use bbb_server_types::chunk_data::ChunkColumn;
@@ -26,6 +29,7 @@ impl NetherCarverProgram {
     pub fn from_registry(
         generation: &DatapackGeneration,
         tags: &TagLoadReport,
+        content_registry: Arc<ContentRegistry>,
         world_seed: i64,
         source: &NoiseDensitySource,
         biome_source: &NoiseBiomeSource,
@@ -41,6 +45,7 @@ impl NetherCarverProgram {
             program: OverworldCarverProgram::from_registry(
                 generation,
                 tags,
+                content_registry,
                 world_seed,
                 &NETHER_BIOMES,
             )?,

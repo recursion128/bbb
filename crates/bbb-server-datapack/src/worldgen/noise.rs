@@ -4,6 +4,7 @@ use super::density::DensityHolder;
 use super::json::{self, fail, At, Obj, Result};
 use super::surface::SurfaceRule;
 use super::{value, Holder, Refs};
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::registry_codec::DimensionTypeScalars;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
@@ -34,9 +35,10 @@ pub struct NoiseParameters {
     pub amplitudes: Vec<f64>,
 }
 impl NoiseParameters {
+    // `NormalNoise.java:97-103` accepts empty and all-zero amplitude lists.
     pub fn decode(value: &Json) -> Result<Self> {
         let obj = Obj::of(value)?;
-        let amplitudes = obj.req("amplitudes", |v| json::bounded_list(v, 1, 64, json::double))?;
+        let amplitudes = obj.req("amplitudes", |v| json::bounded_list(v, 0, 64, json::double))?;
         Ok(Self {
             first_octave: obj.req("firstOctave", json::int)?,
             amplitudes,
@@ -146,6 +148,12 @@ pub struct NoiseGeneratorSettings {
 impl NoiseGeneratorSettings {
     // `NoiseGeneratorSettings.java:32-48`: eleven fields, including the entire router, are required.
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let obj = Obj::of(value)?;
         let noise_router = obj.req("noise_router", |v| {
             let router = Obj::of(v)?;
@@ -156,12 +164,15 @@ impl NoiseGeneratorSettings {
                 .try_into()
                 .map_err(|_| unreachable!())
         })?;
+        let block_state = |v: &Json| value::block_state_with_content_registry(v, content_registry);
         Ok(Self {
             noise: obj.req("noise", NoiseSettings::decode)?,
-            default_block: obj.req("default_block", value::block_state)?,
-            default_fluid: obj.req("default_fluid", value::block_state)?,
+            default_block: obj.req("default_block", block_state)?,
+            default_fluid: obj.req("default_fluid", block_state)?,
             noise_router,
-            surface_rule: obj.req("surface_rule", SurfaceRule::decode)?,
+            surface_rule: obj.req("surface_rule", |v| {
+                SurfaceRule::decode_with_content_registry(v, content_registry)
+            })?,
             spawn_target: obj.req("spawn_target", |v| json::list(v, SpawnTarget::decode))?,
             sea_level: obj.req("sea_level", json::int)?,
             disable_mob_generation: obj.req("disable_mob_generation", json::boolean)?,
@@ -182,11 +193,14 @@ mod tests {
     use super::NoiseParameters;
 
     #[test]
-    fn noise_parameters_reject_empty_amplitudes() {
+    fn noise_parameters_accept_empty_and_zero_amplitudes() {
         let empty =
             bbb_registry_codec::parse_registry_json(br#"{"firstOctave":-4,"amplitudes":[]}"#)
                 .unwrap();
-        assert!(NoiseParameters::decode(&empty).is_err());
+        assert_eq!(
+            NoiseParameters::decode(&empty).unwrap().amplitudes,
+            Vec::<f64>::new()
+        );
 
         let zero =
             bbb_registry_codec::parse_registry_json(br#"{"firstOctave":-4,"amplitudes":[0.0]}"#)

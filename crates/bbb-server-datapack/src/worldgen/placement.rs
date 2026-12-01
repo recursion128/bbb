@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{BlockPos, Direction};
 use bbb_registry_codec::RegistryJsonValue as Json;
 
@@ -36,7 +37,16 @@ pub type ConfiguredFeatureHolder = Holder<ConfiguredFeature>;
 impl PlacedFeatureHolder {
     /// `PlacedFeature.CODEC`.
     pub fn decode_placed(value: &Json) -> Result<Self> {
-        Self::decode(value, PlacedFeature::decode)
+        Self::decode_placed_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_placed_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
+        Self::decode(value, |v| {
+            PlacedFeature::decode_with_content_registry(v, content_registry)
+        })
     }
 
     pub(super) fn refs(&self, refs: &mut Refs) {
@@ -50,7 +60,16 @@ impl PlacedFeatureHolder {
 impl ConfiguredFeatureHolder {
     /// `ConfiguredFeature.CODEC`.
     pub fn decode_configured(value: &Json) -> Result<Self> {
-        Self::decode(value, ConfiguredFeature::decode)
+        Self::decode_configured_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_configured_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
+        Self::decode(value, |v| {
+            ConfiguredFeature::decode_with_content_registry(v, content_registry)
+        })
     }
 
     pub(super) fn refs(&self, refs: &mut Refs) {
@@ -70,11 +89,25 @@ pub struct PlacedFeature {
 
 impl PlacedFeature {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let obj = Obj::of(value)?;
         Ok(Self {
-            feature: obj.req("feature", ConfiguredFeatureHolder::decode_configured)?,
+            feature: obj.req("feature", |v| {
+                ConfiguredFeatureHolder::decode_configured_with_content_registry(
+                    v,
+                    content_registry,
+                )
+            })?,
             placement: obj.req("placement", |value| {
-                json::list(value, PlacementModifier::decode)
+                json::list(value, |v| {
+                    PlacementModifier::decode_with_content_registry(v, content_registry)
+                })
             })?,
         })
     }
@@ -154,10 +187,18 @@ pub enum PlacementModifier {
 
 impl PlacementModifier {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let obj = Obj::of(value)?;
+        let predicate = |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
         Ok(match obj.type_id("type")?.as_str() {
             "minecraft:block_predicate_filter" => {
-                Self::BlockPredicateFilter(obj.req("predicate", BlockPredicate::decode)?)
+                Self::BlockPredicateFilter(obj.req("predicate", predicate)?)
             }
             "minecraft:rarity_filter" => {
                 Self::Rarity(obj.req("chance", |value| json::int_in(value, 1, i32::MAX))?)
@@ -196,9 +237,9 @@ impl PlacementModifier {
                         _ => fail("Only vertical directions are allowed"),
                     }
                 })?,
-                target_condition: obj.req("target_condition", BlockPredicate::decode)?,
+                target_condition: obj.req("target_condition", predicate)?,
                 allowed_search_condition: obj
-                    .opt("allowed_search_condition", BlockPredicate::decode)?
+                    .opt("allowed_search_condition", predicate)?
                     .filter(|predicate| *predicate != BlockPredicate::True),
                 max_steps: obj.req("max_steps", |value| json::int_in(value, 1, 32))?,
             },

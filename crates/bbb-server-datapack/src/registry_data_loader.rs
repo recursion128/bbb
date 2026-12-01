@@ -186,6 +186,7 @@ pub fn load_dynamic_registries_with_content_registry(
                 &parsed,
                 &worldgen.processor_lists,
                 &known_features,
+                content_registry,
             )
             .map(Arc::new);
             worldgen.structure_pools = Some(CachedStructurePools { sources, pools });
@@ -279,11 +280,13 @@ fn load_registry(
                 retain_loaded_registry_codec(spec.registry_id, &data, content_registry);
             let mut codec_value = codec_value;
             if spec.registry_id == "minecraft:worldgen/biome" {
-                let decoded_carvers = BiomeCarvers::decode_optional(json);
+                let decoded_carvers =
+                    BiomeCarvers::decode_optional_with_content_registry(json, content_registry);
                 match add_biome_inline_refs(
                     json,
                     decoded_carvers.as_ref().ok().and_then(Option::as_ref),
                     codec_value.as_mut(),
+                    content_registry,
                 ) {
                     Ok(features) => {
                         worldgen.biome_features.insert(element_id.clone(), features);
@@ -313,7 +316,9 @@ fn load_registry(
                     },
                 );
             }
-            if let Some(typed) = decode_worldgen_element(spec.registry_id, json) {
+            if let Some(typed) =
+                decode_worldgen_element(spec.registry_id, json, content_registry)
+            {
                 match typed {
                     Ok(element) => worldgen.insert(element_id.clone(), element),
                     Err(message) => {
@@ -466,12 +471,13 @@ fn load_registry(
 fn decode_worldgen_element(
     registry_id: &str,
     json: &Value,
+    content_registry: &ContentRegistry,
 ) -> Option<Result<WorldgenElement, String>> {
     if !WorldgenElement::is_typed_registry(registry_id) {
         return None;
     }
     Some(
-        WorldgenElement::decode(registry_id, json)
+        WorldgenElement::decode_with_content_registry(registry_id, json, content_registry)
             .expect("typed registry")
             .map_err(|error| error.to_string()),
     )
@@ -483,15 +489,22 @@ fn add_biome_inline_refs(
     json: &Value,
     predecoded_carvers: Option<&BiomeCarvers>,
     codec_value: Option<&mut CanonicalRegistryCodecValue>,
+    content_registry: &ContentRegistry,
 ) -> Result<BiomeFeatures, String> {
-    let features = BiomeFeatures::decode(json).map_err(|e| e.to_string())?;
+    let features = BiomeFeatures::decode_with_content_registry(json, content_registry)
+        .map_err(|e| e.to_string())?;
     let refs = if let Some(carvers) = predecoded_carvers {
         let mut refs = crate::worldgen::Refs::default();
         carvers.inline_refs(&mut refs);
         features.refs(&mut refs);
         refs
     } else {
-        crate::worldgen::biome_inline_generation_refs(json, &features).map_err(|e| e.to_string())?
+        crate::worldgen::carver::biome_inline_generation_refs_with_content_registry(
+            json,
+            &features,
+            content_registry,
+        )
+        .map_err(|e| e.to_string())?
     };
     if let Some(codec_value) = codec_value {
         codec_value.references.extend(refs.items.into_iter().map(
@@ -978,5 +991,120 @@ mod tests {
             .elements
             .iter()
             .all(|e| e.source_pack == "vanilla"));
+    }
+
+    #[test]
+    fn typed_worldgen_decodes_registered_mod_blocks_and_states() {
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+        use crate::worldgen::{BlockPredicate, BlockStateProvider, ConfiguredFeature, HolderSet};
+
+        let mut builder = ContentRegistryBuilder::new();
+        builder.register_block(ModBlockRegistration {
+            resource_id: "example:ruby_ore".to_owned(),
+            state_count: 3,
+            light_emission: 0,
+            destroy_speed: 3.0,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let registry = builder.freeze().unwrap();
+        let spec = registry.block_by_resource_id("example:ruby_ore").unwrap();
+        let default_state = spec.first_state_id;
+        let offset_state = spec.first_state_id + 2;
+
+        let base = MockPack::new(&[
+            (
+                "example",
+                "worldgen/configured_feature/ruby_layer.json",
+                r#"{"type":"minecraft:fill_layer","config":{"height":4,"state":{"Name":"example:ruby_ore","Properties":{"bbb_state_offset":"2"}}}}"#,
+            ),
+            (
+                "example",
+                "worldgen/placed_feature/ruby_layer.json",
+                r#"{"feature":"example:ruby_layer","placement":[{"type":"minecraft:block_predicate_filter","predicate":{"type":"minecraft:matching_blocks","blocks":["example:ruby_ore"]}}]}"#,
+            ),
+            (
+                "example",
+                "worldgen/configured_carver/ruby_cave.json",
+                r#"{"type":"minecraft:cave","config":{"probability":0.1,"y":{"absolute":0},"yScale":1.0,"lava_level":{"above_bottom":8},"replaceable":["example:ruby_ore"],"horizontal_radius_multiplier":1.0,"vertical_radius_multiplier":1.0,"floor_level":0.0}}"#,
+            ),
+            (
+                "example",
+                "worldgen/processor_list/ruby_rule.json",
+                r#"{"processors":[{"processor_type":"minecraft:rule","rules":[{"input_predicate":{"predicate_type":"minecraft:block_match","block":"example:ruby_ore"},"location_predicate":{"predicate_type":"minecraft:always_true"},"output_state":{"Name":"example:ruby_ore"}}]}]}"#,
+            ),
+            (
+                "example",
+                "worldgen/biome/ruby_plains.json",
+                r#"{"temperature":0.8,"has_precipitation":true,"carvers":[{"type":"minecraft:cave","config":{"probability":0.1,"y":{"absolute":0},"yScale":1.0,"lava_level":{"above_bottom":8},"replaceable":"example:ruby_ore","horizontal_radius_multiplier":1.0,"vertical_radius_multiplier":1.0,"floor_level":0.0}}],"features":[[{"feature":{"type":"minecraft:simple_block","config":{"to_place":{"type":"minecraft:rotated_block_provider","state":{"Name":"example:ruby_ore","Properties":{"bbb_state_offset":"2"}}}}},"placement":[]}]]}"#,
+            ),
+            (
+                "example",
+                "worldgen/template_pool/ruby_pool.json",
+                r#"{"fallback":"example:ruby_pool","elements":[{"weight":1,"element":{"element_type":"minecraft:feature_pool_element","projection":"rigid","feature":{"feature":{"type":"minecraft:fill_layer","config":{"height":2,"state":{"Name":"example:ruby_ore"}}},"placement":[]}}}]}"#,
+            ),
+        ]);
+        let filler = variant_filler();
+        let packs = [input("vanilla", &base), input("builtin-filler", &filler)];
+        let view = MergedServerDataView::merge(&packs);
+
+        assert!(load_dynamic_registries(&view, &packs, DatapackLoadLimits::default()).is_err());
+
+        let generation = load_dynamic_registries_with_content_registry(
+            &view,
+            &packs,
+            DatapackLoadLimits::default(),
+            &registry,
+        )
+        .unwrap();
+        assert_eq!(
+            generation
+                .worldgen
+                .configured_features
+                .get("example:ruby_layer")
+                .map(Arc::as_ref),
+            Some(&ConfiguredFeature::FillLayer {
+                height: 4,
+                state: offset_state,
+            })
+        );
+        let placed = generation
+            .worldgen
+            .placed_features
+            .get("example:ruby_layer")
+            .unwrap();
+        assert_eq!(
+            placed.placement,
+            vec![crate::worldgen::PlacementModifier::BlockPredicateFilter(
+                BlockPredicate::MatchingBlocks {
+                    offset: (0, 0, 0),
+                    blocks: HolderSet::Direct(vec!["example:ruby_ore".to_owned()]),
+                }
+            )]
+        );
+        let biome_steps = generation
+            .worldgen
+            .biome_features
+            .get("example:ruby_plains")
+            .unwrap()
+            .resolve_steps(&generation.worldgen, None, "example:ruby_plains")
+            .unwrap();
+        let crate::worldgen::Holder::Inline(inline_feature) = &biome_steps[0][0].1.feature else {
+            panic!("expected inline biome feature");
+        };
+        assert_eq!(
+            inline_feature.as_ref(),
+            &ConfiguredFeature::SimpleBlock {
+                to_place: BlockStateProvider::Rotated(default_state),
+                schedule_tick: false,
+            }
+        );
+        assert!(generation
+            .worldgen
+            .structure_pools
+            .as_ref()
+            .unwrap()
+            .pools
+            .is_ok());
     }
 }

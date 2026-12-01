@@ -605,11 +605,21 @@ impl WorldGenLevel for FeatureWorldGenRegion<'_> {
             .is_some_and(|members| members.iter().any(|member| member == element_id))
     }
 
+    fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        &self.resources.content_registry
+    }
+
     fn block_state_in_tag(&self, state: i32, tag_id: &str) -> bool {
         if let Some(tags) = self.tags {
             return tags.block_state_in(tag_id, state);
         }
         bbb_protocol::block_state_types::vanilla_block_state_name(state)
+            .or_else(|| {
+                self.resources
+                    .content_registry
+                    .block_by_state_id(state)
+                    .map(|(spec, _)| spec.resource_id.as_str())
+            })
             .is_some_and(|name| self.registry_tag_contains("minecraft:block", tag_id, name))
     }
 

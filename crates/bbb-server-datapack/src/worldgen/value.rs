@@ -6,11 +6,14 @@ use bbb_facts::block_state_types::{
     vanilla_block_state_id_by_name_and_properties, vanilla_block_state_identity,
 };
 use bbb_facts::block_types::vanilla_block_type_for_resource_id;
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{BlockPos, Direction};
 use bbb_registry_codec::random_source::RandomSource;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
 use super::json::{self, fail, At, Obj, Result};
+
+const MOD_STATE_OFFSET_PROPERTY: &str = "bbb_state_offset";
 
 pub use bbb_registry_codec::{FloatProvider, IntProvider};
 
@@ -209,9 +212,35 @@ impl<T> WeightedList<T> {
 /// `BlockState.CODEC`: `Name` selects the block and `Properties` are read
 /// leniently against its default state.
 pub fn block_state(value: &Json) -> Result<i32> {
+    block_state_with_content_registry(value, ContentRegistry::vanilla())
+}
+
+/// Content-registry-aware form of [`block_state`].
+pub fn block_state_with_content_registry(
+    value: &Json,
+    content_registry: &ContentRegistry,
+) -> Result<i32> {
     let obj = Obj::of(value)?;
     let name = obj.req("Name", json::id)?;
     let Some(block) = vanilla_block_type_for_resource_id(&name) else {
+        if let Some(mod_block) = content_registry.block_by_resource_id(&name) {
+            let mut offset = 0_u16;
+            if mod_block.state_count > 1 {
+                if let Some(source) = obj.get("Properties").and_then(|value| Obj::of(value).ok()) {
+                    if let Some(Json::String(raw)) = source.get(MOD_STATE_OFFSET_PROPERTY) {
+                        if let Some(parsed) = raw
+                            .try_to_string()
+                            .ok()
+                            .and_then(|raw| raw.parse::<u16>().ok())
+                            .filter(|&parsed| parsed < mod_block.state_count)
+                        {
+                            offset = parsed;
+                        }
+                    }
+                }
+            }
+            return Ok(mod_block.first_state_id.saturating_add(i32::from(offset)));
+        }
         return fail(format!("unknown block `{name}`")).at("Name");
     };
     let Some(default_id) = vanilla_block_default_state_id(block.id) else {

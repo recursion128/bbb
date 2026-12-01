@@ -419,3 +419,22 @@ fn spline_sampling_narrows_source_lexemes_directly_to_f32() {
         assert_eq!(source.sample_uninterpolated(0, 0, 0), f64::from(expected));
     }
 }
+
+#[test]
+fn empty_and_all_zero_noise_amplitudes_compile_and_sample_zero() {
+    for amplitudes in [json!([]), json!([0.0]), json!([0.0, 0.0])] {
+        let noise = json!({"firstOctave": -7, "amplitudes": amplitudes});
+        let generation = generation_with_noise(
+            settings(json!({
+                "type": "minecraft:noise",
+                "noise": "minecraft:test",
+                "xz_scale": 1.0,
+                "y_scale": 1.0
+            })),
+            Vec::new(),
+            vec![("minecraft:test", noise)],
+        );
+        let source = NoiseDensitySource::from_registry(&generation, "minecraft:test", 0).unwrap();
+        assert_eq!(source.sample_uninterpolated(11, 5, -7), 0.0);
+    }
+}

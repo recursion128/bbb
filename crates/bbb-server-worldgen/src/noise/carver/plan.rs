@@ -8,6 +8,7 @@ use bbb_protocol::block_state_types::{
     vanilla_block_state_identity,
 };
 use bbb_protocol::block_types::vanilla_block_type_for_resource_id;
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_server_datapack::dynamic_registry::DatapackGeneration;
 use bbb_server_datapack::tag_loader::TagLoadReport;
 use bbb_server_datapack::worldgen::{
@@ -41,6 +42,7 @@ impl RegistryCarverPlan {
     pub(super) fn compile(
         generation: &DatapackGeneration,
         tags: &TagLoadReport,
+        content_registry: &ContentRegistry,
         possible_biomes: &[&str],
     ) -> Result<Self, NoiseDensityError> {
         let biomes = generation
@@ -73,9 +75,10 @@ impl RegistryCarverPlan {
                     let json = source
                         .json()
                         .ok_or_else(|| error(&path, "parsed source JSON is absent"))?;
-                    decoded_owned = BiomeCarvers::decode_optional(json)
-                        .map_err(|err| error(&path, err.to_string()))?
-                        .ok_or_else(|| error(&path, "field is absent"))?;
+                    decoded_owned =
+                        BiomeCarvers::decode_optional_with_content_registry(json, content_registry)
+                            .map_err(|err| error(&path, err.to_string()))?
+                            .ok_or_else(|| error(&path, "field is absent"))?;
                     &decoded_owned
                 }
             };
@@ -91,17 +94,32 @@ impl RegistryCarverPlan {
                             })?;
                         for id in entries {
                             compiled.push(resolve_named_carver(
-                                generation, tags, &mut cache, id, &path,
+                                generation,
+                                tags,
+                                content_registry,
+                                &mut cache,
+                                id,
+                                &path,
                             )?);
                         }
                     }
                     BiomeCarverHolder::Named(id) => {
                         compiled.push(resolve_named_carver(
-                            generation, tags, &mut cache, id, &path,
+                            generation,
+                            tags,
+                            content_registry,
+                            &mut cache,
+                            id,
+                            &path,
                         )?);
                     }
                     BiomeCarverHolder::Inline(config) => {
-                        compiled.push(Arc::new(compile_carver(Arc::clone(config), tags, &path)?));
+                        compiled.push(Arc::new(compile_carver(
+                            Arc::clone(config),
+                            tags,
+                            content_registry,
+                            &path,
+                        )?));
                     }
                 }
             }
@@ -147,6 +165,7 @@ impl RegistryCarverPlan {
 fn resolve_named_carver(
     generation: &DatapackGeneration,
     tags: &TagLoadReport,
+    content_registry: &ContentRegistry,
     cache: &mut BTreeMap<String, Arc<CompiledCarver>>,
     id: &str,
     path: &str,
@@ -160,7 +179,7 @@ fn resolve_named_carver(
         .get(id)
         .cloned()
         .ok_or_else(|| error(path, format!("unresolved configured carver {id}")))?;
-    let carver = Arc::new(compile_carver(config, tags, path)?);
+    let carver = Arc::new(compile_carver(config, tags, content_registry, path)?);
     cache.insert(id.to_string(), Arc::clone(&carver));
     Ok(carver)
 }
@@ -168,6 +187,7 @@ fn resolve_named_carver(
 fn compile_carver(
     config: Arc<ConfiguredCarver>,
     tags: &TagLoadReport,
+    content_registry: &ContentRegistry,
     path: &str,
 ) -> Result<CompiledCarver, NoiseDensityError> {
     let ids = match &config.replaceable {
@@ -183,6 +203,11 @@ fn compile_carver(
         .map(|id| {
             vanilla_block_type_for_resource_id(id)
                 .map(|block| block.id)
+                .or_else(|| {
+                    content_registry
+                        .block_by_resource_id(id)
+                        .map(|block| block.block_id)
+                })
                 .ok_or_else(|| error(path, format!("unknown block {id}")))
         })
         .collect::<Result<_, _>>()?;
@@ -257,5 +282,47 @@ mod tests {
             [states.air, states.water, states.lava, states.barrier],
             [air, wet, air, air]
         );
+    }
+
+    #[test]
+    fn compile_carver_resolves_registered_mod_replaceable_blocks() {
+        let mut builder = bbb_protocol::content_registry::ContentRegistryBuilder::new();
+        builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+            resource_id: "testmod:carvable_stone".into(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let content_registry = builder.freeze_for_session().unwrap();
+        let mod_block_id = content_registry
+            .block_by_resource_id("testmod:carvable_stone")
+            .unwrap()
+            .block_id;
+
+        let json = bbb_registry_codec::parse_registry_json(
+            br#"{
+                "type": "minecraft:cave",
+                "config": {
+                    "probability": 0.15,
+                    "y": {"type": "minecraft:uniform", "min_inclusive": {"above_bottom": 8}, "max_inclusive": {"absolute": 180}},
+                    "yScale": 0.5,
+                    "lava_level": {"above_bottom": 8},
+                    "replaceable": ["minecraft:stone", "testmod:carvable_stone"],
+                    "horizontal_radius_multiplier": 1.0,
+                    "vertical_radius_multiplier": 1.0,
+                    "floor_level": -0.7
+                }
+            }"#,
+        )
+        .unwrap();
+        let config = Arc::new(
+            ConfiguredCarver::decode_with_content_registry(&json, &content_registry).unwrap(),
+        );
+        let tags = TagLoadReport::default();
+        assert!(compile_carver(Arc::clone(&config), &tags, ContentRegistry::vanilla(), "test").is_err());
+        let compiled = compile_carver(config, &tags, &content_registry, "test").unwrap();
+        assert!(compiled.replaceable.contains(&mod_block_id));
     }
 }

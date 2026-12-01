@@ -7,6 +7,7 @@ use bbb_protocol::block_state_types::{
     vanilla_block_default_state_id, vanilla_block_state_block_type_id,
 };
 use bbb_protocol::block_types::vanilla_block_type_for_resource_id;
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::biome_climate::{height_adjusted_temperature, TemperatureModifier};
 use bbb_server_datapack::worldgen::surface::{SurfaceCondition, SurfaceRule};
 use bbb_server_datapack::worldgen::VerticalAnchor as Anchor;
@@ -14,7 +15,7 @@ use bbb_server_datapack::worldgen::VerticalAnchor as Anchor;
 use bbb_server_datapack::dynamic_registry::DatapackGeneration;
 use bbb_server_types::chunk_data::ChunkColumn;
 use bbb_server_types::fluid::{
-    block_state_blocks_motion, block_state_fluid_state, block_state_is_air,
+    block_state_blocks_motion_with_registry, block_state_fluid_state, block_state_is_air,
 };
 
 use super::biome::{
@@ -146,6 +147,7 @@ pub struct NoiseSurfaceProgram {
     min_y: i32,
     height: i32,
     legacy_random_source: bool,
+    content_registry: Arc<ContentRegistry>,
 }
 
 impl NoiseSurfaceProgram {
@@ -223,7 +225,13 @@ impl NoiseSurfaceProgram {
             min_y: source.min_y(),
             height: source.height(),
             legacy_random_source: source.legacy_random_source(),
+            content_registry: Arc::clone(ContentRegistry::vanilla()),
         })
+    }
+
+    pub fn with_content_registry(mut self, content_registry: Arc<ContentRegistry>) -> Self {
+        self.content_registry = content_registry;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -439,6 +447,7 @@ impl NoiseSurfaceProgram {
                                     ocean_floor_wg,
                                     context.world_surface_wg,
                                     postprocessing,
+                                    &self.content_registry,
                                     local_x,
                                     y,
                                     local_z,
@@ -698,6 +707,7 @@ impl NoiseSurfaceProgram {
                 ocean,
                 surface,
                 post,
+                &self.content_registry,
                 local_x,
                 y,
                 local_z,
@@ -788,7 +798,18 @@ impl NoiseSurfaceProgram {
                     self.packed_ice
                 };
                 set_surface_block(
-                    column, ocean, surface, post, local_x, y, local_z, x, z, state, self.min_y,
+                    column,
+                    ocean,
+                    surface,
+                    post,
+                    &self.content_registry,
+                    local_x,
+                    y,
+                    local_z,
+                    x,
+                    z,
+                    state,
+                    self.min_y,
                 );
             }
         }
@@ -1121,6 +1142,7 @@ pub fn set_surface_block(
     ocean: &mut [i32; 256],
     surface: &mut [i32; 256],
     post: &mut Vec<(i32, i32, i32)>,
+    content_registry: &ContentRegistry,
     local_x: i32,
     y: i32,
     local_z: i32,
@@ -1130,7 +1152,19 @@ pub fn set_surface_block(
     min_y: i32,
 ) {
     set_generated_block(
-        column, ocean, surface, post, local_x, y, local_z, world_x, world_z, state, min_y, true,
+        column,
+        ocean,
+        surface,
+        post,
+        content_registry,
+        local_x,
+        y,
+        local_z,
+        world_x,
+        world_z,
+        state,
+        min_y,
+        true,
     );
 }
 
@@ -1140,6 +1174,7 @@ pub fn set_generated_block(
     ocean: &mut [i32; 256],
     surface: &mut [i32; 256],
     post: &mut Vec<(i32, i32, i32)>,
+    content_registry: &ContentRegistry,
     local_x: i32,
     y: i32,
     local_z: i32,
@@ -1160,7 +1195,7 @@ pub fn set_generated_block(
         local_z,
         state,
         min_y,
-        block_state_blocks_motion,
+        |state| block_state_blocks_motion_with_registry(state, content_registry),
     );
     update_heightmap(
         column,

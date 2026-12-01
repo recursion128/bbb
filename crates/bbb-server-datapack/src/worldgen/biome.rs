@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
 use super::json::{self, fail, At, Obj, Result};
@@ -21,6 +22,13 @@ pub struct BiomeFeatures {
 
 impl BiomeFeatures {
     pub fn decode(biome: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(biome, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        biome: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let steps = Obj::of(biome)?.req("features", |value| {
             json::list(value, |step| {
                 if let Json::String(tag) = step {
@@ -38,7 +46,10 @@ impl BiomeFeatures {
                         return fail("direct holder list must be homogeneous");
                     }
                     kind = Some(named);
-                    PlacedFeatureHolder::decode_placed(holder)
+                    PlacedFeatureHolder::decode_placed_with_content_registry(
+                        holder,
+                        content_registry,
+                    )
                 })?;
                 Ok(PlacedFeatureSet::Direct(holders))
             })

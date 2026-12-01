@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::registry_codec::RegistryReferenceKind;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
@@ -234,24 +235,40 @@ impl WorldgenElement {
 
     /// Decodes `json` when `registry_id` is a typed worldgen registry.
     pub fn decode(registry_id: &str, json: &Json) -> Option<json::Result<Self>> {
+        Self::decode_with_content_registry(registry_id, json, ContentRegistry::vanilla())
+    }
+
+    /// Content-registry-aware form of [`Self::decode`].
+    pub fn decode_with_content_registry(
+        registry_id: &str,
+        json: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Option<json::Result<Self>> {
         Some(match registry_id {
             density::DENSITY_FUNCTION_REGISTRY => density::DensityFunction::decode(json)
                 .map(|value| Self::DensityFunction(Arc::new(value))),
             noise::NOISE_REGISTRY => {
                 noise::NoiseParameters::decode(json).map(|value| Self::Noise(Arc::new(value)))
             }
-            noise::NOISE_SETTINGS_REGISTRY => noise::NoiseGeneratorSettings::decode(json)
-                .map(|value| Self::NoiseSettings(Arc::new(value))),
-            CONFIGURED_FEATURE_REGISTRY => ConfiguredFeature::decode(json)
-                .map(|value| Self::ConfiguredFeature(Arc::new(value))),
+            noise::NOISE_SETTINGS_REGISTRY => {
+                noise::NoiseGeneratorSettings::decode_with_content_registry(json, content_registry)
+                    .map(|value| Self::NoiseSettings(Arc::new(value)))
+            }
+            CONFIGURED_FEATURE_REGISTRY => {
+                ConfiguredFeature::decode_with_content_registry(json, content_registry)
+                    .map(|value| Self::ConfiguredFeature(Arc::new(value)))
+            }
             PLACED_FEATURE_REGISTRY => {
-                PlacedFeature::decode(json).map(|value| Self::PlacedFeature(Arc::new(value)))
+                PlacedFeature::decode_with_content_registry(json, content_registry)
+                    .map(|value| Self::PlacedFeature(Arc::new(value)))
             }
             PROCESSOR_LIST_REGISTRY => {
-                ProcessorList::decode_direct(json).map(|value| Self::ProcessorList(Arc::new(value)))
+                ProcessorList::decode_direct_with_content_registry(json, content_registry)
+                    .map(|value| Self::ProcessorList(Arc::new(value)))
             }
             CONFIGURED_CARVER_REGISTRY => {
-                ConfiguredCarver::decode(json).map(|value| Self::ConfiguredCarver(Arc::new(value)))
+                ConfiguredCarver::decode_with_content_registry(json, content_registry)
+                    .map(|value| Self::ConfiguredCarver(Arc::new(value)))
             }
             _ => return None,
         })

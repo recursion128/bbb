@@ -166,7 +166,7 @@ impl PersistentItemStackHolderResolver for FrozenDatapackRegistryLookup<'_> {
     }
 }
 
-fn content_registry_contains(
+pub(crate) fn content_registry_contains(
     content_registry: &ContentRegistry,
     registry: &str,
     resource_id: &str,

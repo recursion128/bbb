@@ -2,6 +2,7 @@
 
 use super::json::{self, fail, Obj, Result};
 use super::{value, VerticalAnchor};
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,23 +56,39 @@ fn check_depth(depth: usize) -> Result<()> {
 }
 impl SurfaceRule {
     pub fn decode(value: &Json) -> Result<Self> {
-        Self::decode_at(value, 0)
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
     }
-    fn decode_at(value: &Json, depth: usize) -> Result<Self> {
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
+        Self::decode_at(value, 0, content_registry)
+    }
+    fn decode_at(
+        value: &Json,
+        depth: usize,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         check_depth(depth)?;
         let obj = Obj::of(value)?;
         Ok(match obj.type_id("type")?.as_str() {
             "minecraft:bandlands" => Self::Bandlands,
-            "minecraft:block" => Self::Block(obj.req("result_state", value::block_state)?),
+            "minecraft:block" => Self::Block(obj.req("result_state", |v| {
+                value::block_state_with_content_registry(v, content_registry)
+            })?),
             "minecraft:sequence" => {
                 let rules = obj.req("sequence", |v| {
-                    json::bounded_list(v, 0, 1024, |v| Self::decode_at(v, depth + 1))
+                    json::bounded_list(v, 0, 1024, |v| {
+                        Self::decode_at(v, depth + 1, content_registry)
+                    })
                 })?;
                 Self::Sequence(rules)
             }
             "minecraft:condition" => Self::Condition(
                 obj.req("if_true", |v| SurfaceCondition::decode_at(v, depth + 1))?,
-                Box::new(obj.req("then_run", |v| Self::decode_at(v, depth + 1))?),
+                Box::new(obj.req("then_run", |v| {
+                    Self::decode_at(v, depth + 1, content_registry)
+                })?),
             ),
             other => return fail(format!("unknown surface rule type {other}")),
         })

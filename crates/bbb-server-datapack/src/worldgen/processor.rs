@@ -1,5 +1,6 @@
 //! Structure processor lists.
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::NbtSummaryValue;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
@@ -21,6 +22,13 @@ impl ProcessorList {
     /// `StructureProcessorType.DIRECT_CODEC`: `{processors: [...]}` or the
     /// bare list.
     pub fn decode_direct(value: &Json) -> Result<Self> {
+        Self::decode_direct_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_direct_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let list = match value {
             Json::Array(_) => value,
             _ => Obj::of(value)?
@@ -28,7 +36,10 @@ impl ProcessorList {
                 .map_or_else(|| fail("missing required field").at("processors"), Ok)?,
         };
         Ok(Self(
-            json::list(list, StructureProcessor::decode).at("processors")?,
+            json::list(list, |v| {
+                StructureProcessor::decode_with_content_registry(v, content_registry)
+            })
+            .at("processors")?,
         ))
     }
 
@@ -42,9 +53,18 @@ impl ProcessorList {
 impl ProcessorListHolder {
     /// `StructureProcessorType.LIST_CODEC`.
     pub fn decode_list(value: &Json) -> Result<Self> {
+        Self::decode_list_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_list_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         match value {
             Json::String(_) => Ok(Self::Named(json::id(value)?)),
-            _ => Ok(Self::Inline(ProcessorList::decode_direct(value)?.into())),
+            _ => Ok(Self::Inline(
+                ProcessorList::decode_direct_with_content_registry(value, content_registry)?.into(),
+            )),
         }
     }
 
@@ -90,13 +110,26 @@ pub enum StructureProcessor {
 
 impl StructureProcessor {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let c = Obj::of(value)?;
         Ok(match c.type_id("processor_type")?.as_str() {
             "minecraft:block_ignore" => Self::BlockIgnore {
-                blocks: c.req("blocks", |v| json::list(v, value::block_state))?,
+                blocks: c.req("blocks", |v| {
+                    json::list(v, |v| {
+                        value::block_state_with_content_registry(v, content_registry)
+                    })
+                })?,
             },
             "minecraft:block_rot" => Self::BlockRot {
-                rottable_blocks: c.opt("rottable_blocks", HolderSet::blocks)?,
+                rottable_blocks: c.opt("rottable_blocks", |v| {
+                    HolderSet::blocks_with_content_registry(v, content_registry)
+                })?,
                 integrity: c.req("integrity", unit_float)?,
             },
             "minecraft:gravity" => Self::Gravity {
@@ -105,7 +138,11 @@ impl StructureProcessor {
             },
             "minecraft:jigsaw_replacement" => Self::JigsawReplacement,
             "minecraft:rule" => Self::Rule {
-                rules: c.req("rules", |v| json::list(v, ProcessorRule::decode))?,
+                rules: c.req("rules", |v| {
+                    json::list(v, |v| {
+                        ProcessorRule::decode_with_content_registry(v, content_registry)
+                    })
+                })?,
             },
             "minecraft:nop" => Self::Nop,
             "minecraft:block_age" => Self::BlockAge {
@@ -117,7 +154,9 @@ impl StructureProcessor {
                 cannot_replace: c.req("value", hashed_tag)?,
             },
             "minecraft:capped" => Self::Capped {
-                delegate: Box::new(c.req("delegate", Self::decode)?),
+                delegate: Box::new(c.req("delegate", |v| {
+                    Self::decode_with_content_registry(v, content_registry)
+                })?),
                 limit: c.req("limit", |v| value::decode_int_provider_in(v, 1, i32::MAX))?,
             },
             other => {
@@ -149,18 +188,24 @@ pub struct ProcessorRule {
 }
 
 impl ProcessorRule {
-    fn decode(value: &Json) -> Result<Self> {
+    fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let c = Obj::of(value)?;
+        let rule_test = |v: &Json| RuleTest::decode_with_content_registry(v, content_registry);
         Ok(Self {
-            input_predicate: c.req("input_predicate", RuleTest::decode)?,
-            location_predicate: c.req("location_predicate", RuleTest::decode)?,
+            input_predicate: c.req("input_predicate", rule_test)?,
+            location_predicate: c.req("location_predicate", rule_test)?,
             position_predicate: match c.get("position_predicate") {
                 Some(v) => PosRuleTest::decode(v)
                     .at("position_predicate")?
                     .unwrap_or(PosRuleTest::Always),
                 None => PosRuleTest::Always,
             },
-            output_state: c.req("output_state", value::block_state)?,
+            output_state: c.req("output_state", |v| {
+                value::block_state_with_content_registry(v, content_registry)
+            })?,
             block_entity_modifier: c.or_else(
                 "block_entity_modifier",
                 RuleBlockEntityModifier::Passthrough,

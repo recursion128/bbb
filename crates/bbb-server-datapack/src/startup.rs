@@ -439,7 +439,10 @@ impl DatapackStartup {
     /// Returns a shared `Arc<StructurePoolSet>` reused across all dimensions
     /// without re-parsing template pools.
     pub fn structure_pools_shared(&self) -> Result<Arc<StructurePoolSet>, StructurePoolError> {
-        StructurePoolSet::from_generation_shared(&self.registries)
+        StructurePoolSet::from_generation_shared_with_content_registry(
+            &self.registries,
+            &self.content_registry,
+        )
     }
 
     /// Returns a shared `Arc<DatapackMobSpawnCatalog>` built once per startup

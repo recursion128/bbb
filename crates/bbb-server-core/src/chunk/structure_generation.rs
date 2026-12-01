@@ -14,7 +14,7 @@ use bbb_server_datapack::flat_generator::{
     FlatLevelSource, FlatStructureOverrides, FLAT_GENERATOR_ID,
 };
 use bbb_server_datapack::startup::DatapackStartup;
-use bbb_server_types::fluid::{block_state_blocks_motion, block_state_is_air};
+use bbb_server_types::fluid::{block_state_blocks_motion_with_registry, block_state_is_air};
 use bbb_server_types::save::SaveResult;
 use bbb_server_types::schema_support::invalid_schema;
 use bbb_server_worldgen::noise::biome::NoiseBiomeSearch;
@@ -169,7 +169,10 @@ impl StructureGenerationContext<'_> {
         let state = self.fresh_column_state_cached(cache, x, y, z)?;
         match heightmap {
             StructureHeightmap::WorldSurfaceWg => Some(!block_state_is_air(state)),
-            StructureHeightmap::OceanFloorWg => Some(block_state_blocks_motion(state)),
+            StructureHeightmap::OceanFloorWg => Some(block_state_blocks_motion_with_registry(
+                state,
+                &self.startup.content_registry,
+            )),
             _ => None,
         }
     }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::{NbtSummaryEntry, NbtSummaryValue};
 use bbb_registry_codec::{
     json_to_nbt, RegistryElementData, RegistryElementValueRef as ValueRef, RegistryJsonValue,
@@ -147,6 +148,14 @@ impl StructurePoolSet {
     pub fn from_generation_shared(
         generation: &DatapackGeneration,
     ) -> Result<Arc<Self>, StructurePoolError> {
+        Self::from_generation_shared_with_content_registry(generation, ContentRegistry::vanilla())
+    }
+
+    /// Content-registry-aware form of [`Self::from_generation_shared`].
+    pub fn from_generation_shared_with_content_registry(
+        generation: &DatapackGeneration,
+        content_registry: &ContentRegistry,
+    ) -> Result<Arc<Self>, StructurePoolError> {
         let registry = generation
             .registry(TEMPLATE_POOL_REGISTRY)
             .ok_or_else(|| refuse(TEMPLATE_POOL_REGISTRY, "registry is absent"))?;
@@ -176,6 +185,7 @@ impl StructurePoolSet {
                     &known_pools,
                     &generation.worldgen.processor_lists,
                     &known_features,
+                    content_registry,
                     &mut inline_pools,
                     &format!("{TEMPLATE_POOL_REGISTRY}.{}", source.id),
                     0,
@@ -200,6 +210,7 @@ impl StructurePoolSet {
         elements: &[(String, RegistryElementData)],
         processor_lists: &std::collections::HashMap<String, Arc<ProcessorList>>,
         known_features: &BTreeSet<String>,
+        content_registry: &ContentRegistry,
     ) -> Result<Self, StructurePoolError> {
         let known_pools = elements
             .iter()
@@ -215,6 +226,7 @@ impl StructurePoolSet {
                     &known_pools,
                     processor_lists,
                     known_features,
+                    content_registry,
                     &mut inline_pools,
                     &format!("{TEMPLATE_POOL_REGISTRY}.{id}"),
                     0,
@@ -242,6 +254,24 @@ impl StructurePoolSet {
         generation: &DatapackGeneration,
         path: &str,
     ) -> Result<String, StructurePoolError> {
+        self.register_inline_pool_with_content_registry(
+            id,
+            source,
+            generation,
+            ContentRegistry::vanilla(),
+            path,
+        )
+    }
+
+    /// Content-registry-aware form of [`Self::register_inline_pool`].
+    pub fn register_inline_pool_with_content_registry(
+        &mut self,
+        id: String,
+        source: &RegistryJsonValue,
+        generation: &DatapackGeneration,
+        content_registry: &ContentRegistry,
+        path: &str,
+    ) -> Result<String, StructurePoolError> {
         let known_pools = self.index.keys().cloned().collect::<BTreeSet<_>>();
         let known_features = registry_ids(generation, PLACED_FEATURE_REGISTRY)?;
         let pool = parse_pool_at(
@@ -250,6 +280,7 @@ impl StructurePoolSet {
             &known_pools,
             &generation.worldgen.processor_lists,
             &known_features,
+            content_registry,
             &mut self.inline_pools,
             path,
             0,
@@ -281,6 +312,7 @@ fn parse_pool_at(
     known_pools: &BTreeSet<String>,
     processor_lists: &std::collections::HashMap<String, Arc<ProcessorList>>,
     known_features: &BTreeSet<String>,
+    content_registry: &ContentRegistry,
     inline_pools: &mut BTreeMap<String, StructurePoolDefinition>,
     path: &str,
     depth: usize,
@@ -302,6 +334,7 @@ fn parse_pool_at(
                 known_pools,
                 processor_lists,
                 known_features,
+                content_registry,
                 inline_pools,
                 &alternate_path,
                 depth + 1,
@@ -329,6 +362,7 @@ fn parse_pool_at(
                     .ok_or_else(|| refuse(format!("{entry_path}.element"), "field is absent"))?,
                 processor_lists,
                 known_features,
+                content_registry,
                 &format!("{entry_path}.element"),
                 0,
             )?;
@@ -352,6 +386,7 @@ fn parse_element(
     value: ValueRef<'_>,
     processor_lists: &std::collections::HashMap<String, Arc<ProcessorList>>,
     known_features: &BTreeSet<String>,
+    content_registry: &ContentRegistry,
     path: &str,
     depth: usize,
 ) -> Result<StructurePoolElement, StructurePoolError> {
@@ -375,6 +410,7 @@ fn parse_element(
             feature: parse_feature_holder(
                 fields.field("feature"),
                 known_features,
+                content_registry,
                 &format!("{path}.feature"),
             )?,
             projection: parse_projection(fields.field("projection"), path)?,
@@ -393,6 +429,7 @@ fn parse_element(
                 processors: parse_processors(
                     fields.field("processors"),
                     processor_lists,
+                    content_registry,
                     &format!("{path}.processors"),
                 )?,
                 projection: parse_projection(fields.field("projection"), path)?,
@@ -426,6 +463,7 @@ fn parse_element(
                         value,
                         processor_lists,
                         known_features,
+                        content_registry,
                         &format!("{path}.elements[{index}]"),
                         depth + 1,
                     )
@@ -446,6 +484,7 @@ fn parse_element(
 fn parse_feature_holder(
     value: Option<ValueRef<'_>>,
     known_features: &BTreeSet<String>,
+    content_registry: &ContentRegistry,
     path: &str,
 ) -> Result<PoolFeatureHolder, StructurePoolError> {
     let value = value.ok_or_else(|| refuse(path, "placed-feature holder is absent"))?;
@@ -463,7 +502,7 @@ fn parse_feature_holder(
         ));
     }
     let json = value_ref_to_json(value, path)?;
-    let decoded = PlacedFeature::decode(&json)
+    let decoded = PlacedFeature::decode_with_content_registry(&json, content_registry)
         .map_err(|error| refuse(path, format!("invalid inline placed feature: {error}")))?;
     let raw_nbt = match value {
         ValueRef::Nbt(nbt) => nbt.clone(),
@@ -483,13 +522,16 @@ fn parse_feature_holder(
 }
 
 /// Decodes a saved inline `PlacedFeature` from NBT.
-pub fn parse_inline_feature_nbt(value: &NbtSummaryValue) -> Option<PoolFeatureHolder> {
+pub fn parse_inline_feature_nbt(
+    value: &NbtSummaryValue,
+    content_registry: &ContentRegistry,
+) -> Option<PoolFeatureHolder> {
     if !matches!(value, NbtSummaryValue::Compound(_)) {
         return None;
     }
     let mut remaining_nodes = MAX_INLINE_NBT_TO_JSON_NODES;
     let json = nbt_to_json(value, 0, &mut remaining_nodes).ok()?;
-    let decoded = PlacedFeature::decode(&json).ok()?;
+    let decoded = PlacedFeature::decode_with_content_registry(&json, content_registry).ok()?;
     Some(PoolFeatureHolder::Inline {
         feature: Arc::new(decoded),
         raw_nbt: value.clone(),
@@ -499,6 +541,7 @@ pub fn parse_inline_feature_nbt(value: &NbtSummaryValue) -> Option<PoolFeatureHo
 fn parse_processors(
     value: Option<ValueRef<'_>>,
     processor_lists: &std::collections::HashMap<String, Arc<ProcessorList>>,
+    content_registry: &ContentRegistry,
     path: &str,
 ) -> Result<ProcessorListHolder, StructurePoolError> {
     // The holder accepts a registry key or direct object/list
@@ -525,7 +568,7 @@ fn parse_processors(
         return Ok(ProcessorListHolder::InlineEmpty);
     }
     let json = value_ref_to_json(value, path)?;
-    let decoded = ProcessorList::decode_direct(&json)
+    let decoded = ProcessorList::decode_direct_with_content_registry(&json, content_registry)
         .map_err(|error| refuse(path, format!("invalid inline processor list: {error}")))?;
     let raw_nbt = match value {
         ValueRef::Nbt(nbt) => canonical_inline_processors_nbt(nbt.clone()),
@@ -543,7 +586,10 @@ fn parse_processors(
 }
 
 /// Decodes a saved inline processor list from NBT (`{processors: [...]}` or bare list).
-pub fn parse_inline_processors_nbt(value: &NbtSummaryValue) -> Option<ProcessorListHolder> {
+pub fn parse_inline_processors_nbt(
+    value: &NbtSummaryValue,
+    content_registry: &ContentRegistry,
+) -> Option<ProcessorListHolder> {
     let list_len = match value {
         NbtSummaryValue::Compound(entries) => entries
             .iter()
@@ -561,7 +607,7 @@ pub fn parse_inline_processors_nbt(value: &NbtSummaryValue) -> Option<ProcessorL
     }
     let mut remaining_nodes = MAX_INLINE_NBT_TO_JSON_NODES;
     let json = nbt_to_json(value, 0, &mut remaining_nodes).ok()?;
-    let decoded = ProcessorList::decode_direct(&json).ok()?;
+    let decoded = ProcessorList::decode_direct_with_content_registry(&json, content_registry).ok()?;
     Some(ProcessorListHolder::Inline {
         list: Arc::new(decoded),
         raw_nbt: canonical_inline_processors_nbt(value.clone()),
@@ -875,6 +921,7 @@ mod tests {
         let parsed = parse_processors(
             Some(ValueRef::Json(&object_form)),
             &startup.registries.worldgen.processor_lists,
+            ContentRegistry::vanilla(),
             "test.processors",
         )
         .unwrap();
@@ -885,7 +932,10 @@ mod tests {
             list.0,
             vec![crate::worldgen::processor::StructureProcessor::Nop]
         );
-        assert_eq!(parse_inline_processors_nbt(raw_nbt), Some(parsed.clone()));
+        assert_eq!(
+            parse_inline_processors_nbt(raw_nbt, ContentRegistry::vanilla()),
+            Some(parsed.clone())
+        );
 
         let bare_list = RegistryJsonValue::Array(vec![RegistryJsonValue::Object(vec![(
             "processor_type".into(),
@@ -894,6 +944,7 @@ mod tests {
         let parsed_bare = parse_processors(
             Some(ValueRef::Json(&bare_list)),
             &startup.registries.worldgen.processor_lists,
+            ContentRegistry::vanilla(),
             "test.bare",
         )
         .unwrap();
@@ -904,7 +955,10 @@ mod tests {
             list.0,
             vec![crate::worldgen::processor::StructureProcessor::JigsawReplacement]
         );
-        assert_eq!(parse_inline_processors_nbt(raw_nbt), Some(parsed_bare));
+        assert_eq!(
+            parse_inline_processors_nbt(raw_nbt, ContentRegistry::vanilla()),
+            Some(parsed_bare)
+        );
     }
 
     #[test]
@@ -959,7 +1013,7 @@ mod tests {
             panic!("expected inline feature pool element");
         };
         assert_eq!(
-            parse_inline_feature_nbt(raw_nbt),
+            parse_inline_feature_nbt(raw_nbt, ContentRegistry::vanilla()),
             Some(PoolFeatureHolder::Inline {
                 feature: Arc::new(PlacedFeature {
                     feature: crate::worldgen::ConfiguredFeatureHolder::Inline(Arc::new(
@@ -969,6 +1023,76 @@ mod tests {
                 }),
                 raw_nbt: raw_nbt.clone(),
             })
+        );
+    }
+
+    #[test]
+    fn inline_feature_and_processor_nbt_restore_registered_mod_blocks() {
+        let mut builder = bbb_protocol::content_registry::ContentRegistryBuilder::new();
+        builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+            resource_id: "testmod:pillar".into(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let content_registry = builder.freeze_for_session().unwrap();
+        let mod_state = content_registry
+            .block_by_resource_id("testmod:pillar")
+            .unwrap()
+            .first_state_id;
+
+        let inline_feature_json = bbb_registry_codec::parse_registry_json(
+            br#"{
+                "feature": {
+                    "type": "minecraft:simple_block",
+                    "config": {
+                        "to_place": {
+                            "type": "minecraft:simple_state_provider",
+                            "state": {"Name": "testmod:pillar"}
+                        }
+                    }
+                },
+                "placement": []
+            }"#,
+        )
+        .unwrap();
+        let feature_nbt = json_to_nbt(&inline_feature_json).unwrap();
+        assert!(parse_inline_feature_nbt(&feature_nbt, ContentRegistry::vanilla()).is_none());
+        let Some(PoolFeatureHolder::Inline { feature, .. }) =
+            parse_inline_feature_nbt(&feature_nbt, &content_registry)
+        else {
+            panic!("expected inline feature with mod block to decode");
+        };
+        assert!(matches!(
+            &feature.feature,
+            crate::worldgen::ConfiguredFeatureHolder::Inline(cfg)
+                if matches!(
+                    cfg.as_ref(),
+                    crate::worldgen::ConfiguredFeature::SimpleBlock {
+                        to_place: crate::worldgen::BlockStateProvider::Simple(state),
+                        ..
+                    } if *state == mod_state
+                )
+        ));
+
+        let inline_proc_json = bbb_registry_codec::parse_registry_json(
+            br#"{"processors":[{"processor_type":"minecraft:block_ignore","blocks":[{"Name":"testmod:pillar"}]}]}"#,
+        )
+        .unwrap();
+        let proc_nbt = json_to_nbt(&inline_proc_json).unwrap();
+        assert!(parse_inline_processors_nbt(&proc_nbt, ContentRegistry::vanilla()).is_none());
+        let Some(ProcessorListHolder::Inline { list, .. }) =
+            parse_inline_processors_nbt(&proc_nbt, &content_registry)
+        else {
+            panic!("expected inline processor list with mod block to decode");
+        };
+        assert_eq!(
+            list.0,
+            vec![crate::worldgen::processor::StructureProcessor::BlockIgnore {
+                blocks: vec![mod_state],
+            }]
         );
     }
 
@@ -984,7 +1108,7 @@ mod tests {
                 value: NbtSummaryValue::ByteArray(vec![0; MAX_INLINE_NBT_TO_JSON_NODES + 1]),
             },
         ]);
-        assert!(parse_inline_feature_nbt(&oversized_feature).is_none());
+        assert!(parse_inline_feature_nbt(&oversized_feature, ContentRegistry::vanilla()).is_none());
 
         let oversized_processors = NbtSummaryValue::Compound(vec![NbtSummaryEntry {
             name: "processors".into(),
@@ -999,6 +1123,9 @@ mod tests {
                 },
             ])]),
         }]);
-        assert!(parse_inline_processors_nbt(&oversized_processors).is_none());
+        assert!(
+            parse_inline_processors_nbt(&oversized_processors, ContentRegistry::vanilla())
+                .is_none()
+        );
     }
 }

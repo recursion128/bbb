@@ -1,10 +1,13 @@
 //! `ConfiguredFeature.DIRECT_CODEC` and every 26.1 feature configuration.
 
 use bbb_facts::block_state_types::vanilla_block_state_id_by_name_and_properties;
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{BlockPos, Direction};
 use bbb_registry_codec::RegistryJsonValue as Json;
 
-use super::block::{block_id, BlockPredicate, BlockStateProvider, HolderSet, RuleTest};
+use super::block::{
+    block_id_with_content_registry, BlockPredicate, BlockStateProvider, HolderSet, RuleTest,
+};
 use super::json::{self, fail, At, Obj, Result};
 use super::placement::{PlacedFeatureHolder, PLACED_FEATURE_REGISTRY};
 use super::processor::ProcessorListHolder;
@@ -105,48 +108,75 @@ pub enum ConfiguredFeature {
 
 impl ConfiguredFeature {
     pub fn decode(value: &Json) -> Result<Self> {
-        let obj = Obj::of(value)?;
-        let type_id = obj.type_id("type")?;
-        obj.req("config", |config| Self::decode_config(&type_id, config))
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
     }
 
-    fn decode_config(type_id: &str, config: &Json) -> Result<Self> {
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
+        let obj = Obj::of(value)?;
+        let type_id = obj.type_id("type")?;
+        obj.req("config", |config| {
+            Self::decode_config(&type_id, config, content_registry)
+        })
+    }
+
+    fn decode_config(
+        type_id: &str,
+        config: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let c = || Obj::of(config);
+        let block_state = |v: &Json| value::block_state_with_content_registry(v, content_registry);
+        let provider =
+            |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
+        let predicate = |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
+        let placed =
+            |v: &Json| PlacedFeatureHolder::decode_placed_with_content_registry(v, content_registry);
         Ok(match type_id {
             "minecraft:no_op" => Self::NoOp,
-            "minecraft:tree" => Self::Tree(Box::new(TreeConfiguration::decode(config)?)),
-            "minecraft:fallen_tree" => Self::FallenTree(FallenTreeConfig::decode(&c()?)?),
-            "minecraft:block_pile" => {
-                Self::BlockPile(c()?.req("state_provider", BlockStateProvider::decode)?)
+            "minecraft:tree" => Self::Tree(Box::new(
+                TreeConfiguration::decode_with_content_registry(config, content_registry)?,
+            )),
+            "minecraft:fallen_tree" => {
+                Self::FallenTree(FallenTreeConfig::decode(&c()?, content_registry)?)
             }
-            "minecraft:spring_feature" => Self::Spring(SpringConfig::decode(&c()?)?),
+            "minecraft:block_pile" => Self::BlockPile(c()?.req("state_provider", provider)?),
+            "minecraft:spring_feature" => {
+                Self::Spring(SpringConfig::decode(&c()?, content_registry)?)
+            }
             "minecraft:chorus_plant" => Self::ChorusPlant,
             "minecraft:replace_single_block" => {
-                Self::ReplaceSingleBlock(c()?.req("targets", ore_targets)?)
+                Self::ReplaceSingleBlock(c()?.req("targets", |v| ore_targets(v, content_registry))?)
             }
             "minecraft:void_start_platform" => Self::VoidStartPlatform,
             "minecraft:desert_well" => Self::DesertWell,
-            "minecraft:fossil" => Self::Fossil(FossilConfig::decode(&c()?)?),
+            "minecraft:fossil" => Self::Fossil(FossilConfig::decode(&c()?, content_registry)?),
             "minecraft:huge_red_mushroom" => {
-                Self::HugeRedMushroom(HugeMushroomConfig::decode(&c()?)?)
+                Self::HugeRedMushroom(HugeMushroomConfig::decode(&c()?, content_registry)?)
             }
             "minecraft:huge_brown_mushroom" => {
-                Self::HugeBrownMushroom(HugeMushroomConfig::decode(&c()?)?)
+                Self::HugeBrownMushroom(HugeMushroomConfig::decode(&c()?, content_registry)?)
             }
-            "minecraft:spike" => Self::Spike(SpikeConfig::decode(&c()?)?),
+            "minecraft:spike" => Self::Spike(SpikeConfig::decode(&c()?, content_registry)?),
             "minecraft:glowstone_blob" => Self::GlowstoneBlob,
             "minecraft:freeze_top_layer" => Self::FreezeTopLayer,
             "minecraft:vines" => Self::Vines,
-            "minecraft:block_column" => Self::BlockColumn(BlockColumnConfig::decode(&c()?)?),
+            "minecraft:block_column" => {
+                Self::BlockColumn(BlockColumnConfig::decode(&c()?, content_registry)?)
+            }
             "minecraft:vegetation_patch" => {
-                Self::VegetationPatch(VegetationPatchConfig::decode(&c()?)?)
+                Self::VegetationPatch(VegetationPatchConfig::decode(&c()?, content_registry)?)
             }
-            "minecraft:waterlogged_vegetation_patch" => {
-                Self::WaterloggedVegetationPatch(VegetationPatchConfig::decode(&c()?)?)
+            "minecraft:waterlogged_vegetation_patch" => Self::WaterloggedVegetationPatch(
+                VegetationPatchConfig::decode(&c()?, content_registry)?,
+            ),
+            "minecraft:root_system" => {
+                Self::RootSystem(RootSystemConfig::decode(&c()?, content_registry)?)
             }
-            "minecraft:root_system" => Self::RootSystem(RootSystemConfig::decode(&c()?)?),
             "minecraft:multiface_growth" => {
-                Self::MultifaceGrowth(MultifaceGrowthConfig::decode(&c()?)?)
+                Self::MultifaceGrowth(MultifaceGrowthConfig::decode(&c()?, content_registry)?)
             }
             "minecraft:underwater_magma" => {
                 let c = c()?;
@@ -160,19 +190,19 @@ impl ConfiguredFeature {
             }
             "minecraft:monster_room" => Self::MonsterRoom,
             "minecraft:blue_ice" => Self::BlueIce,
-            "minecraft:iceberg" => Self::Iceberg(c()?.req("state", value::block_state)?),
+            "minecraft:iceberg" => Self::Iceberg(c()?.req("state", block_state)?),
             "minecraft:block_blob" => {
                 let c = c()?;
                 Self::BlockBlob(BlockBlobConfig {
-                    state: c.req("state", value::block_state)?,
-                    can_place_on: c.req("can_place_on", BlockPredicate::decode)?,
+                    state: c.req("state", block_state)?,
+                    can_place_on: c.req("can_place_on", predicate)?,
                 })
             }
             "minecraft:disk" => {
                 let c = c()?;
                 Self::Disk(DiskConfig {
-                    state_provider: c.req("state_provider", BlockStateProvider::decode)?,
-                    target: c.req("target", BlockPredicate::decode)?,
+                    state_provider: c.req("state_provider", provider)?,
+                    target: c.req("target", predicate)?,
                     radius: c.req("radius", |v| value::decode_int_provider_in(v, 0, 8))?,
                     half_height: c.req("half_height", |v| json::int_in(v, 0, 4))?,
                 })
@@ -180,11 +210,11 @@ impl ConfiguredFeature {
             "minecraft:lake" => {
                 let c = c()?;
                 Self::Lake {
-                    fluid: c.req("fluid", BlockStateProvider::decode)?,
-                    barrier: c.req("barrier", BlockStateProvider::decode)?,
+                    fluid: c.req("fluid", provider)?,
+                    barrier: c.req("barrier", provider)?,
                 }
             }
-            "minecraft:ore" => Self::Ore(OreConfig::decode(&c()?)?),
+            "minecraft:ore" => Self::Ore(OreConfig::decode(&c()?, content_registry)?),
             "minecraft:end_platform" => Self::EndPlatform,
             "minecraft:end_spike" => Self::EndSpike(EndSpikeConfig::decode(&c()?)?),
             "minecraft:end_island" => Self::EndIsland,
@@ -206,7 +236,7 @@ impl ConfiguredFeature {
             "minecraft:simple_block" => {
                 let c = c()?;
                 Self::SimpleBlock {
-                    to_place: c.req("to_place", BlockStateProvider::decode)?,
+                    to_place: c.req("to_place", provider)?,
                     schedule_tick: c.or("schedule_tick", false, json::boolean)?,
                 }
             }
@@ -214,18 +244,18 @@ impl ConfiguredFeature {
             "minecraft:huge_fungus" => {
                 let c = c()?;
                 Self::HugeFungus(HugeFungusConfig {
-                    valid_base_state: c.req("valid_base_block", value::block_state)?,
-                    stem_state: c.req("stem_state", value::block_state)?,
-                    hat_state: c.req("hat_state", value::block_state)?,
-                    decor_state: c.req("decor_state", value::block_state)?,
-                    replaceable_blocks: c.req("replaceable_blocks", BlockPredicate::decode)?,
+                    valid_base_state: c.req("valid_base_block", block_state)?,
+                    stem_state: c.req("stem_state", block_state)?,
+                    hat_state: c.req("hat_state", block_state)?,
+                    decor_state: c.req("decor_state", block_state)?,
+                    replaceable_blocks: c.req("replaceable_blocks", predicate)?,
                     planted: c.or_else("planted", false, json::boolean),
                 })
             }
             "minecraft:nether_forest_vegetation" => {
                 let c = c()?;
                 Self::NetherForestVegetation(NetherForestVegetationConfig {
-                    state_provider: c.req("state_provider", BlockStateProvider::decode)?,
+                    state_provider: c.req("state_provider", provider)?,
                     spread_width: c.req("spread_width", positive_int)?,
                     spread_height: c.req("spread_height", positive_int)?,
                 })
@@ -249,8 +279,8 @@ impl ConfiguredFeature {
             "minecraft:delta_feature" => {
                 let c = c()?;
                 Self::DeltaFeature(DeltaConfig {
-                    contents: c.req("contents", value::block_state)?,
-                    rim: c.req("rim", value::block_state)?,
+                    contents: c.req("contents", block_state)?,
+                    rim: c.req("rim", block_state)?,
                     size: c.req("size", |v| value::decode_int_provider_in(v, 0, 16))?,
                     rim_size: c.req("rim_size", |v| value::decode_int_provider_in(v, 0, 16))?,
                 })
@@ -258,8 +288,8 @@ impl ConfiguredFeature {
             "minecraft:netherrack_replace_blobs" => {
                 let c = c()?;
                 Self::NetherrackReplaceBlobs(ReplaceSphereConfig {
-                    target: c.req("target", value::block_state)?,
-                    state: c.req("state", value::block_state)?,
+                    target: c.req("target", block_state)?,
+                    state: c.req("state", block_state)?,
                     radius: c.req("radius", |v| value::decode_int_provider_in(v, 0, 12))?,
                 })
             }
@@ -268,12 +298,14 @@ impl ConfiguredFeature {
                 Self::FillLayer {
                     // `DimensionType.Y_SIZE`.
                     height: c.req("height", |v| json::int_in(v, 0, 4064))?,
-                    state: c.req("state", value::block_state)?,
+                    state: c.req("state", block_state)?,
                 }
             }
             "minecraft:bonus_chest" => Self::BonusChest,
             "minecraft:basalt_pillar" => Self::BasaltPillar,
-            "minecraft:scattered_ore" => Self::ScatteredOre(OreConfig::decode(&c()?)?),
+            "minecraft:scattered_ore" => {
+                Self::ScatteredOre(OreConfig::decode(&c()?, content_registry)?)
+            }
             "minecraft:random_selector" => {
                 let c = c()?;
                 Self::RandomSelector(RandomSelectorConfig {
@@ -281,25 +313,27 @@ impl ConfiguredFeature {
                         json::list(v, |entry| {
                             let entry = Obj::of(entry)?;
                             Ok((
-                                entry.req("feature", PlacedFeatureHolder::decode_placed)?,
+                                entry.req("feature", placed)?,
                                 entry.req("chance", unit_float)?,
                             ))
                         })
                     })?,
-                    default: c.req("default", PlacedFeatureHolder::decode_placed)?,
+                    default: c.req("default", placed)?,
                 })
             }
-            "minecraft:simple_random_selector" => {
-                Self::SimpleRandomSelector(c()?.req("features", PlacedFeatureSet::decode)?)
-            }
+            "minecraft:simple_random_selector" => Self::SimpleRandomSelector(
+                c()?.req("features", |v| {
+                    PlacedFeatureSet::decode(v, content_registry)
+                })?,
+            ),
             "minecraft:random_boolean_selector" => {
                 let c = c()?;
                 Self::RandomBooleanSelector {
-                    feature_true: c.req("feature_true", PlacedFeatureHolder::decode_placed)?,
-                    feature_false: c.req("feature_false", PlacedFeatureHolder::decode_placed)?,
+                    feature_true: c.req("feature_true", placed)?,
+                    feature_false: c.req("feature_false", placed)?,
                 }
             }
-            "minecraft:geode" => Self::Geode(Box::new(GeodeConfig::decode(&c()?)?)),
+            "minecraft:geode" => Self::Geode(Box::new(GeodeConfig::decode(&c()?, content_registry)?)),
             "minecraft:dripstone_cluster" => {
                 Self::DripstoneCluster(DripstoneClusterConfig::decode(&c()?)?)
             }
@@ -440,12 +474,16 @@ pub struct OreTarget {
     pub state: i32,
 }
 
-fn ore_targets(value: &Json) -> Result<Vec<OreTarget>> {
+fn ore_targets(value: &Json, content_registry: &ContentRegistry) -> Result<Vec<OreTarget>> {
     json::list(value, |target| {
         let target = Obj::of(target)?;
         Ok(OreTarget {
-            target: target.req("target", RuleTest::decode)?,
-            state: target.req("state", value::block_state)?,
+            target: target.req("target", |v| {
+                RuleTest::decode_with_content_registry(v, content_registry)
+            })?,
+            state: target.req("state", |v| {
+                value::block_state_with_content_registry(v, content_registry)
+            })?,
         })
     })
 }
@@ -458,9 +496,9 @@ pub struct OreConfig {
 }
 
 impl OreConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         Ok(Self {
-            targets: c.req("targets", ore_targets)?,
+            targets: c.req("targets", |v| ore_targets(v, content_registry))?,
             size: c.req("size", |v| json::int_in(v, 0, 64))?,
             discard_chance_on_air_exposure: c.req("discard_chance_on_air_exposure", unit_float)?,
         })
@@ -479,13 +517,15 @@ pub struct SpringConfig {
 }
 
 impl SpringConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         Ok(Self {
             fluid_block: c.req("state", fluid_state_legacy_block)?,
             requires_block_below: c.or_else("requires_block_below", true, json::boolean),
             rock_count: c.or_else("rock_count", 4, json::int),
             hole_count: c.or_else("hole_count", 1, json::int),
-            valid_blocks: c.req("valid_blocks", HolderSet::blocks)?,
+            valid_blocks: c.req("valid_blocks", |v| {
+                HolderSet::blocks_with_content_registry(v, content_registry)
+            })?,
         })
     }
 }
@@ -519,13 +559,15 @@ pub struct FossilConfig {
 }
 
 impl FossilConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         let ids = |v: &Json| json::list(v, json::id);
+        let processors =
+            |v: &Json| ProcessorListHolder::decode_list_with_content_registry(v, content_registry);
         let config = Self {
             fossil_structures: c.req("fossil_structures", ids)?,
             overlay_structures: c.req("overlay_structures", ids)?,
-            fossil_processors: c.req("fossil_processors", ProcessorListHolder::decode_list)?,
-            overlay_processors: c.req("overlay_processors", ProcessorListHolder::decode_list)?,
+            fossil_processors: c.req("fossil_processors", processors)?,
+            overlay_processors: c.req("overlay_processors", processors)?,
             max_empty_corners_allowed: c
                 .req("max_empty_corners_allowed", |v| json::int_in(v, 0, 7))?,
         };
@@ -548,12 +590,16 @@ pub struct HugeMushroomConfig {
 }
 
 impl HugeMushroomConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
+        let provider =
+            |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
         Ok(Self {
-            cap_provider: c.req("cap_provider", BlockStateProvider::decode)?,
-            stem_provider: c.req("stem_provider", BlockStateProvider::decode)?,
+            cap_provider: c.req("cap_provider", provider)?,
+            stem_provider: c.req("stem_provider", provider)?,
             foliage_radius: c.or_else("foliage_radius", 2, json::int),
-            can_place_on: c.req("can_place_on", BlockPredicate::decode)?,
+            can_place_on: c.req("can_place_on", |v| {
+                BlockPredicate::decode_with_content_registry(v, content_registry)
+            })?,
         })
     }
 }
@@ -566,11 +612,14 @@ pub struct SpikeConfig {
 }
 
 impl SpikeConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
+        let predicate = |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
         Ok(Self {
-            state: c.req("state", value::block_state)?,
-            can_place_on: c.req("can_place_on", BlockPredicate::decode)?,
-            can_replace: c.req("can_replace", BlockPredicate::decode)?,
+            state: c.req("state", |v| {
+                value::block_state_with_content_registry(v, content_registry)
+            })?,
+            can_place_on: c.req("can_place_on", predicate)?,
+            can_replace: c.req("can_replace", predicate)?,
         })
     }
 }
@@ -590,7 +639,7 @@ pub struct BlockColumnConfig {
 }
 
 impl BlockColumnConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         Ok(Self {
             layers: c.req("layers", |v| {
                 json::list(v, |layer| {
@@ -598,12 +647,16 @@ impl BlockColumnConfig {
                     Ok(BlockColumnLayer {
                         height: layer
                             .req("height", |v| value::decode_int_provider_in(v, 0, i32::MAX))?,
-                        provider: layer.req("provider", BlockStateProvider::decode)?,
+                        provider: layer.req("provider", |v| {
+                            BlockStateProvider::decode_with_content_registry(v, content_registry)
+                        })?,
                     })
                 })
             })?,
             direction: c.req("direction", value::direction)?,
-            allowed_placement: c.req("allowed_placement", BlockPredicate::decode)?,
+            allowed_placement: c.req("allowed_placement", |v| {
+                BlockPredicate::decode_with_content_registry(v, content_registry)
+            })?,
             prioritize_tip: c.req("prioritize_tip", json::boolean)?,
         })
     }
@@ -625,11 +678,15 @@ pub struct VegetationPatchConfig {
 }
 
 impl VegetationPatchConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         Ok(Self {
             replaceable: c.req("replaceable", hashed_tag)?,
-            ground_state: c.req("ground_state", BlockStateProvider::decode)?,
-            vegetation_feature: c.req("vegetation_feature", PlacedFeatureHolder::decode_placed)?,
+            ground_state: c.req("ground_state", |v| {
+                BlockStateProvider::decode_with_content_registry(v, content_registry)
+            })?,
+            vegetation_feature: c.req("vegetation_feature", |v| {
+                PlacedFeatureHolder::decode_placed_with_content_registry(v, content_registry)
+            })?,
             surface: c.req("surface", |v| match json::string(v)?.as_str() {
                 "ceiling" => Ok(Direction::Up),
                 "floor" => Ok(Direction::Down),
@@ -663,23 +720,28 @@ pub struct RootSystemConfig {
 }
 
 impl RootSystemConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         let int = |name: &str, max| c.req(name, |v| json::int_in(v, 1, max));
+        let provider =
+            |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
         Ok(Self {
-            feature: c.req("feature", PlacedFeatureHolder::decode_placed)?,
+            feature: c.req("feature", |v| {
+                PlacedFeatureHolder::decode_placed_with_content_registry(v, content_registry)
+            })?,
             required_vertical_space_for_tree: int("required_vertical_space_for_tree", 64)?,
             root_radius: int("root_radius", 64)?,
             root_replaceable: c.req("root_replaceable", hashed_tag)?,
-            root_state_provider: c.req("root_state_provider", BlockStateProvider::decode)?,
+            root_state_provider: c.req("root_state_provider", provider)?,
             root_placement_attempts: int("root_placement_attempts", 256)?,
             root_column_max_height: int("root_column_max_height", 4096)?,
             hanging_root_radius: int("hanging_root_radius", 64)?,
             hanging_roots_vertical_span: int("hanging_roots_vertical_span", 16)?,
-            hanging_root_state_provider: c
-                .req("hanging_root_state_provider", BlockStateProvider::decode)?,
+            hanging_root_state_provider: c.req("hanging_root_state_provider", provider)?,
             hanging_root_placement_attempts: int("hanging_root_placement_attempts", 256)?,
             allowed_vertical_water_for_tree: int("allowed_vertical_water_for_tree", 64)?,
-            allowed_tree_position: c.req("allowed_tree_position", BlockPredicate::decode)?,
+            allowed_tree_position: c.req("allowed_tree_position", |v| {
+                BlockPredicate::decode_with_content_registry(v, content_registry)
+            })?,
         })
     }
 }
@@ -697,7 +759,7 @@ pub struct MultifaceGrowthConfig {
 }
 
 impl MultifaceGrowthConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         let flag = |name| c.or_else(name, false, json::boolean);
         let mut valid_directions = Vec::with_capacity(6);
         if flag("can_place_on_ceiling") {
@@ -716,7 +778,7 @@ impl MultifaceGrowthConfig {
         }
         Ok(Self {
             block: c.or_else("block", "minecraft:glow_lichen", |v| {
-                match block_id(v)?.as_str() {
+                match block_id_with_content_registry(v, content_registry)?.as_str() {
                     "minecraft:glow_lichen" => Ok("minecraft:glow_lichen"),
                     "minecraft:sculk_vein" => Ok("minecraft:sculk_vein"),
                     _ => fail("Growth block should be a multiface spreadeable block"),
@@ -724,7 +786,9 @@ impl MultifaceGrowthConfig {
             }),
             search_range: c.or_else("search_range", 10, |v| json::int_in(v, 1, 64)),
             chance_of_spreading: c.or_else("chance_of_spreading", 0.5, unit_float),
-            can_be_placed_on: c.req("can_be_placed_on", HolderSet::blocks)?,
+            can_be_placed_on: c.req("can_be_placed_on", |v| {
+                HolderSet::blocks_with_content_registry(v, content_registry)
+            })?,
             valid_directions,
         })
     }
@@ -842,13 +906,15 @@ pub enum PlacedFeatureSet {
 }
 
 impl PlacedFeatureSet {
-    fn decode(value: &Json) -> Result<Self> {
+    fn decode(value: &Json, content_registry: &ContentRegistry) -> Result<Self> {
         if let Json::String(raw) = value {
             if let Some(tag) = raw.strip_prefix('#') {
                 return Ok(Self::Tag(json::id(&Json::String(tag))?));
             }
         }
-        let features = json::one_or_list(value, PlacedFeatureHolder::decode_placed)?;
+        let features = json::one_or_list(value, |v| {
+            PlacedFeatureHolder::decode_placed_with_content_registry(v, content_registry)
+        })?;
         if features.is_empty() {
             return fail("Holder set must not be empty");
         }
@@ -893,12 +959,18 @@ pub struct GeodeConfig {
 }
 
 impl GeodeConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
         let chance = |obj: &Obj<'_>, name, default| {
             obj.or_else(name, default, |v| json::double_in(v, 0.0, 1.0))
         };
         let blocks = c.req("blocks", Obj::of)?;
-        let provider = |name: &str| blocks.req(name, BlockStateProvider::decode).at("blocks");
+        let provider = |name: &str| {
+            blocks
+                .req(name, |v| {
+                    BlockStateProvider::decode_with_content_registry(v, content_registry)
+                })
+                .at("blocks")
+        };
         let layers = c.req("layers", Obj::of)?;
         let layer =
             |name, default| layers.or_else(name, default, |v| json::double_in(v, 0.01, 50.0));
@@ -915,7 +987,9 @@ impl GeodeConfig {
             outer_layer_provider: provider("outer_layer_provider")?,
             inner_placements: blocks
                 .req("inner_placements", |v| {
-                    json::nonempty_list(v, value::block_state)
+                    json::nonempty_list(v, |v| {
+                        value::block_state_with_content_registry(v, content_registry)
+                    })
                 })
                 .at("blocks")?,
             cannot_replace: blocks.req("cannot_replace", hashed_tag).at("blocks")?,
@@ -1069,10 +1143,16 @@ pub struct FallenTreeConfig {
 }
 
 impl FallenTreeConfig {
-    fn decode(c: &Obj<'_>) -> Result<Self> {
-        let decorators = |v: &Json| json::list(v, TreeDecorator::decode);
+    fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
+        let decorators = |v: &Json| {
+            json::list(v, |v| {
+                TreeDecorator::decode_with_content_registry(v, content_registry)
+            })
+        };
         Ok(Self {
-            trunk_provider: c.req("trunk_provider", BlockStateProvider::decode)?,
+            trunk_provider: c.req("trunk_provider", |v| {
+                BlockStateProvider::decode_with_content_registry(v, content_registry)
+            })?,
             log_length: c.req("log_length", |v| value::decode_int_provider_in(v, 0, 16))?,
             stump_decorators: c.req("stump_decorators", decorators)?,
             log_decorators: c.req("log_decorators", decorators)?,

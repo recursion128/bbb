@@ -5,6 +5,7 @@ use bbb_facts::block_state_types::{
     vanilla_block_default_state_id, vanilla_block_state_block_type_id,
 };
 use bbb_facts::static_registry_elements::vanilla_static_registry_elements;
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::Direction;
 use bbb_registry_codec::RegistryJsonValue as Json;
 
@@ -26,6 +27,15 @@ impl HolderSet {
     /// `RegistryCodecs.homogeneousList(registry)`: `#tag`, one id, or an id
     /// list; direct members must exist in the built-in registry.
     pub fn decode(value: &Json, registry: &str) -> Result<Self> {
+        Self::decode_with_content_registry(value, registry, ContentRegistry::vanilla())
+    }
+
+    /// Content-registry-aware form of [`Self::decode`].
+    pub fn decode_with_content_registry(
+        value: &Json,
+        registry: &str,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         if let Json::String(raw) = value {
             if let Some(tag) = raw.strip_prefix('#') {
                 return Ok(Self::Tag(json::id(&Json::String(tag))?));
@@ -34,7 +44,8 @@ impl HolderSet {
         let members = json::one_or_list(value, |member| {
             let id = json::id(member)?;
             let known = vanilla_static_registry_elements(registry)
-                .is_some_and(|elements| elements.contains(&id.as_str()));
+                .is_some_and(|elements| elements.contains(&id.as_str()))
+                || crate::frozen_lookup::content_registry_contains(content_registry, registry, &id);
             if known {
                 Ok(id)
             } else {
@@ -45,7 +56,14 @@ impl HolderSet {
     }
 
     pub fn blocks(value: &Json) -> Result<Self> {
-        Self::decode(value, "minecraft:block")
+        Self::blocks_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn blocks_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
+        Self::decode_with_content_registry(value, "minecraft:block", content_registry)
     }
 
     pub fn refs(&self, registry: &'static str, refs: &mut Refs) {
@@ -57,8 +75,18 @@ impl HolderSet {
 
 /// A block resource id that exists in the built-in block registry.
 pub fn block_id(value: &Json) -> Result<String> {
+    block_id_with_content_registry(value, ContentRegistry::vanilla())
+}
+
+/// Content-registry-aware form of [`block_id`].
+pub fn block_id_with_content_registry(
+    value: &Json,
+    content_registry: &ContentRegistry,
+) -> Result<String> {
     let id = json::id(value)?;
-    if bbb_facts::block_types::vanilla_block_type_for_resource_id(&id).is_none() {
+    if bbb_facts::block_types::vanilla_block_type_for_resource_id(&id).is_none()
+        && content_registry.block_by_resource_id(&id).is_none()
+    {
         return fail(format!("unknown block `{id}`"));
     }
     Ok(id)
@@ -106,17 +134,32 @@ pub enum BlockPredicate {
 
 impl BlockPredicate {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let obj = Obj::of(value)?;
         // `StateTestingPredicate` offsets use `Vec3i.offsetCodec(16)`.
         let offset = || -> Result<Offset> {
             let pos = obj.opt("offset", |value| value::offset(value, 16))?;
             Ok(pos.map_or((0, 0, 0), |pos| (pos.x, pos.y, pos.z)))
         };
-        let predicates = || obj.req("predicates", |value| json::list(value, Self::decode));
+        let predicates = || {
+            obj.req("predicates", |value| {
+                json::list(value, |v| {
+                    Self::decode_with_content_registry(v, content_registry)
+                })
+            })
+        };
         Ok(match obj.type_id("type")?.as_str() {
             "minecraft:matching_blocks" => Self::MatchingBlocks {
                 offset: offset()?,
-                blocks: obj.req("blocks", HolderSet::blocks)?,
+                blocks: obj.req("blocks", |v| {
+                    HolderSet::blocks_with_content_registry(v, content_registry)
+                })?,
             },
             "minecraft:matching_block_tag" => Self::MatchingBlockTag {
                 offset: offset()?,
@@ -125,7 +168,11 @@ impl BlockPredicate {
             "minecraft:matching_fluids" => Self::MatchingFluids {
                 offset: offset()?,
                 fluids: obj.req("fluids", |value| {
-                    HolderSet::decode(value, "minecraft:fluid")
+                    HolderSet::decode_with_content_registry(
+                        value,
+                        "minecraft:fluid",
+                        content_registry,
+                    )
                 })?,
             },
             "minecraft:has_sturdy_face" => Self::HasSturdyFace {
@@ -136,12 +183,16 @@ impl BlockPredicate {
             "minecraft:replaceable" => Self::Replaceable { offset: offset()? },
             "minecraft:would_survive" => Self::WouldSurvive {
                 offset: offset()?,
-                state: obj.req("state", value::block_state)?,
+                state: obj.req("state", |v| {
+                    value::block_state_with_content_registry(v, content_registry)
+                })?,
             },
             "minecraft:inside_world_bounds" => Self::InsideWorldBounds { offset: offset()? },
             "minecraft:any_of" => Self::AnyOf(predicates()?),
             "minecraft:all_of" => Self::AllOf(predicates()?),
-            "minecraft:not" => Self::Not(Box::new(obj.req("predicate", Self::decode)?)),
+            "minecraft:not" => Self::Not(Box::new(obj.req("predicate", |v| {
+                Self::decode_with_content_registry(v, content_registry)
+            })?)),
             "minecraft:true" => Self::True,
             "minecraft:unobstructed" => {
                 obj.opt("offset", value::block_pos)?;
@@ -191,15 +242,14 @@ impl NoiseParams {
     }
 }
 
-/// `NormalNoise.NoiseParameters.DIRECT_CODEC`.
+/// `NormalNoise.NoiseParameters.DIRECT_CODEC` (`NormalNoise.java:97-103`).
+/// Inline state providers keep the unbounded JSON list budget (not the 64-item
+/// registry-noise cap) while accepting empty and all-zero amplitude lists.
 fn noise_parameters(value: &Json) -> Result<(i32, Vec<f64>)> {
     let obj = Obj::of(value)?;
-    // `PerlinNoise` needs at least one octave.
     Ok((
         obj.req("firstOctave", json::int)?,
-        obj.req("amplitudes", |value| {
-            json::nonempty_list(value, json::double)
-        })?,
+        obj.req("amplitudes", |value| json::list(value, json::double))?,
     ))
 }
 
@@ -213,8 +263,10 @@ fn positive_float(value: &Json) -> Result<f32> {
     }
 }
 
-fn state_list(value: &Json) -> Result<Vec<i32>> {
-    json::nonempty_list(value, value::block_state)
+fn state_list(value: &Json, content_registry: &ContentRegistry) -> Result<Vec<i32>> {
+    json::nonempty_list(value, |v| {
+        value::block_state_with_content_registry(v, content_registry)
+    })
 }
 
 /// `BlockStateProvider.CODEC`.
@@ -257,25 +309,33 @@ pub enum BlockStateProvider {
 
 impl BlockStateProvider {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let obj = Obj::of(value)?;
+        let block_state = |v: &Json| value::block_state_with_content_registry(v, content_registry);
+        let states = |v: &Json| state_list(v, content_registry);
+        let nested = |v: &Json| Self::decode_with_content_registry(v, content_registry);
         Ok(match obj.type_id("type")?.as_str() {
-            "minecraft:simple_state_provider" => {
-                Self::Simple(obj.req("state", value::block_state)?)
-            }
+            "minecraft:simple_state_provider" => Self::Simple(obj.req("state", block_state)?),
             "minecraft:weighted_state_provider" => Self::Weighted(obj.req("entries", |value| {
-                WeightedList::decode(value, value::block_state)
+                WeightedList::decode(value, block_state)
             })?),
             "minecraft:noise_threshold_provider" => Self::NoiseThreshold {
                 noise: NoiseParams::decode(&obj)?,
                 threshold: obj.req("threshold", |value| json::float_in(value, -1.0, 1.0))?,
                 high_chance: obj.req("high_chance", |value| json::float_in(value, 0.0, 1.0))?,
-                default_state: obj.req("default_state", value::block_state)?,
-                low_states: obj.req("low_states", state_list)?,
-                high_states: obj.req("high_states", state_list)?,
+                default_state: obj.req("default_state", block_state)?,
+                low_states: obj.req("low_states", states)?,
+                high_states: obj.req("high_states", states)?,
             },
             "minecraft:noise_provider" => Self::Noise {
                 noise: NoiseParams::decode(&obj)?,
-                states: obj.req("states", state_list)?,
+                states: obj.req("states", states)?,
             },
             "minecraft:dual_noise_provider" => {
                 let variety = obj.req("variety", variety)?;
@@ -292,29 +352,36 @@ impl BlockStateProvider {
                         noise: Compiled::default(),
                     },
                     noise,
-                    states: obj.req("states", state_list)?,
+                    states: obj.req("states", states)?,
                 }
             }
             "minecraft:rotated_block_provider" => {
-                let state = obj.req("state", value::block_state)?;
+                let state = obj.req("state", block_state)?;
                 let default = vanilla_block_state_block_type_id(state)
                     .and_then(vanilla_block_default_state_id)
+                    .or_else(|| {
+                        content_registry
+                            .block_by_state_id(state)
+                            .map(|(spec, _)| spec.first_state_id)
+                    })
                     .expect("decoded state has a block default");
                 Self::Rotated(default)
             }
             "minecraft:randomized_int_state_provider" => Self::RandomizedInt {
-                source: Box::new(obj.req("source", Self::decode)?),
+                source: Box::new(obj.req("source", nested)?),
                 property: obj.req("property", json::string)?.to_string(),
                 values: obj.req("values", value::decode_int_provider)?,
             },
             "minecraft:rule_based_state_provider" => Self::RuleBased {
-                fallback: obj.opt("fallback", Self::decode)?.map(Box::new),
+                fallback: obj.opt("fallback", nested)?.map(Box::new),
                 rules: obj.req("rules", |value| {
                     json::list(value, |rule| {
                         let rule = Obj::of(rule)?;
                         Ok((
-                            rule.req("if_true", BlockPredicate::decode)?,
-                            rule.req("then", Self::decode)?,
+                            rule.req("if_true", |v| {
+                                BlockPredicate::decode_with_content_registry(v, content_registry)
+                            })?,
+                            rule.req("then", nested)?,
                         ))
                     })
                 })?,
@@ -384,23 +451,59 @@ pub enum RuleTest {
 
 impl RuleTest {
     pub fn decode(value: &Json) -> Result<Self> {
+        Self::decode_with_content_registry(value, ContentRegistry::vanilla())
+    }
+
+    pub fn decode_with_content_registry(
+        value: &Json,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self> {
         let obj = Obj::of(value)?;
+        let block = |v: &Json| block_id_with_content_registry(v, content_registry);
+        let block_state = |v: &Json| value::block_state_with_content_registry(v, content_registry);
         Ok(match obj.type_id("predicate_type")?.as_str() {
             "minecraft:always_true" => Self::AlwaysTrue,
-            "minecraft:block_match" => Self::BlockMatch(obj.req("block", block_id)?),
-            "minecraft:blockstate_match" => {
-                Self::BlockStateMatch(obj.req("block_state", value::block_state)?)
-            }
+            "minecraft:block_match" => Self::BlockMatch(obj.req("block", block)?),
+            "minecraft:blockstate_match" => Self::BlockStateMatch(obj.req("block_state", block_state)?),
             "minecraft:tag_match" => Self::TagMatch(obj.req("tag", json::id)?),
             "minecraft:random_block_match" => Self::RandomBlockMatch {
-                block: obj.req("block", block_id)?,
+                block: obj.req("block", block)?,
                 probability: obj.req("probability", json::float)?,
             },
             "minecraft:random_blockstate_match" => Self::RandomBlockStateMatch {
-                state: obj.req("block_state", value::block_state)?,
+                state: obj.req("block_state", block_state)?,
                 probability: obj.req("probability", json::float)?,
             },
             other => return fail(format!("unknown rule test type `{other}`")).at("predicate_type"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockStateProvider;
+
+    #[test]
+    fn inline_noise_state_provider_accepts_empty_and_over_64_amplitudes() {
+        let amplitudes_65 = vec!["0.0"; 65].join(",");
+        let raw_65 = format!(
+            r#"{{"type":"minecraft:noise_provider","seed":1,"noise":{{"firstOctave":-4,"amplitudes":[{amplitudes_65}]}},"scale":1.0,"states":[{{"Name":"minecraft:stone"}}]}}"#
+        );
+        let parsed_65 = bbb_registry_codec::parse_registry_json(raw_65.as_bytes()).unwrap();
+        let BlockStateProvider::Noise { noise, .. } =
+            BlockStateProvider::decode(&parsed_65).unwrap()
+        else {
+            panic!("expected noise block state provider");
+        };
+        assert_eq!(noise.amplitudes.len(), 65);
+
+        let raw_empty = br#"{"type":"minecraft:noise_provider","seed":1,"noise":{"firstOctave":-4,"amplitudes":[]},"scale":1.0,"states":[{"Name":"minecraft:stone"}]}"#;
+        let parsed_empty = bbb_registry_codec::parse_registry_json(raw_empty).unwrap();
+        let BlockStateProvider::Noise { noise, .. } =
+            BlockStateProvider::decode(&parsed_empty).unwrap()
+        else {
+            panic!("expected noise block state provider");
+        };
+        assert!(noise.amplitudes.is_empty());
     }
 }

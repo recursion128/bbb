@@ -30,8 +30,9 @@ fn install_inline_noise_settings(
     // `RegistryFileCodec.java:49-72`; `NoiseGeneratorSettings.java:32-48`.
     let mut node_budget = MAX_INLINE_NBT_JSON_NODES;
     let source = inline_codec_nbt_to_json(value, path, 0, &mut node_budget)?;
-    let typed = NoiseGeneratorSettings::decode(&source)
-        .map_err(|error| invalid_schema(path, error.to_string()))?;
+    let typed =
+        NoiseGeneratorSettings::decode_with_content_registry(&source, &startup.content_registry)
+            .map_err(|error| invalid_schema(path, error.to_string()))?;
     let mut startup = (*startup).clone();
     let registry = startup
         .registries

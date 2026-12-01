@@ -18,6 +18,7 @@ use bbb_protocol::block_state_types::{
 use bbb_protocol::block_types::{
     vanilla_block_type, vanilla_block_type_for_resource_id, VanillaCanSurviveOverride,
 };
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::packets::{BlockPos, Direction};
 use bbb_registry_codec::random_source::RandomSource;
 
@@ -268,17 +269,26 @@ pub trait WorldGenLevel {
         let _ = (registry_id, tag_id, element_id);
         false
     }
+    /// Active content registry for resolving registered mod blocks alongside
+    /// built-in vanilla blocks.
+    fn content_registry(&self) -> &ContentRegistry {
+        ContentRegistry::vanilla()
+    }
     /// Live `BlockState.is(TagKey)` membership for a block state ID.
     ///
     /// Hosts backed by a tag snapshot can override this with an O(1) bitset
-    /// lookup; the default resolves the vanilla block resource ID and
+    /// lookup; the default resolves the block resource ID (vanilla or mod) and
     /// delegates to [`Self::registry_tag_contains`].
     fn block_state_in_tag(&self, state_id: i32, tag_id: &str) -> bool {
-        vanilla_block_state_block_type_id(state_id)
+        let resource_id = vanilla_block_state_block_type_id(state_id)
             .and_then(vanilla_block_type)
-            .is_some_and(|entry| {
-                self.registry_tag_contains("minecraft:block", tag_id, entry.resource_id)
-            })
+            .map(|entry| entry.resource_id)
+            .or_else(|| {
+                self.content_registry()
+                    .block_by_state_id(state_id)
+                    .map(|(spec, _)| spec.resource_id.as_str())
+            });
+        resource_id.is_some_and(|id| self.registry_tag_contains("minecraft:block", tag_id, id))
     }
     /// Ordered `HolderSet.Named` contents of this generation's tag, in
     /// `TagLoader.tryBuildTag` insertion order (`TagLoader.java:76-87`).

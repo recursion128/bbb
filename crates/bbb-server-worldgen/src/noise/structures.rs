@@ -1080,7 +1080,13 @@ fn build_jigsaw_settings(
         DecodedTemplatePoolHolder::Inline(json) => {
             let inline_id = format!("inline:{start_pool_path}");
             Arc::make_mut(pools)
-                .register_inline_pool(inline_id, json, &startup.registries, &start_pool_path)
+                .register_inline_pool_with_content_registry(
+                    inline_id,
+                    json,
+                    &startup.registries,
+                    &startup.content_registry,
+                    &start_pool_path,
+                )
                 .map_err(|error| refuse(error.path, error.reason))?
         }
     };

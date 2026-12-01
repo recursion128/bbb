@@ -20,6 +20,7 @@ pub(crate) struct FeatureRegionData<'a> {
     pub(super) pending_light_changes:
         &'a mut rustc_hash::FxHashMap<ChunkKey, rustc_hash::FxHashSet<(i32, i32, i32)>>,
     pub(super) heightmaps: rustc_hash::FxHashMap<ChunkKey, FeatureHeightmapQueries>,
+    mod_heightmaps_primed: bool,
     pub(crate) dirty: BTreeSet<ChunkKey>,
 }
 
@@ -90,6 +91,7 @@ impl<'a> FeatureRegionData<'a> {
             poi_changes: Vec::new(),
             pending_light_changes,
             heightmaps,
+            mod_heightmaps_primed: false,
             dirty: BTreeSet::new(),
         }
     }
@@ -112,6 +114,19 @@ impl<'a> FeatureRegionData<'a> {
         source: &FeaturePlacementSource<'b>,
         target: [i32; 2],
     ) -> SaveResult<FeatureWorldGenRegion<'b>> {
+        if !self.mod_heightmaps_primed && !source.resources.content_registry.is_vanilla_only() {
+            let content_registry = &source.resources.content_registry;
+            for (&chunk, queries) in &mut self.heightmaps {
+                let (ocean_floor_wg, world_surface_wg) =
+                    crate::chunk::noise_generator::prime_worldgen_heightmaps(
+                        &self.chunks[&chunk].column,
+                        content_registry,
+                    );
+                queries.ocean_floor_wg = ocean_floor_wg;
+                queries.world_surface_wg = world_surface_wg;
+            }
+            self.mod_heightmaps_primed = true;
+        }
         Ok(FeatureWorldGenRegion::new(
             target,
             source.world_seed,
