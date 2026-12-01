@@ -213,6 +213,7 @@ fn frame_image(id: &str, width: u32, height: u32, rgba: Vec<u8>) -> SpriteImage 
         gui_metadata: Default::default(),
         animation_sheet_columns: 0,
         animation_frames_rgba: Vec::new(),
+        static_mip_sheet: None,
         rgba,
     }
 }

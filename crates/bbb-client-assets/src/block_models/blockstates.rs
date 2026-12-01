@@ -37,6 +37,19 @@ impl RawBlockstate {
         Ok(())
     }
 
+    pub(super) fn multipart_conditions_valid_for_block(&self, block_id: &str) -> bool {
+        if self.multipart.is_empty()
+            || bbb_protocol::block_state_types::vanilla_block_property_count(block_id).is_none()
+        {
+            return true;
+        }
+        self.multipart.iter().all(|part| {
+            part.when.as_ref().is_none_or(|when| {
+                validate_multipart_condition_for_block(block_id, when, 0)
+            })
+        })
+    }
+
     pub(super) fn multipart_selector_slices(&self) -> impl Iterator<Item = &[RawModelVariant]> {
         self.multipart.iter().map(|part| part.apply.as_slice())
     }
@@ -451,6 +464,67 @@ fn multipart_condition_matches(
     true
 }
 
+// Vanilla `KeyValueCondition.java:37-42, 68-71, 79-92, 142-154`: every property key and
+// every `|`-separated term (after stripping optional leading `!`) must exist on the block's
+// `StateDefinition`, so misspelled negated values cannot become unconditional matches.
+fn validate_multipart_condition_for_block(
+    block_id: &str,
+    condition: &serde_json::Value,
+    depth: usize,
+) -> bool {
+    if depth > MAX_MULTIPART_CONDITION_DEPTH {
+        return false;
+    }
+    let Some(object) = condition.as_object() else {
+        return false;
+    };
+    for (key, value) in object {
+        match key.as_str() {
+            "OR" | "AND" => {
+                let Some(items) = value.as_array() else {
+                    return false;
+                };
+                if !items
+                    .iter()
+                    .all(|item| validate_multipart_condition_for_block(block_id, item, depth + 1))
+                {
+                    return false;
+                }
+            }
+            property => {
+                let Some(allowed_values) =
+                    bbb_protocol::block_state_types::vanilla_block_property_values(
+                        block_id, property,
+                    )
+                else {
+                    return false;
+                };
+                let valid = match value {
+                    serde_json::Value::String(text) => {
+                        !text.is_empty()
+                            && text.split('|').all(|candidate| {
+                                let term = candidate.strip_prefix('!').unwrap_or(candidate);
+                                !term.is_empty() && allowed_values.contains(&term)
+                            })
+                    }
+                    serde_json::Value::Bool(flag) => {
+                        let token = if *flag { "true" } else { "false" };
+                        allowed_values.contains(&token)
+                    }
+                    serde_json::Value::Number(num) => num
+                        .as_i64()
+                        .is_some_and(|int| allowed_values.contains(&int.to_string().as_str())),
+                    _ => false,
+                };
+                if !valid {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 // Vanilla `KeyValueCondition.java:54-56, 79-92, 100, 151-154` parses each `|`-separated term
 // with an optional leading `!` negation and ORs the resulting term predicates.
 fn condition_value_matches(expected: &serde_json::Value, actual: &str) -> bool {
@@ -472,7 +546,9 @@ fn condition_value_matches(expected: &serde_json::Value, actual: &str) -> bool {
             matched
         }
         serde_json::Value::Bool(value) => actual == value.to_string(),
-        serde_json::Value::Number(value) => actual == value.to_string(),
+        serde_json::Value::Number(value) => {
+            value.as_i64().is_some_and(|int| actual == int.to_string())
+        }
         _ => false,
     }
 }

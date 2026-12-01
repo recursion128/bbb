@@ -283,7 +283,15 @@ impl BlockModelCatalog {
                     }
                 }
             }
-            blockstates.insert(id, blockstate_stack);
+            // Vanilla `BlockStateModelLoader.java:66-71` and `KeyValueCondition.java:37-42, 142-154`:
+            // an invalid multipart property or value aborts instantiation of that blockstate stack
+            // without failing the rest of the catalog.
+            if blockstate_stack
+                .iter()
+                .all(|blockstate| blockstate.multipart_conditions_valid_for_block(&id))
+            {
+                blockstates.insert(id, blockstate_stack);
+            }
         }
         let blockstate_logical_bytes = blockstate_documents
             .checked_mul(BLOCKSTATE_DOCUMENT_LOGICAL_BYTES)
@@ -433,8 +441,12 @@ impl BlockModelCatalog {
 
     pub(crate) fn resolve_direct_block_model(&self, model_id: &str) -> Option<BlockRenderModel> {
         let model = self.resolve_model(model_id)?;
+        if model.inherits_missing_parent_geometry() {
+            return None;
+        }
         let face_textures = model.face_textures().or_else(|| {
-            matches!(&model.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty())
+            model
+                .has_explicit_empty_elements()
                 .then(|| BlockFaceTextures::uniform("minecraft:missingno"))
         })?;
         let particle_texture = model
@@ -480,10 +492,16 @@ impl BlockModelCatalog {
 
     fn compute_rotated_variant(&self, variant: &RawModelVariant) -> Option<CachedRotatedVariant> {
         let model = self.resolve_model(&variant.model)?;
+        // Vanilla `ModelDiscovery.java:44-50`: an omitted `elements` field with a missing
+        // parent inherits `missingModel` rather than becoming an invisible empty block.
+        if model.inherits_missing_parent_geometry() {
+            return None;
+        }
         // Vanilla `SimpleModelWrapper` bakes elementless models (`"elements": []`) with zero
         // quads even when no `"particle"` texture slot is set (falling back to `missingno`).
         let local = model.face_textures().or_else(|| {
-            matches!(&model.shape, BlockModelShape::Boxes(boxes) if boxes.is_empty())
+            model
+                .has_explicit_empty_elements()
                 .then(|| BlockFaceTextures::uniform("minecraft:missingno"))
         })?;
         let particle_texture = model

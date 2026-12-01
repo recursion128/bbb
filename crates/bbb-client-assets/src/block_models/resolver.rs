@@ -17,6 +17,8 @@ pub(crate) struct ResolvedBlockModel {
     gui_light: Option<BlockModelGuiLight>,
     display_transforms: ResolvedBlockModelDisplayTransforms,
     inherits_builtin_generated: bool,
+    has_explicit_empty_elements: bool,
+    inherits_missing_parent_geometry: bool,
     /// Exact geometry before rotation; `shape()` adds the fast paths.
     pub(crate) shape: BlockModelShape,
 }
@@ -87,6 +89,14 @@ impl ResolvedBlockModel {
         self.inherits_builtin_generated
     }
 
+    pub(crate) fn has_explicit_empty_elements(&self) -> bool {
+        self.has_explicit_empty_elements
+    }
+
+    pub(crate) fn inherits_missing_parent_geometry(&self) -> bool {
+        self.inherits_missing_parent_geometry
+    }
+
     pub(crate) fn texture_slots(&self) -> BTreeMap<String, (String, bool)> {
         self.textures
             .iter()
@@ -149,6 +159,7 @@ pub(crate) fn resolve_cuboid_model(
     let mut chain: Vec<&RawBlockModel> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut reaches_builtin_generated = false;
+    let mut has_missing_parent = false;
 
     loop {
         if chain.len() >= MAX_MODEL_PARENT_DEPTH {
@@ -161,6 +172,10 @@ pub(crate) fn resolve_cuboid_model(
             if chain.is_empty() {
                 return None;
             }
+            // Vanilla `ModelDiscovery.java:44-50`: a missing parent resolves to
+            // `missingModel` (which carries fallback cube geometry when no child
+            // defines explicit `elements`).
+            has_missing_parent = true;
             break;
         };
         chain.push(raw);
@@ -232,6 +247,9 @@ pub(crate) fn resolve_cuboid_model(
     }
 
     resolved.inherits_builtin_generated = reaches_builtin_generated && active_elements.is_none();
+    resolved.has_explicit_empty_elements =
+        active_elements.is_some_and(|elements| elements.is_empty());
+    resolved.inherits_missing_parent_geometry = has_missing_parent && active_elements.is_none();
     Some(resolved)
 }
 

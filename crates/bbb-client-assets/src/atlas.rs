@@ -1796,6 +1796,7 @@ mod tests {
             texture_metadata,
             gui_metadata,
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![vec![255, 255, 255, 255]; 2],
             rgba: vec![255, 255, 255, 255],
         };
@@ -1827,6 +1828,7 @@ mod tests {
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![vec![10, 0, 0, 255], vec![20, 0, 0, 255]],
             rgba: vec![10, 0, 0, 255],
         };
@@ -1877,6 +1879,7 @@ mod tests {
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![vec![0, 0, 100, 255], vec![100, 40, 0, 127]],
             rgba: vec![0, 0, 100, 255],
         };
@@ -1913,6 +1916,7 @@ mod tests {
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![
                 [10, 20, 30, 255].repeat(4),
                 [110, 120, 130, 255].repeat(4),
@@ -1959,6 +1963,7 @@ mod tests {
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![vec![0, 0, 100, 255], vec![100, 40, 0, 127]],
             rgba: vec![0, 0, 100, 255],
         };
@@ -2005,6 +2010,7 @@ mod tests {
             },
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![frame_zero.clone(), frame_one.clone()],
             rgba: frame_zero.clone(),
         };
@@ -2081,6 +2087,7 @@ mod tests {
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![
                 [10, 20, 30, 255].repeat(4),
                 [40, 50, 60, 255].repeat(4),
@@ -2529,6 +2536,7 @@ mod tests {
             texture_metadata: SpriteTextureMetadata::default(),
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 1,
+            static_mip_sheet: None,
             animation_frames_rgba: vec![frame0.clone(), frame1],
             rgba: frame0,
         };
@@ -2562,6 +2570,56 @@ mod tests {
                 assert_eq!(atlas_px, cache_px);
             }
         }
+
+        // Single-frame schedule (`"frames": [0]`) on the same 16x32 sheet disables runtime
+        // animation (`animation == None`) while still generating mips from the full sheet
+        // (Vanilla `SpriteContents.java:86, 162, 252-256`).
+        let mut sheet_rgba = Vec::with_capacity(16 * 32 * 4);
+        sheet_rgba.extend_from_slice(&images[0].animation_frames_rgba[0]);
+        sheet_rgba.extend_from_slice(&images[0].animation_frames_rgba[1]);
+        let dir = std::env::temp_dir().join(format!(
+            "bbb-single-frame-sheet-mip-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("single_frame_cutout.png");
+        image::RgbaImage::from_raw(16, 32, sheet_rgba)
+            .unwrap()
+            .save(&png_path)
+            .unwrap();
+        std::fs::write(
+            dir.join("single_frame_cutout.png.mcmeta"),
+            r#"{"animation":{"frames":[0]}}"#,
+        )
+        .unwrap();
+        let static_sheet_sprite =
+            SpriteImage::from_png_file("minecraft:block/single_frame_cutout", &png_path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(static_sheet_sprite.animation, None);
+        assert!(static_sheet_sprite.animation_frames_rgba.is_empty());
+        let static_atlas = AtlasPacker::new(64, 1)
+            .unwrap()
+            .stitch_mips(&[static_sheet_sprite], 1)
+            .unwrap();
+        let static_sprite = &static_atlas.layout.sprites[0];
+        let sx = static_sprite.content.x >> 1;
+        let sy = static_sprite.content.y >> 1;
+        let mut static_alphas = std::collections::BTreeSet::new();
+        for y in 0..8 {
+            for x in 0..8 {
+                let px = pixel(
+                    &static_atlas.levels[1].rgba,
+                    static_atlas.levels[1].width,
+                    sx + x,
+                    sy + y,
+                );
+                static_alphas.insert(px[3]);
+            }
+        }
+        assert_eq!(static_alphas, std::collections::BTreeSet::from([133, 255]));
     }
 
     fn apply_mip_patch(level: &mut AtlasMipLevel, patch: &AtlasMipPatch) {

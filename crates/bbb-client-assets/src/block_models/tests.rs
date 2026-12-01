@@ -1078,7 +1078,7 @@ fn block_model_catalog_material_flags_include_inactive_multipart_selectors() {
         .join("assets")
         .join("minecraft");
     write_json(
-        &asset_root.join("blockstates").join("test_block.json"),
+        &asset_root.join("blockstates").join("redstone_lamp.json"),
         r##"{
             "multipart": [
                 { "when": { "lit": "false" }, "apply": { "model": "minecraft:block/solid" } },
@@ -1130,14 +1130,14 @@ fn block_model_catalog_material_flags_include_inactive_multipart_selectors() {
         .unwrap();
     let properties = BTreeMap::from([("lit".to_string(), "false".to_string())]);
     let rendered = catalog
-        .block_render_model("minecraft:test_block", &properties)
+        .block_render_model("minecraft:redstone_lamp", &properties)
         .unwrap();
     assert_eq!(
         rendered.face_textures.get(BlockModelFace::North),
         "minecraft:block/stone"
     );
     let material_models = catalog
-        .block_material_models("minecraft:test_block", &properties)
+        .block_material_models("minecraft:redstone_lamp", &properties)
         .unwrap();
     assert_eq!(material_models.len(), 3);
     assert_eq!(
@@ -2785,6 +2785,28 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
             "elements": []
         }"#,
     );
+    // F-110 edge: omitted `elements` with a missing parent must NOT become an invisible empty block
+    // (returns `None` so the renderer uses the missing-model fallback cube, Vanilla `ModelDiscovery.java:44-50`).
+    write_json(
+        &assets.join("blockstates/missing_parent_child.json"),
+        r#"{ "variants": { "": { "model": "minecraft:block/missing_parent_child" } } }"#,
+    );
+    write_json(
+        &assets.join("models/block/missing_parent_child.json"),
+        r#"{
+            "parent": "minecraft:block/does_not_exist"
+        }"#,
+    );
+    // F-109 edge: misspelled negated value (`!nroth`) on a known Vanilla block (`minecraft:furnace`)
+    // must be rejected instead of matching every facing (`KeyValueCondition.java:142-154`).
+    write_json(
+        &assets.join("blockstates/furnace.json"),
+        r#"{
+            "multipart": [
+                { "when": { "facing": "!nroth" }, "apply": { "model": "minecraft:block/cube_a" } }
+            ]
+        }"#,
+    );
     // F-310: Literal sprite ID matching another slot name must NOT redirect or cycle.
     write_json(
         &assets.join("blockstates/literal_slot.json"),
@@ -2849,11 +2871,22 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
     // `!north` is true (`cube_a`), `!east|south` is false.
     assert_eq!(east.face_textures.get(BlockModelFace::North), "minecraft:block/stone");
 
+    // Verify F-109 misspelled negated value does not unconditionally match on a known Vanilla block.
+    assert!(catalog
+        .block_render_model(
+            "minecraft:furnace",
+            &BTreeMap::from([("facing".to_string(), "north".to_string())]),
+        )
+        .is_none());
+
     // Verify F-110
     let hidden = catalog
         .block_render_model("minecraft:hidden_child", &BTreeMap::new())
         .unwrap();
     assert_eq!(hidden.shape, BlockModelShape::Boxes(Vec::new()));
+    assert!(catalog
+        .block_render_model("minecraft:missing_parent_child", &BTreeMap::new())
+        .is_none());
 
     // Verify F-310
     let literal = catalog

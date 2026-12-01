@@ -158,6 +158,19 @@ pub struct SpriteImage {
     pub animation_sheet_columns: u32,
     #[serde(default)]
     pub animation_frames_rgba: Vec<Vec<u8>>,
+    /// Full uncropped sheet kept when a multi-frame PNG has a 0- or 1-frame
+    /// schedule (`animation == None`), so mip generation still sees the full
+    /// original sheet like Vanilla `SpriteContents.java:86, 162, 252-256`.
+    #[serde(default)]
+    pub static_mip_sheet: Option<SpriteSheetRgba>,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpriteSheetRgba {
+    pub columns: u32,
+    pub width: u32,
+    pub height: u32,
     pub rgba: Vec<u8>,
 }
 
@@ -304,6 +317,7 @@ impl SpriteImage {
             gui_metadata: SpriteGuiMetadata::default(),
             animation_sheet_columns: 0,
             animation_frames_rgba: Vec::new(),
+            static_mip_sheet: None,
             rgba,
         })
     }
@@ -502,10 +516,21 @@ impl SpriteImage {
             }
             None => Vec::new(),
         };
-        let rgba = if (width, height) == (image_width, image_height) {
-            source_rgba
+        let (rgba, static_mip_sheet) = if (width, height) == (image_width, image_height) {
+            (source_rgba, None)
         } else {
-            copy_first_frame_rgba(&source_rgba, image_width, width, height)?
+            let first_frame = copy_first_frame_rgba(&source_rgba, image_width, width, height)?;
+            // Vanilla `SpriteContents.java:73-86, 162, 252-256`: when a multi-frame sheet
+            // resolves to <= 1 scheduled frame (`animation == None`), animation is disabled
+            // while mipmaps are still generated from the full original sheet before uploading
+            // frame 0.
+            let sheet = animation.is_none().then_some(SpriteSheetRgba {
+                columns: image_width / width,
+                width: image_width,
+                height: image_height,
+                rgba: source_rgba,
+            });
+            (first_frame, sheet)
         };
         let mut image =
             Self::new_with_transparency(id, width, height, rgba, transparency, animation)?;
@@ -517,21 +542,18 @@ impl SpriteImage {
             0
         };
         image.animation_frames_rgba = animation_frames_rgba;
+        image.static_mip_sheet = static_mip_sheet;
         Ok(image)
     }
 }
 
-pub(crate) struct AnimationSheetRgba {
-    pub(crate) columns: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) rgba: Vec<u8>,
-}
-
 impl SpriteImage {
-    /// Reconstructs the full row-major animation sheet matching the original PNG
+    /// Reconstructs (or borrows) the full row-major sprite sheet matching the original PNG
     /// layout so mipmap generation sees the entire sheet (Vanilla `SpriteContents.java:86`).
-    pub(crate) fn animation_sheet_rgba(&self) -> Result<Option<AnimationSheetRgba>> {
+    pub(crate) fn animation_sheet_rgba(&self) -> Result<Option<std::borrow::Cow<'_, SpriteSheetRgba>>> {
+        if let Some(sheet) = self.static_mip_sheet.as_ref() {
+            return Ok(Some(std::borrow::Cow::Borrowed(sheet)));
+        }
         if self.animation.is_none() || self.animation_frames_rgba.is_empty() {
             return Ok(None);
         }
@@ -569,12 +591,12 @@ impl SpriteImage {
                 }
                 sheet.extend_from_slice(frame);
             }
-            return Ok(Some(AnimationSheetRgba {
+            return Ok(Some(std::borrow::Cow::Owned(SpriteSheetRgba {
                 columns,
                 width: sheet_width,
                 height: sheet_height,
                 rgba: sheet,
-            }));
+            })));
         }
         let mut sheet = vec![0_u8; total_len];
         let frame_row_bytes = (self.width as usize) * 4;
@@ -600,12 +622,12 @@ impl SpriteImage {
                     .copy_from_slice(&frame[src_start..src_start + frame_row_bytes]);
             }
         }
-        Ok(Some(AnimationSheetRgba {
+        Ok(Some(std::borrow::Cow::Owned(SpriteSheetRgba {
             columns,
             width: sheet_width,
             height: sheet_height,
             rgba: sheet,
-        }))
+        })))
     }
 
     pub(crate) fn source(&self) -> SpriteSource {
