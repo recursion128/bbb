@@ -19,8 +19,8 @@ pub(crate) struct FeatureRegionData<'a> {
     pub(crate) poi_changes: Vec<PoiBlockChange>,
     pub(super) pending_light_changes:
         &'a mut rustc_hash::FxHashMap<ChunkKey, rustc_hash::FxHashSet<(i32, i32, i32)>>,
+    region_chunks: Vec<ChunkKey>,
     pub(super) heightmaps: rustc_hash::FxHashMap<ChunkKey, FeatureHeightmapQueries>,
-    mod_heightmaps_primed: bool,
     pub(crate) dirty: BTreeSet<ChunkKey>,
 }
 
@@ -66,38 +66,24 @@ impl<'a> FeatureRegionData<'a> {
         >,
         region: &BTreeSet<ChunkKey>,
     ) -> Self {
-        let heightmaps = region
-            .iter()
-            .map(|&chunk| {
-                let loaded = &chunks[&chunk];
-                // The column's own heightmaps are primed once and kept
-                // current, so the windows sharing a column do not re-prime it.
-                let maps = loaded.heightmaps();
-                let carvers = loaded.generation.as_ref().unwrap().features().is_none();
-                (
-                    chunk,
-                    FeatureHeightmapQueries {
-                        ocean_floor_wg: *maps.values(VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID).unwrap(),
-                        world_surface_wg: *maps.values(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID).unwrap(),
-                        carvers: carvers.then(|| maps.clone()),
-                    },
-                )
-            })
-            .collect();
         Self {
             chunks,
             block_entities,
             poi,
             poi_changes: Vec::new(),
             pending_light_changes,
-            heightmaps,
-            mod_heightmaps_primed: false,
+            region_chunks: region.iter().copied().collect(),
+            heightmaps: rustc_hash::FxHashMap::default(),
             dirty: BTreeSet::new(),
         }
     }
 
     pub(crate) fn complete_target(&mut self, target: ChunkKey) {
-        if let Some(maps) = self.heightmaps.get_mut(&target).unwrap().carvers.take() {
+        if let Some(maps) = self
+            .heightmaps
+            .get_mut(&target)
+            .and_then(|queries| queries.carvers.take())
+        {
             self.chunks
                 .get_mut(&target)
                 .unwrap()
@@ -114,18 +100,25 @@ impl<'a> FeatureRegionData<'a> {
         source: &FeaturePlacementSource<'b>,
         target: [i32; 2],
     ) -> SaveResult<FeatureWorldGenRegion<'b>> {
-        if !self.mod_heightmaps_primed && !source.resources.content_registry.is_vanilla_only() {
+        if self.heightmaps.is_empty() && !self.region_chunks.is_empty() {
             let content_registry = &source.resources.content_registry;
-            for (&chunk, queries) in &mut self.heightmaps {
-                let (ocean_floor_wg, world_surface_wg) =
-                    crate::chunk::noise_generator::prime_worldgen_heightmaps(
-                        &self.chunks[&chunk].column,
-                        content_registry,
-                    );
-                queries.ocean_floor_wg = ocean_floor_wg;
-                queries.world_surface_wg = world_surface_wg;
+            self.heightmaps.reserve(self.region_chunks.len());
+            for &chunk in &self.region_chunks {
+                let loaded = &self.chunks[&chunk];
+                // Prime each column's cached heightmaps once with the active
+                // ContentRegistry so custom blocks populate all four final
+                // kinds and both `_WG` views before any feature reads them.
+                let maps = loaded.heightmaps_with_registry(content_registry);
+                let carvers = loaded.generation.as_ref().unwrap().features().is_none();
+                self.heightmaps.insert(
+                    chunk,
+                    FeatureHeightmapQueries {
+                        ocean_floor_wg: *maps.values(VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID).unwrap(),
+                        world_surface_wg: *maps.values(VANILLA_HEIGHTMAP_WORLD_SURFACE_ID).unwrap(),
+                        carvers: carvers.then(|| maps.clone()),
+                    },
+                );
             }
-            self.mod_heightmaps_primed = true;
         }
         Ok(FeatureWorldGenRegion::new(
             target,

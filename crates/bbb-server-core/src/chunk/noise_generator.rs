@@ -1369,6 +1369,10 @@ pub(crate) struct SavedChunkResume<'a> {
 }
 
 impl NoiseFinalDensityProgram {
+    pub(crate) fn content_registry(&self) -> &Arc<ContentRegistry> {
+        &self.content_registry
+    }
+
     pub(crate) fn resume_saved_chunk_to_carvers(
         &self,
         saved: SavedChunkResume<'_>,

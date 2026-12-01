@@ -187,15 +187,38 @@ fn mod_default_block_updates_ocean_floor_heightmaps_and_compiles_carver_replacea
     assert_eq!(primed_world_surface_wg[0], 64);
 
     let program = Arc::new(program);
-    super::super::features::tests::with_feature_region(&program, [0, 0], |region, _| {
+    let store = super::super::features::tests::with_feature_region(&program, [0, 0], |region, _| {
         use bbb_server_worldgen::WorldGenLevel;
+        // Untouched custom-block columns must already report `64` across every
+        // heightmap kind before any write runs during FEATURES.
         assert_eq!(region.get_ocean_floor_wg_height(0, 0), 64);
         assert_eq!(region.get_world_surface_wg_height(0, 0), 64);
+        assert_eq!(region.get_ocean_floor_height(0, 0), 64);
+        assert_eq!(region.get_world_surface_height(0, 0), 64);
+        assert_eq!(region.get_motion_blocking_height(0, 0), 64);
+        assert_eq!(region.get_motion_blocking_no_leaves_height(0, 0), 64);
         assert!(region.set_block(BlockPos { x: 0, y: 70, z: 0 }, mod_state, 2));
         assert_eq!(region.get_ocean_floor_height(0, 0), 71);
+        assert_eq!(region.get_world_surface_height(0, 0), 71);
         assert_eq!(region.get_motion_blocking_height(0, 0), 71);
+        assert_eq!(region.get_motion_blocking_no_leaves_height(0, 0), 71);
         Ok(())
     });
+    // Cached chunk heightmaps (used for clientbound packets) stay consistent
+    // for both untouched and written custom-block columns.
+    let cached = store
+        .chunk((0, 0))
+        .unwrap()
+        .heightmaps_with_registry(store.content_registry());
+    for kind in [
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID,
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+        bbb_protocol::heightmap_types::VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    ] {
+        assert_eq!(cached.first_available(kind, 1, 0), Some(64));
+        assert_eq!(cached.first_available(kind, 0, 0), Some(71));
+    }
 }
 
 #[test]

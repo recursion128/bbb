@@ -50,7 +50,13 @@ impl<'a> FeatureWorldGenRegion<'a> {
         }
         let chunk = self.chunk_key(index);
         let loaded = self.chunks.get_mut(&chunk).unwrap();
-        let Some(previous) = loaded.set_block_state(local_x, pos.y, local_z, state) else {
+        let Some(previous) = loaded.set_block_state_with_registry(
+            local_x,
+            pos.y,
+            local_z,
+            state,
+            &self.resources.content_registry,
+        ) else {
             return false;
         };
         let maps = match loaded.generation.as_mut().unwrap().features_mut() {

@@ -263,10 +263,6 @@ impl Chunk {
         self.column = column;
     }
 
-    fn heightmaps(&self) -> &FeatureHeightmaps {
-        self.heightmaps_with_registry(bbb_protocol::content_registry::ContentRegistry::vanilla())
-    }
-
     fn heightmaps_with_registry(
         &self,
         registry: &bbb_protocol::content_registry::ContentRegistry,
@@ -470,8 +466,9 @@ impl ChunkStore {
         generate_structures: bool,
     ) -> SaveResult<Self> {
         let has_skylight = program.dimension_type_shape().has_skylight;
+        let content_registry = Arc::clone(program.content_registry());
         let generated = program.generate_fresh_carved_chunk(0, 0)?.into_column();
-        Ok(Self {
+        let mut store = Self {
             chunks: rustc_hash::FxHashMap::default(),
             cold_columns: rustc_hash::FxHashMap::default(),
             saved_column_restoration: Default::default(),
@@ -498,7 +495,9 @@ impl ChunkStore {
             biome_registry_len: VANILLA_26_1_BIOME_REGISTRY_LEN,
             path_navigation: path_navigation::PathNavigationState::default(),
             block_entities: LevelBlockEntities::default(),
-        })
+        };
+        store.install_content_registry(content_registry);
+        Ok(store)
     }
 
     pub fn min_y(&self) -> i32 {
@@ -601,6 +600,10 @@ impl ChunkStore {
             || !content_registry.particles().is_empty()
             || !content_registry.sound_events().is_empty();
         self.content_registry = has_custom.then_some(content_registry);
+        for chunk in self.chunks.values_mut() {
+            chunk.heightmaps.take();
+            chunk.cached_packet.take();
+        }
     }
 
     pub fn content_registry(&self) -> &ContentRegistry {
