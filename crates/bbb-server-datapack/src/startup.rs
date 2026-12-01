@@ -150,7 +150,35 @@ impl DatapackStartup {
         options: &DatapackStartupOptions,
         content_registry: &ContentRegistry,
     ) -> Result<Self, DatapackStartupError> {
-        Self::load_with_registries(options, None, None, Some(content_registry))
+        Self::load_with_saved_features_and_content_registry(options, None, content_registry)
+    }
+
+    /// Loads datapacks using an existing world's saved `enabled_features` when
+    /// provided (`Main.java:276-279`, `MinecraftServer.java:1552-1598`), or
+    /// new-world feature admission when `saved_enabled_features` is `None`.
+    pub fn load_with_saved_features(
+        options: &DatapackStartupOptions,
+        saved_enabled_features: Option<&[String]>,
+    ) -> Result<Self, DatapackStartupError> {
+        Self::load_with_saved_features_and_content_registry(
+            options,
+            saved_enabled_features,
+            ContentRegistry::vanilla(),
+        )
+    }
+
+    pub fn load_with_saved_features_and_content_registry(
+        options: &DatapackStartupOptions,
+        saved_enabled_features: Option<&[String]>,
+        content_registry: &ContentRegistry,
+    ) -> Result<Self, DatapackStartupError> {
+        Self::load_with_registries(
+            options,
+            saved_enabled_features,
+            None,
+            None,
+            Some(content_registry),
+        )
     }
 
     /// Reload tags and reloadable resources against the registry generation the
@@ -181,6 +209,7 @@ impl DatapackStartup {
     ) -> Result<Self, DatapackStartupError> {
         Self::load_with_registries(
             options,
+            None,
             Some(previous),
             Some(ReloadSelection::Rediscover(current)),
             None,
@@ -198,6 +227,7 @@ impl DatapackStartup {
     ) -> Result<Self, DatapackStartupError> {
         Self::load_with_registries(
             options,
+            None,
             Some(previous),
             Some(ReloadSelection::Named(selected)),
             None,
@@ -206,6 +236,7 @@ impl DatapackStartup {
 
     fn load_with_registries(
         options: &DatapackStartupOptions,
+        saved_enabled_features: Option<&[String]>,
         previous: Option<&Self>,
         reload_data_packs: Option<ReloadSelection<'_>>,
         content_registry: Option<&ContentRegistry>,
@@ -237,6 +268,7 @@ impl DatapackStartup {
         let result = Self::load_from_dir(
             &datapacks_dir,
             options,
+            saved_enabled_features,
             previous,
             reload_data_packs,
             content_registry,
@@ -250,6 +282,7 @@ impl DatapackStartup {
     fn load_from_dir(
         datapacks_dir: &std::path::Path,
         options: &DatapackStartupOptions,
+        saved_enabled_features: Option<&[String]>,
         previous: Option<&Self>,
         reload_data_packs: Option<ReloadSelection<'_>>,
         content_registry: Arc<ContentRegistry>,
@@ -272,6 +305,16 @@ impl DatapackStartup {
             feature_packs,
         )
         .map_err(DatapackStartupError::Repository)?;
+        let forced_features: Option<BTreeSet<String>> = saved_enabled_features.map(|saved| {
+            let mut features: BTreeSet<String> = saved
+                .iter()
+                .filter_map(|id| bbb_protocol::normalize_resource_location(id.clone()).ok())
+                .collect();
+            if features.is_empty() {
+                features = default_enabled_features_26_1();
+            }
+            features
+        });
         let selection = match reload_data_packs {
             Some(ReloadSelection::Rediscover(current)) => repository.select_reload(current),
             Some(ReloadSelection::Named(ids)) => repository.select_ids(ids),
@@ -279,15 +322,23 @@ impl DatapackStartup {
                 let data_packs = options.saved_data_packs.clone().unwrap_or_else(|| {
                     Java26DataPacks::new(vec!["vanilla".to_string()], Vec::new())
                 });
-                // A Vanilla level's `enabled_features` is what its selected
-                // packs request (`MinecraftServer.java:1610-1618`), so the
-                // saved selection allows its own feature packs.
-                let mut allowed = default_enabled_features_26_1();
-                for id in data_packs.enabled() {
-                    if let Some(pack) = id.with_utf8(|id| repository.get(id)).flatten() {
-                        allowed.extend(pack.meta.requested_features.iter().cloned());
+                let allowed = match &forced_features {
+                    // Existing world (`Main.java:276-279`,
+                    // `MinecraftServer.java:1552-1598`): saved flags gate
+                    // whether updated enabled packs may stay active.
+                    Some(saved) => saved.clone(),
+                    // New world (`initMode = true`): allow features requested
+                    // by the selected packs on top of the default set.
+                    None => {
+                        let mut allowed = default_enabled_features_26_1();
+                        for id in data_packs.enabled() {
+                            if let Some(pack) = id.with_utf8(|id| repository.get(id)).flatten() {
+                                allowed.extend(pack.meta.requested_features.iter().cloned());
+                            }
+                        }
+                        allowed
                     }
-                }
+                };
                 repository.select(&data_packs, options.safe_mode, &allowed)
             }
         };
@@ -297,7 +348,7 @@ impl DatapackStartup {
         let enabled_features = match previous {
             Some(previous) => previous.enabled_features.clone(),
             None => {
-                let mut features = default_enabled_features_26_1();
+                let mut features = forced_features.unwrap_or_else(default_enabled_features_26_1);
                 for pack in &opened {
                     features.extend(pack.meta.requested_features.iter().cloned());
                 }
@@ -1654,5 +1705,54 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].state, brick.first_state_id);
         assert_eq!(blocks[1].state, brick.first_state_id + 1);
+    }
+
+    #[test]
+    fn saved_enabled_features_disable_updated_packs_requiring_unenabled_flags() {
+        let dir = std::env::temp_dir().join(format!(
+            "bbb-datapack-saved-features-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pack_dir = dir.join("gated");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        std::fs::write(
+            pack_dir.join("pack.mcmeta"),
+            r#"{"pack":{"description":"gated","min_format":101,"max_format":101},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
+        )
+        .unwrap();
+
+        let options = DatapackStartupOptions {
+            datapacks_dir: Some(dir.clone()),
+            saved_data_packs: Some(Java26DataPacks::new(
+                vec!["vanilla".to_string(), "file/gated".to_string()],
+                Vec::new(),
+            )),
+            safe_mode: false,
+            limits: DatapackLoadLimits::default(),
+        };
+
+        // Existing world that never enabled `minecraft:trade_rebalance` disables the pack.
+        let restricted = DatapackStartup::load_with_saved_features(
+            &options,
+            Some(&["minecraft:vanilla".to_string()]),
+        )
+        .unwrap();
+        assert!(!restricted.selection.ordered_ids.iter().any(|id| id == "file/gated"));
+        assert!(!restricted.enabled_features.contains("minecraft:trade_rebalance"));
+
+        // Existing world that saved `minecraft:trade_rebalance` keeps the pack enabled.
+        let allowed = DatapackStartup::load_with_saved_features(
+            &options,
+            Some(&[
+                "minecraft:vanilla".to_string(),
+                "minecraft:trade_rebalance".to_string(),
+            ]),
+        )
+        .unwrap();
+        assert!(allowed.selection.ordered_ids.iter().any(|id| id == "file/gated"));
+        assert!(allowed.enabled_features.contains("minecraft:trade_rebalance"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

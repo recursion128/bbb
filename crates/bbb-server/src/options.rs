@@ -131,6 +131,10 @@ pub struct ServerOptions {
     /// `generate-structures` of a save created in an empty `--world`.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub generate_structures: bool,
+    /// Vanilla `--bonusChest` equivalent (`Main.java:72`, `:249`): place a
+    /// starter bonus chest at initial spawn when creating a new `--world`.
+    #[arg(long)]
+    pub bonus_chest: bool,
     /// `hardcore` of a save created in an empty `--world`
     /// (`DedicatedServerProperties.java:87`, default `false`); an existing save
     /// keeps its own.

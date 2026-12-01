@@ -250,14 +250,20 @@ fn world_gen_settings_document(
     let mut dimensions = preset_dimensions(&snapshot, FLAT_PRESET_PATH)?;
     let normal_dimensions = preset_dimensions(&snapshot, NORMAL_PRESET_PATH)?;
     select_created_generators(&mut dimensions, &normal_dimensions, fixture, sources)?;
-    Ok(world_gen_settings(dimensions, CREATED_WORLD_SEED, false))
+    Ok(world_gen_settings(
+        dimensions,
+        CREATED_WORLD_SEED,
+        false,
+        false,
+    ))
 }
 
-/// `WorldGenSettings` as `WorldGenSettings.CODEC` writes it, with no bonus chest.
+/// `WorldGenSettings` as `WorldGenSettings.CODEC` writes it.
 fn world_gen_settings(
     dimensions: NbtSummaryValue,
     seed: i64,
     generate_structures: bool,
+    generate_bonus_chest: bool,
 ) -> NamedCompound {
     let data = vec![
         entry("seed", NbtSummaryValue::Long(seed)),
@@ -265,7 +271,10 @@ fn world_gen_settings(
             "generate_structures",
             NbtSummaryValue::Byte(i8::from(generate_structures)),
         ),
-        entry("bonus_chest", NbtSummaryValue::Byte(0)),
+        entry(
+            "bonus_chest",
+            NbtSummaryValue::Byte(i8::from(generate_bonus_chest)),
+        ),
         entry("dimensions", dimensions),
     ];
     NamedCompound::new(
@@ -573,6 +582,7 @@ pub fn created_preset_save(
             dimensions,
             options.seed,
             options.generate_structures,
+            options.generate_bonus_chest,
         ),
         chunks: Vec::new(),
     })

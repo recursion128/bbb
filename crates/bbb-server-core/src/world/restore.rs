@@ -226,9 +226,10 @@ impl ServerWorld {
                 "restoring entities before sessions exist cannot publish packets"
             );
         }
-        // MinecraftServer.java:437-455: an uninitialized level picks its spawn once.
+        // MinecraftServer.java:437-455: an uninitialized level picks its spawn once
+        // and places the starter bonus chest when `bonus_chest` is enabled.
         if !candidate.level.initialized() && !world.is_debug() {
-            world.set_initial_spawn()?;
+            world.set_initial_spawn(candidate.world_gen_settings.generate_bonus_chest)?;
         }
         world
             .finish_debug_dimension_initialization(candidate.level.initialized())

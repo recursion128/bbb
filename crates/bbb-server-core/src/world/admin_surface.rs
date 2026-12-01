@@ -119,6 +119,7 @@ impl ServerWorld {
         // `MinecraftExecutorServiceImpl.submit` runs the service body on the
         // server thread, so the instant it carried is the world's newest.
         self.cold.wall_clock_millis = self.cold.wall_clock_millis.max(envelope.now);
+        events.push(WorldEvent::AdminBegin);
         let mut effects = Vec::new();
         let outcome = match self.admin.admit(&envelope, &request, self.tick) {
             Err(outcome) => *outcome,

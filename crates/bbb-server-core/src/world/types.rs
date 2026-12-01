@@ -363,6 +363,9 @@ pub enum WorldEvent {
         connection_id: ConnectionId,
         reason: WorldCloseReason,
     },
+    /// Marks the start of one management request's outbound effects so route
+    /// dispatch only barriers connections touched by that operation.
+    AdminBegin,
     /// One applied management request: the answer the transport routes back by
     /// operation id, and the audit record the runtime logs.
     Admin(AdminOutcome),

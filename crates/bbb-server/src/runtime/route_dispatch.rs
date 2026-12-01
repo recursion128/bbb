@@ -752,7 +752,7 @@ pub(super) struct AsyncRouteDispatcher {
     workers: HashMap<ConnectionId, RouteWorkerHandle>,
     finished_joins: Vec<tokio::task::JoinHandle<()>>,
     chunk_wires: ChunkWireCache,
-    last_admin_barrier: Option<oneshot::Receiver<()>>,
+    pending_admin_barriers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl AsyncRouteDispatcher {
@@ -773,71 +773,73 @@ impl AsyncRouteDispatcher {
         self.workers
             .retain(|_, worker| !worker.sender.is_closed() && !worker.route.is_closed());
         self.finished_joins.retain(|join| !join.is_finished());
+        self.pending_admin_barriers
+            .retain(|join| !join.is_finished());
         let mut unavailable = BTreeSet::new();
         let mut sealed = BTreeSet::new();
         let mut reported_after_terminal = BTreeSet::new();
-        let mut events = events.into_iter();
+        let mut segment_routes: BTreeMap<ConnectionId, PendingRoute> = BTreeMap::new();
 
-        loop {
-            let mut admin_barrier = None;
-            let mut segment_routes: BTreeMap<ConnectionId, PendingRoute> = BTreeMap::new();
-            for event in events.by_ref() {
-                match event {
-                    WorldEvent::Admin(outcome) => {
-                        admin_barrier = Some(outcome);
-                        break;
-                    }
-                    WorldEvent::SaveRequested { flush, trigger } => {
-                        if matches!(trigger, SaveTrigger::PlayerDisconnect) && !flush {
-                            requests.player_disconnect_save = true;
-                        } else {
-                            requests.save = Some(merge_save_request(requests.save, flush, trigger));
-                        }
-                    }
-                    WorldEvent::ReloadRequested { .. } => {}
-                    WorldEvent::StopRequested => requests.stop = true,
-                    WorldEvent::ConsoleMessage(message) => {
-                        tracing::info!(event = "world.console_message", message = message.text())
-                    }
-                    WorldEvent::Broadcast { recipients, packet } => {
-                        let shared = Arc::new(SharedWorldPacket::new(
-                            packet,
+        for event in events {
+            match event {
+                WorldEvent::AdminBegin => {
+                    // Flush prior gameplay events without attaching barriers so
+                    // an unrelated congested client cannot stall this operation.
+                    if !segment_routes.is_empty() {
+                        let _ = self.enqueue_segment(
+                            &mut segment_routes,
+                            &sealed,
+                            &mut unavailable,
+                            routes,
                             compression_threshold,
-                            Arc::clone(content_registry),
-                        ));
-                        for connection_id in recipients {
-                            if unavailable.contains(&connection_id)
-                                || reject_terminal_send(
-                                    connection_id,
-                                    &sealed,
-                                    &mut reported_after_terminal,
-                                )
-                            {
-                                continue;
-                            }
-                            let Some(route) = self.ensure_route(
-                                connection_id,
-                                "send",
-                                routes,
-                                &mut unavailable,
-                                content_registry,
-                                network,
-                                drain_timeout,
-                            ) else {
-                                continue;
-                            };
-                            push_pending_event(
-                                &mut segment_routes,
-                                connection_id,
-                                route,
-                                PendingRouteEvent::Shared(Arc::clone(&shared)),
-                            );
-                        }
+                            false,
+                        );
                     }
-                    WorldEvent::Send {
-                        connection_id,
+                }
+                WorldEvent::Admin(outcome) => {
+                    let segment_barriers = if segment_routes.is_empty() {
+                        Vec::new()
+                    } else {
+                        self.enqueue_segment(
+                            &mut segment_routes,
+                            &sealed,
+                            &mut unavailable,
+                            routes,
+                            compression_threshold,
+                            true,
+                        )
+                    };
+                    if segment_barriers.is_empty() {
+                        complete_admin_outcome(gateway, outcome);
+                    } else {
+                        let gateway = Arc::clone(gateway);
+                        self.pending_admin_barriers.push(network.spawn(async move {
+                            for rx in segment_barriers {
+                                let _ = rx.await;
+                            }
+                            complete_admin_outcome(&gateway, outcome);
+                        }));
+                    }
+                }
+                WorldEvent::SaveRequested { flush, trigger } => {
+                    if matches!(trigger, SaveTrigger::PlayerDisconnect) && !flush {
+                        requests.player_disconnect_save = true;
+                    } else {
+                        requests.save = Some(merge_save_request(requests.save, flush, trigger));
+                    }
+                }
+                WorldEvent::ReloadRequested { .. } => {}
+                WorldEvent::StopRequested => requests.stop = true,
+                WorldEvent::ConsoleMessage(message) => {
+                    tracing::info!(event = "world.console_message", message = message.text())
+                }
+                WorldEvent::Broadcast { recipients, packet } => {
+                    let shared = Arc::new(SharedWorldPacket::new(
                         packet,
-                    } => {
+                        compression_threshold,
+                        Arc::clone(content_registry),
+                    ));
+                    for connection_id in recipients {
                         if unavailable.contains(&connection_id)
                             || reject_terminal_send(
                                 connection_id,
@@ -858,134 +860,168 @@ impl AsyncRouteDispatcher {
                         ) else {
                             continue;
                         };
-                        let staged = stage_unicast_packet(
-                            &mut self.chunk_wires,
-                            packet,
-                            compression_threshold,
-                        );
-                        push_pending_event(&mut segment_routes, connection_id, route, staged);
-                    }
-                    WorldEvent::Close {
-                        connection_id,
-                        reason,
-                    } => {
-                        tracing::info!(
-                            event = "world.connection_closed",
-                            connection_id = connection_id.0,
-                            ?reason,
-                        );
-                        if unavailable.contains(&connection_id) || sealed.contains(&connection_id) {
-                            continue;
-                        }
-                        let Some(route) = self.ensure_route(
-                            connection_id,
-                            "close",
-                            routes,
-                            &mut unavailable,
-                            content_registry,
-                            network,
-                            drain_timeout,
-                        ) else {
-                            continue;
-                        };
                         push_pending_event(
                             &mut segment_routes,
                             connection_id,
                             route,
-                            PendingRouteEvent::Close(reason),
+                            PendingRouteEvent::Shared(Arc::clone(&shared)),
                         );
-                        routes
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .remove(&connection_id);
-                        sealed.insert(connection_id);
                     }
                 }
+                WorldEvent::Send {
+                    connection_id,
+                    packet,
+                } => {
+                    if unavailable.contains(&connection_id)
+                        || reject_terminal_send(
+                            connection_id,
+                            &sealed,
+                            &mut reported_after_terminal,
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(route) = self.ensure_route(
+                        connection_id,
+                        "send",
+                        routes,
+                        &mut unavailable,
+                        content_registry,
+                        network,
+                        drain_timeout,
+                    ) else {
+                        continue;
+                    };
+                    let staged = stage_unicast_packet(
+                        &mut self.chunk_wires,
+                        packet,
+                        compression_threshold,
+                    );
+                    push_pending_event(&mut segment_routes, connection_id, route, staged);
+                }
+                WorldEvent::Close {
+                    connection_id,
+                    reason,
+                } => {
+                    tracing::info!(
+                        event = "world.connection_closed",
+                        connection_id = connection_id.0,
+                        ?reason,
+                    );
+                    if unavailable.contains(&connection_id) || sealed.contains(&connection_id) {
+                        continue;
+                    }
+                    let Some(route) = self.ensure_route(
+                        connection_id,
+                        "close",
+                        routes,
+                        &mut unavailable,
+                        content_registry,
+                        network,
+                        drain_timeout,
+                    ) else {
+                        continue;
+                    };
+                    push_pending_event(
+                        &mut segment_routes,
+                        connection_id,
+                        route,
+                        PendingRouteEvent::Close(reason),
+                    );
+                    routes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&connection_id);
+                    sealed.insert(connection_id);
+                }
             }
+        }
 
-            let mut segment_barriers = Vec::new();
-            let need_barriers = admin_barrier.is_some();
-            for (connection_id, pending) in segment_routes {
-                let event_count = pending.events.len();
-                let Some(worker) = self.workers.get(&connection_id) else {
-                    continue;
-                };
-                let previous_queued = worker
+        if !segment_routes.is_empty() {
+            let _ = self.enqueue_segment(
+                &mut segment_routes,
+                &sealed,
+                &mut unavailable,
+                routes,
+                compression_threshold,
+                false,
+            );
+        }
+    }
+
+    fn enqueue_segment(
+        &mut self,
+        segment_routes: &mut BTreeMap<ConnectionId, PendingRoute>,
+        sealed: &BTreeSet<ConnectionId>,
+        unavailable: &mut BTreeSet<ConnectionId>,
+        routes: &Arc<Routes>,
+        compression_threshold: Option<i32>,
+        need_barriers: bool,
+    ) -> Vec<oneshot::Receiver<()>> {
+        let mut segment_barriers = Vec::new();
+        for (connection_id, pending) in std::mem::take(segment_routes) {
+            let event_count = pending.events.len();
+            let Some(worker) = self.workers.get(&connection_id) else {
+                continue;
+            };
+            let previous_queued = worker
+                .queued_events
+                .fetch_add(event_count, std::sync::atomic::Ordering::AcqRel);
+            if previous_queued.saturating_add(event_count) > MAX_QUEUED_ROUTE_EVENTS {
+                worker
                     .queued_events
-                    .fetch_add(event_count, std::sync::atomic::Ordering::AcqRel);
-                if previous_queued.saturating_add(event_count) > MAX_QUEUED_ROUTE_EVENTS {
+                    .fetch_sub(event_count, std::sync::atomic::Ordering::AcqRel);
+                tracing::warn!(
+                    event = "world.outbound_queue_overflow",
+                    connection_id = connection_id.0,
+                    queued_events = previous_queued.saturating_add(event_count),
+                    max_events = MAX_QUEUED_ROUTE_EVENTS,
+                );
+                self.abort_worker(connection_id, routes, unavailable);
+                continue;
+            }
+            let (barrier_tx, barrier_rx) = if need_barriers {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            match worker.sender.try_send(RouteWorkBatch {
+                pending,
+                event_count,
+                compression_threshold,
+                barrier: barrier_tx,
+            }) {
+                Ok(()) => {
+                    if let Some(rx) = barrier_rx {
+                        segment_barriers.push(rx);
+                    }
+                    if sealed.contains(&connection_id) {
+                        if let Some(closed_worker) = self.workers.remove(&connection_id) {
+                            self.finished_joins.push(closed_worker.join);
+                        }
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                     worker
                         .queued_events
                         .fetch_sub(event_count, std::sync::atomic::Ordering::AcqRel);
                     tracing::warn!(
                         event = "world.outbound_queue_overflow",
                         connection_id = connection_id.0,
-                        queued_events = previous_queued.saturating_add(event_count),
-                        max_events = MAX_QUEUED_ROUTE_EVENTS,
+                        queued_batches = MAX_QUEUED_ROUTE_BATCHES,
                     );
-                    self.abort_worker(connection_id, routes, &mut unavailable);
-                    continue;
+                    self.abort_worker(connection_id, routes, unavailable);
                 }
-                let (barrier_tx, barrier_rx) = if need_barriers {
-                    let (tx, rx) = oneshot::channel();
-                    (Some(tx), Some(rx))
-                } else {
-                    (None, None)
-                };
-                match worker.sender.try_send(RouteWorkBatch {
-                    pending,
-                    event_count,
-                    compression_threshold,
-                    barrier: barrier_tx,
-                }) {
-                    Ok(()) => {
-                        if let Some(rx) = barrier_rx {
-                            segment_barriers.push(rx);
-                        }
-                        if sealed.contains(&connection_id) {
-                            if let Some(closed_worker) = self.workers.remove(&connection_id) {
-                                self.finished_joins.push(closed_worker.join);
-                            }
-                        }
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                        worker
-                            .queued_events
-                            .fetch_sub(event_count, std::sync::atomic::Ordering::AcqRel);
-                        tracing::warn!(
-                            event = "world.outbound_queue_overflow",
-                            connection_id = connection_id.0,
-                            queued_batches = MAX_QUEUED_ROUTE_BATCHES,
-                        );
-                        self.abort_worker(connection_id, routes, &mut unavailable);
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                        worker
-                            .queued_events
-                            .fetch_sub(event_count, std::sync::atomic::Ordering::AcqRel);
-                        self.abort_worker(connection_id, routes, &mut unavailable);
-                    }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    worker
+                        .queued_events
+                        .fetch_sub(event_count, std::sync::atomic::Ordering::AcqRel);
+                    self.abort_worker(connection_id, routes, unavailable);
                 }
             }
-
-            let Some(outcome) = admin_barrier else {
-                break;
-            };
-            let prev_admin = self.last_admin_barrier.take();
-            let (done_tx, done_rx) = oneshot::channel();
-            self.last_admin_barrier = Some(done_rx);
-            let gateway = Arc::clone(gateway);
-            network.spawn(async move {
-                if let Some(prev) = prev_admin {
-                    let _ = prev.await;
-                }
-                for rx in segment_barriers {
-                    let _ = rx.await;
-                }
-                complete_admin_outcome(&gateway, outcome);
-                let _ = done_tx.send(());
-            });
         }
+        segment_barriers
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1076,8 +1112,8 @@ impl AsyncRouteDispatcher {
             drop(worker.sender);
             joins.push(worker.join);
         }
-        let last_admin = self.last_admin_barrier.take();
-        if joins.is_empty() && last_admin.is_none() {
+        joins.extend(std::mem::take(&mut self.pending_admin_barriers));
+        if joins.is_empty() {
             return;
         }
         let abort_handles: Vec<_> = joins
@@ -1086,9 +1122,6 @@ impl AsyncRouteDispatcher {
             .collect();
         let completed = network.block_on(async move {
             timeout(shutdown_timeout, async move {
-                if let Some(prev) = last_admin {
-                    let _ = prev.await;
-                }
                 for join in joins {
                     let _ = join.await;
                 }
@@ -1436,6 +1469,7 @@ pub(super) async fn dispatch_world_events(
         let mut admin_barrier = None;
         for event in events.by_ref() {
             match event {
+                WorldEvent::AdminBegin => {}
                 WorldEvent::Admin(outcome) => {
                     admin_barrier = Some(outcome);
                     break;

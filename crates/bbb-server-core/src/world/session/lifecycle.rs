@@ -1120,19 +1120,10 @@ impl ServerWorld {
         self.remove_player_inner(connection_id, true, &mut discarded);
     }
 
-    /// Number of staged returning-player joins whose off-thread reads have
-    /// completed and are ready to resume on the next tick.
-    pub fn ready_pending_join_count(&self) -> usize {
-        self.cold
-            .pending_joins
-            .iter()
-            .filter(|pending| {
-                let uuid = pending.profile.uuid;
-                !self.cold.pending_player_data_reads.contains(&uuid)
-                    && !self.cold.pending_player_stats_reads.contains(&uuid)
-                    && !self.cold.pending_player_advancements_reads.contains(&uuid)
-            })
-            .count()
+    /// Number of staged returning-player joins awaiting off-thread reads or
+    /// next-tick resumption.
+    pub fn pending_join_count(&self) -> usize {
+        self.cold.pending_joins.len()
     }
 
     /// Resumes staged returning-player joins whose off-thread reads on

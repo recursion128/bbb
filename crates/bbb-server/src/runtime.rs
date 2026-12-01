@@ -60,7 +60,7 @@ use route_dispatch::{
     AsyncRouteDispatcher, RouteDispatchEnv, Routes, OUTBOUND_ROUTE_DRAIN_TIMEOUT,
 };
 use save_io::SaveIo;
-use world_thread::WorldThread;
+use world_thread::{JoinAdmissionLimiter, WorldThread};
 
 #[derive(Debug, Error)]
 pub enum ServerRuntimeError {
@@ -486,11 +486,16 @@ impl ServerRuntime {
             &self.options,
             world_bootstrap
                 .as_ref()
-                .map(|(_, bootstrap)| bootstrap.level()),
+                .map(|(_, bootstrap, _)| bootstrap.level()),
+            world_bootstrap
+                .as_ref()
+                .and_then(|(_, bootstrap, created)| {
+                    (!*created).then_some(bootstrap.level().enabled_features().unwrap_or(&[]))
+                }),
             self.startup.plugins.content_registry(),
         )?;
         let persistence = world_bootstrap
-            .map(|(storage, bootstrap)| {
+            .map(|(storage, bootstrap, _)| {
                 let candidate =
                     bbb_server_core::world_creation::load_candidate_from_bootstrap_with_content_registry(
                         &storage,
@@ -615,10 +620,11 @@ impl ServerRuntime {
         let (stop_world, world_stop) = std::sync::mpsc::sync_channel(1);
         let (world_done_tx, mut world_done) = oneshot::channel();
         let initial_list_revisions = world.admin_list_revisions();
+        let join_limiter = Arc::new(JoinAdmissionLimiter::new());
         let world_thread = WorldThread {
             world,
             receiver: world_receiver,
-            deferred: Vec::new(),
+            join_limiter: Arc::clone(&join_limiter),
             commands: world_commands.clone(),
             routes: Arc::clone(&routes),
             route_dispatcher: AsyncRouteDispatcher::default(),
@@ -627,6 +633,7 @@ impl ServerRuntime {
             options: self.options.clone(),
             status: status_tx,
             published,
+            last_status_publish: std::time::Instant::now(),
             startup: self.startup.clone(),
             admission: admission_tx,
             admission_key: None,
@@ -772,6 +779,7 @@ impl ServerRuntime {
                             handle,
                             driver.with_live_config(status.clone()),
                             world_commands.clone(),
+                            Arc::clone(&join_limiter),
                             shutdown_rx.clone(),
                             ConnectionPermits {
                                 _connection: permit,
@@ -1256,11 +1264,16 @@ fn datapack_startup_options(
 fn load_datapack_startup(
     options: &ServerOptions,
     level: Option<&bbb_server_persistence::Java26LevelData>,
+    saved_enabled_features: Option<&[String]>,
     content_registry: &bbb_protocol::content_registry::ContentRegistry,
 ) -> Result<std::sync::Arc<DatapackStartup>, ServerRuntimeError> {
     let startup_options = datapack_startup_options(options, level);
-    let startup = DatapackStartup::load_with_content_registry(&startup_options, content_registry)
-        .map_err(|error| {
+    let startup = DatapackStartup::load_with_saved_features_and_content_registry(
+        &startup_options,
+        saved_enabled_features,
+        content_registry,
+    )
+    .map_err(|error| {
         tracing::error!(event = "world.datapacks_failed", %error);
         ServerRuntimeError::Datapacks(error)
     })?;
@@ -1283,7 +1296,7 @@ fn open_world_storage(
     path: &Path,
     options: &ServerOptions,
     content_registry: Arc<bbb_protocol::content_registry::ContentRegistry>,
-) -> Result<(Java26WorldStorage, Java26WorldBootstrap), ServerRuntimeError> {
+) -> Result<(Java26WorldStorage, Java26WorldBootstrap, bool), ServerRuntimeError> {
     let mut created = false;
     let loaded = (|| {
         let paths = WorldSavePaths::new(path)?;
@@ -1305,14 +1318,14 @@ fn open_world_storage(
             created = true;
         }
         let bootstrap = storage.load_bootstrap()?;
-        Ok::<_, SaveError>((storage, bootstrap))
+        Ok::<_, SaveError>((storage, bootstrap, created))
     })();
     match loaded {
-        Ok(pair) => {
+        Ok(triple) => {
             if created {
                 tracing::info!(event = "world.created", path = %path.display());
             }
-            Ok(pair)
+            Ok(triple)
         }
         Err(error) => {
             tracing::error!(event = "world.load_failed", path = %path.display(), %error);
@@ -1322,7 +1335,8 @@ fn open_world_storage(
 }
 
 /// The save this server would publish into an empty directory, from the
-/// `--level-type`, `--level-seed` and `--generate-structures` options.
+/// `--level-type`, `--level-seed`, `--generate-structures` and `--bonus-chest`
+/// options.
 ///
 /// The save carries no chunks and is uninitialized, so loading it finds the
 /// spawn (`MinecraftServer.setInitialSpawn`) and generates the terrain around it.
@@ -1347,6 +1361,7 @@ pub(crate) fn created_world(
     let world_options = Java26WorldOptions {
         seed: options.parsed_level_seed().unwrap_or_else(random_seed),
         generate_structures: options.generate_structures,
+        generate_bonus_chest: options.bonus_chest,
         preset: options.level_type,
         hardcore: options.hardcore,
     };
@@ -1440,15 +1455,18 @@ struct ConnectionPermits {
     _ip: IpConnectionPermit,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_connection(
     connection_id: ConnectionId,
     remote_address: SocketAddr,
     handle: ConnectionHandle,
     driver: ServerConnectionDriver,
     world_commands: WorldCommandSender,
+    join_limiter: Arc<JoinAdmissionLimiter>,
     mut shutdown: watch::Receiver<bool>,
     _permits: ConnectionPermits,
 ) -> ConnectionTaskResult {
+    let mut forward_shutdown = shutdown.clone();
     let forward = async {
         let mut in_play = false;
         while let Some(event) = handle.next_event().await {
@@ -1468,7 +1486,18 @@ async fn run_connection(
                     client_information,
                     ..
                 } => {
-                    in_play = true;
+                    let Some(join_token) = (if *forward_shutdown.borrow() {
+                        None
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = forward_shutdown.changed() => None,
+                            token = join_limiter.acquire() => token,
+                        }
+                    }) else {
+                        request_connection_close(&handle);
+                        break;
+                    };
                     tracing::info!(
                         event = "connection.play_ready",
                         connection_id = connection_id.0,
@@ -1476,7 +1505,7 @@ async fn run_connection(
                         player_name = %profile.name,
                         player_uuid = %profile.uuid,
                     );
-                    if let Err(error) = world_commands
+                    match world_commands
                         .send(WorldCommand::Join {
                             connection_id,
                             profile,
@@ -1493,13 +1522,19 @@ async fn run_connection(
                         })
                         .await
                     {
-                        tracing::warn!(
-                            event = "world.command_rejected",
-                            connection_id = connection_id.0,
-                            command = "join",
-                            %error,
-                        );
-                        request_connection_close(&handle);
+                        Ok(_) => {
+                            join_token.commit();
+                            in_play = true;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "world.command_rejected",
+                                connection_id = connection_id.0,
+                                command = "join",
+                                %error,
+                            );
+                            request_connection_close(&handle);
+                        }
                     }
                 }
                 ConnectionEvent::PhaseChanged { phase } => {

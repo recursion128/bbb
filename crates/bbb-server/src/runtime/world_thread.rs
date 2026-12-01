@@ -21,7 +21,7 @@ use bbb_server_core::admin::{
     AdminListRevisions, AdmissionSnapshot, PersistedSettings, ALLOWLIST_FILE, IP_BANS_FILE,
     OPERATORS_FILE, PLAYER_BANS_FILE,
 };
-use bbb_server_core::mailbox::{CommandEnvelope, WorldCommandReceiver, WorldCommandSender};
+use bbb_server_core::mailbox::{WorldCommandReceiver, WorldCommandSender};
 use bbb_server_core::world::{
     ReloadedDatapacks, SaveTrigger, ServerWorld, WorldCommand, WorldEvent, WorldRuntimeHooks,
 };
@@ -87,11 +87,133 @@ fn dirty_admin_files(
     dirty
 }
 
+struct JoinLimiterState {
+    closed: bool,
+    available: usize,
+    in_flight: usize,
+    target_budget: usize,
+}
+
+/// Per-tick token bucket throttling `WorldCommand::Join` admission before
+/// joins enter the global world mailbox sequence, so login bursts never defer
+/// unrelated online players or management commands and never hold mailbox
+/// reservations while waiting.
+///
+/// Tracks `in_flight` joins acquired after the previous tick's mailbox drain
+/// so `pending_joins + in_flight + available <= JOINS_PER_TICK` holds across
+/// ticks even when permits are consumed mid-tick or returning-player reads
+/// finish at the start of the next tick.
+pub(super) struct JoinAdmissionLimiter {
+    state: Mutex<JoinLimiterState>,
+    notify: tokio::sync::Notify,
+}
+
+pub(super) struct JoinAdmissionToken<'a> {
+    limiter: &'a JoinAdmissionLimiter,
+    committed: bool,
+}
+
+impl JoinAdmissionToken<'_> {
+    pub(super) fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for JoinAdmissionToken<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.limiter.release_unsent();
+        }
+    }
+}
+
+impl JoinAdmissionLimiter {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Mutex::new(JoinLimiterState {
+                closed: false,
+                available: JOINS_PER_TICK,
+                in_flight: 0,
+                target_budget: JOINS_PER_TICK,
+            }),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub(super) async fn acquire(&self) -> Option<JoinAdmissionToken<'_>> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register before inspecting the mutex so a concurrent refill or
+            // close cannot slip between the check and `.await`.
+            notified.as_mut().enable();
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if state.closed {
+                    return None;
+                }
+                if state.available > 0 {
+                    state.available -= 1;
+                    state.in_flight += 1;
+                    return Some(JoinAdmissionToken {
+                        limiter: self,
+                        committed: false,
+                    });
+                }
+            }
+            notified.await;
+        }
+    }
+
+    fn release_unsent(&self) {
+        let wake = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.in_flight = state.in_flight.saturating_sub(1);
+            if !state.closed && state.in_flight + state.available < state.target_budget {
+                state.available += 1;
+                true
+            } else {
+                false
+            }
+        };
+        if wake {
+            self.notify.notify_one();
+        }
+    }
+
+    pub(super) fn complete_tick(&self, drained_joins: usize, next_budget: usize) {
+        let wake = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.closed {
+                return;
+            }
+            let target = next_budget.min(JOINS_PER_TICK);
+            state.target_budget = target;
+            state.in_flight = state.in_flight.saturating_sub(drained_joins);
+            let next_available = target.saturating_sub(state.in_flight);
+            let grew = next_available > state.available;
+            state.available = next_available;
+            grew
+        };
+        if wake {
+            self.notify.notify_waiters();
+        }
+    }
+
+    pub(super) fn close(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.closed = true;
+            state.available = 0;
+        }
+        self.notify.notify_waiters();
+    }
+}
+
 pub(super) struct WorldThread {
     pub(super) world: ServerWorld,
     pub(super) receiver: WorldCommandReceiver,
-    /// Joins held for a later tick, retaining their mailbox budget.
-    pub(super) deferred: Vec<CommandEnvelope>,
+    pub(super) join_limiter: Arc<JoinAdmissionLimiter>,
     pub(super) commands: WorldCommandSender,
     pub(super) routes: Arc<Routes>,
     pub(super) route_dispatcher: AsyncRouteDispatcher,
@@ -101,6 +223,9 @@ pub(super) struct WorldThread {
     pub(super) status: watch::Sender<Arc<ServerConnectionConfig>>,
     /// What `status` was last built from.
     pub(super) published: StatusView,
+    /// When `status` was last refreshed, so a stable roster above 12 players
+    /// rotates its sample every 5 seconds (`MinecraftServer.java:203`, `:978`).
+    pub(super) last_status_publish: Instant,
     pub(super) startup: ConnectionStartup,
     /// The login check the connections read, republished when what it reads
     /// changes: the lists, the allowlist switch, the capacity or the count.
@@ -311,6 +436,7 @@ impl WorldThread {
         // A caller still waiting is told the answer is not coming rather than
         // being left to time out against a server that has stopped ticking.
         self.gateway.abandon_pending();
+        self.join_limiter.close();
         self.receiver.close();
         // The shutdown save can read a record of its own, and that one is
         // refused just the same.
@@ -608,22 +734,27 @@ impl WorldThread {
                 message = panic_report::panic_message(secondary.as_ref()),
             );
         }
+        self.join_limiter.close();
         self.receiver.close();
     }
 
     fn tick(&mut self) -> Result<TickRequests, ServerRuntimeError> {
         let mut events = self.poll_datapack_reload();
-        let mut commands = std::mem::take(&mut self.deferred);
-        commands.extend(self.receiver.drain());
+        let commands = self.receiver.drain();
+        let mut drained_joins = 0usize;
         for envelope in &commands {
-            if let WorldCommand::Disconnect { connection_id } = *envelope.command() {
-                self.world.cancel_pending_join(connection_id);
+            match *envelope.command() {
+                WorldCommand::Join { .. } => drained_joins += 1,
+                WorldCommand::Disconnect { connection_id } => {
+                    self.world.cancel_pending_join(connection_id);
+                }
+                _ => {}
             }
         }
-        let new_join_budget =
-            JOINS_PER_TICK.saturating_sub(self.world.ready_pending_join_count());
-        self.deferred = defer_join_burst(&mut commands, new_join_budget);
         let result = self.world.tick(commands);
+        let next_join_budget = JOINS_PER_TICK.saturating_sub(self.world.pending_join_count());
+        self.join_limiter
+            .complete_tick(drained_joins, next_join_budget);
         #[cfg(test)]
         if let Some(hook) = self.test_panic_hook.as_ref() {
             if hook
@@ -657,7 +788,7 @@ impl WorldThread {
                 }
             }
         }
-        self.publish_status(result.online_players, online_players);
+        self.publish_status(result.online_players, online_players, Instant::now());
         self.route_dispatcher.dispatch(
             events,
             super::RouteDispatchEnv {
@@ -683,7 +814,12 @@ impl WorldThread {
     /// Publishes the status the listener answers with before any of the
     /// tick's events leave, so a caller told its settings change applied
     /// already connects to the changed status.
-    fn publish_status(&mut self, online_players: Option<Vec<(Uuid, String)>>, online_count: usize) {
+    fn publish_status(
+        &mut self,
+        online_players: Option<Vec<(Uuid, String)>>,
+        online_count: usize,
+        now: Instant,
+    ) {
         let settings = self.world.admin_settings();
         let admission_key = Some((
             self.world.admin_list_revision(),
@@ -722,7 +858,12 @@ impl WorldThread {
             !Arc::ptr_eq(&current.registries, &registries.published_shared())
                 || !Arc::ptr_eq(&current.tags, &registries.published_tags_shared())
         };
-        if settings_changed || players_changed || current_status_changed {
+        let sample_expired = self.published.players.len() > StatusView::MAX_SAMPLE
+            && !self.published.hide_online_players
+            && now.saturating_duration_since(self.last_status_publish)
+                >= STATUS_SAMPLE_REFRESH_INTERVAL;
+        if settings_changed || players_changed || current_status_changed || sample_expired {
+            self.last_status_publish = now;
             self.status.send_replace(connection_config(
                 &self.published,
                 self.options.compression_threshold(),
@@ -824,33 +965,13 @@ impl WorldThread {
     }
 }
 
+/// `MinecraftServer.STATUS_EXPIRE_TIME_NANOS` (`MinecraftServer.java:203`,
+/// `:978`): rebuild the status player sample every five seconds.
+const STATUS_SAMPLE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
 /// The joins one tick admits; a login burst spreads over the following
 /// ticks instead of stalling one.
 const JOINS_PER_TICK: usize = 3;
-
-/// Splits off everything from the first join past `join_budget`, in
-/// arrival order, unless the tail carries the shutdown.
-fn defer_join_burst(
-    commands: &mut Vec<CommandEnvelope>,
-    join_budget: usize,
-) -> Vec<CommandEnvelope> {
-    let Some(cut) = commands
-        .iter()
-        .enumerate()
-        .filter(|(_, envelope)| matches!(envelope.command(), WorldCommand::Join { .. }))
-        .nth(join_budget)
-        .map(|(index, _)| index)
-    else {
-        return Vec::new();
-    };
-    if commands[cut..]
-        .iter()
-        .any(|envelope| matches!(envelope.command(), WorldCommand::Shutdown))
-    {
-        return Vec::new();
-    }
-    commands.split_off(cut)
-}
 
 /// The columns one tick's unload save writes; a mass logout unloads its
 /// area over the following ticks instead of in one.
@@ -1039,5 +1160,154 @@ mod tests {
             events.as_slice(),
             &[("server.panicked".to_string(), "boom in tick".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn join_limiter_throttles_bursts_without_delaying_online_or_admin_commands() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use bbb_protocol::packets::{ClientInformation, GameProfile};
+        use bbb_server_core::admin::{AdminEnvelope, AdminRequest, AdminScope};
+        use bbb_server_core::connection::ConnectionId;
+        use bbb_server_core::mailbox::{world_command_mailbox, WorldMailboxLimits};
+        use bbb_server_core::world::{JoinContext, ServerWorld, ServerWorldConfig, WorldCommand};
+
+        let limiter = Arc::new(super::JoinAdmissionLimiter::new());
+        let (sender, receiver) = world_command_mailbox(WorldMailboxLimits::default()).unwrap();
+        let mut world = ServerWorld::new(ServerWorldConfig::default()).unwrap();
+
+        let mut join_tasks = Vec::new();
+        for id in 1..=6_u64 {
+            let limiter = Arc::clone(&limiter);
+            let sender = sender.clone();
+            join_tasks.push(tokio::spawn(async move {
+                let token = limiter.acquire().await.expect("limiter stays open");
+                sender
+                    .send(WorldCommand::Join {
+                        connection_id: ConnectionId(id),
+                        profile: GameProfile {
+                            uuid: uuid::Uuid::from_u128(id as u128),
+                            name: format!("p{id}"),
+                            properties: Vec::new(),
+                        },
+                        client_information: ClientInformation::default(),
+                        context: JoinContext::default(),
+                    })
+                    .await
+                    .unwrap();
+                token.commit();
+                sender
+                    .send(WorldCommand::PlayPacket {
+                        connection_id: ConnectionId(id),
+                        packet_id: 1,
+                        payload: vec![id as u8],
+                    })
+                    .await
+                    .unwrap();
+            }));
+        }
+
+        // Simulate tick 1 draining 0 joins while 3 joins acquire permits mid-tick
+        // (joins #4..#6 remain throttled).
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while join_tasks.iter().filter(|task| task.is_finished()).count() < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            join_tasks.iter().filter(|task| task.is_finished()).count(),
+            3
+        );
+
+        // End of tick 1 drained 0 joins: refill must account for the 3 in-flight
+        // joins already in the mailbox and MUST NOT admit joins #4..#6.
+        limiter.complete_tick(0, super::JOINS_PER_TICK);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            join_tasks.iter().filter(|task| task.is_finished()).count(),
+            3
+        );
+
+        // Unrelated online player packet and admin request enter and execute on tick 2
+        // alongside the 3 admitted joins without being delayed.
+        sender
+            .try_send(WorldCommand::PlayPacket {
+                connection_id: ConnectionId(99),
+                packet_id: 2,
+                payload: vec![2],
+            })
+            .unwrap();
+        sender
+            .try_send(WorldCommand::Admin {
+                envelope: AdminEnvelope {
+                    operation_id: 7,
+                    request_id: "r7".to_string(),
+                    principal: "op".to_string(),
+                    scope: AdminScope::Read,
+                    deadline_tick: 100,
+                    now: 0,
+                },
+                request: AdminRequest::Diagnostics,
+            })
+            .unwrap();
+
+        let tick2_commands = receiver.drain();
+        let tick2_joins = tick2_commands
+            .iter()
+            .filter(|env| matches!(env.command(), WorldCommand::Join { .. }))
+            .count();
+        assert_eq!(tick2_joins, 3);
+        assert_eq!(tick2_commands.len(), 8); // 3*(Join + PlayPacket) + online PlayPacket + Admin
+        let tick2 = world.tick(tick2_commands);
+        assert_eq!(tick2.online_player_count, 3);
+        assert!(tick2
+            .events
+            .iter()
+            .any(|event| matches!(event, bbb_server_core::world::WorldEvent::Admin(_))));
+
+        // Reserve 2 slots for staged returning-player joins: only 1 of the remaining 3
+        // joins is admitted for tick 3.
+        limiter.complete_tick(tick2_joins, super::JOINS_PER_TICK - 2);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while join_tasks.iter().filter(|task| task.is_finished()).count() < 4 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            join_tasks.iter().filter(|task| task.is_finished()).count(),
+            4
+        );
+
+        let tick3_commands = receiver.drain();
+        let tick3_joins = tick3_commands
+            .iter()
+            .filter(|env| matches!(env.command(), WorldCommand::Join { .. }))
+            .count();
+        assert_eq!(tick3_joins, 1);
+        let tick3 = world.tick(tick3_commands);
+        assert_eq!(tick3.online_player_count, 4);
+
+        // Once returning-player joins finish, full budget admits the remaining 2 joins.
+        limiter.complete_tick(tick3_joins, super::JOINS_PER_TICK);
+        for task in join_tasks {
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let tick4_commands = receiver.drain();
+        let tick4_joins = tick4_commands
+            .iter()
+            .filter(|env| matches!(env.command(), WorldCommand::Join { .. }))
+            .count();
+        assert_eq!(tick4_joins, 2);
+        let tick4 = world.tick(tick4_commands);
+        assert_eq!(tick4.online_player_count, 6);
     }
 }

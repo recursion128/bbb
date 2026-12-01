@@ -57,6 +57,7 @@ async fn a_closed_driver_drains_accepted_input_before_disconnect_despite_world_b
             handle,
             driver,
             sender,
+            Arc::new(JoinAdmissionLimiter::new()),
             shutdown,
             super::ConnectionPermits {
                 _connection: permit,
@@ -656,6 +657,7 @@ fn ephemeral_datapack_startup_loads_the_builtin_vanilla_surface() {
     let startup = load_datapack_startup(
         &options,
         None,
+        None,
         bbb_protocol::content_registry::ContentRegistry::vanilla(),
     )
     .unwrap();
@@ -669,6 +671,7 @@ fn safe_mode_forces_the_vanilla_only_selection() {
     let options = ServerOptions::try_parse_from(["bbb-server", "--safe-mode"]).unwrap();
     let startup = load_datapack_startup(
         &options,
+        None,
         None,
         bbb_protocol::content_registry::ContentRegistry::vanilla(),
     )
@@ -703,15 +706,17 @@ fn saved_pack_selection_builds_custom_level_geometry_before_deep_open() {
         .unwrap();
     storage.close().unwrap();
 
-    let (storage, bootstrap) = open_world_storage(
+    let (storage, bootstrap, created) = open_world_storage(
         &root,
         &options,
         Arc::clone(bbb_protocol::content_registry::ContentRegistry::vanilla()),
     )
     .unwrap();
+    assert!(!created);
     let startup = load_datapack_startup(
         &options,
         Some(bootstrap.level()),
+        Some(bootstrap.level().enabled_features().unwrap_or(&[])),
         bbb_protocol::content_registry::ContentRegistry::vanilla(),
     )
     .unwrap();
@@ -1032,7 +1037,7 @@ fn the_hardcore_option_creates_a_hardcore_world_only() {
             arguments.push("--hardcore");
         }
         let options = ServerOptions::try_parse_from(arguments).unwrap();
-        let (storage, bootstrap) = open_world_storage(
+        let (storage, bootstrap, _created) = open_world_storage(
             &root,
             &options,
             Arc::clone(bbb_protocol::content_registry::ContentRegistry::vanilla()),
@@ -1184,4 +1189,216 @@ fn connection_config_advertises_startup_enabled_features() {
             "minecraft:vanilla".to_string(),
         ]
     );
+}
+
+#[tokio::test]
+async fn congested_game_route_does_not_stall_unrelated_admin_outcomes() {
+    let (runtime, config) = route_test_runtime().await;
+    let limits = route_limits(1, 1024);
+    let (_client, route, _driver) = accept_unpolled_route(&runtime, &config, limits).await;
+    // Fill connection 1's mailbox so any further send blocks until drain_timeout.
+    route.try_send(ConnectionCommand::Close).unwrap();
+    let routes = Arc::new(Mutex::new(BTreeMap::from([(ConnectionId(1), route)])));
+    let (gateway, _receiver) = test_gateway();
+
+    let read_call = gateway
+        .submit(AdminCall {
+            principal: "loopback".to_string(),
+            scope: AdminScope::Read,
+            request_id: "read-1".to_string(),
+            request: AdminRequest::Diagnostics,
+        })
+        .unwrap();
+    let targeted_write = gateway
+        .submit(AdminCall {
+            principal: "loopback".to_string(),
+            scope: AdminScope::Manage,
+            request_id: "write-1".to_string(),
+            request: AdminRequest::AllowlistClear,
+        })
+        .unwrap();
+    let second_read = gateway
+        .submit(AdminCall {
+            principal: "loopback".to_string(),
+            scope: AdminScope::Read,
+            request_id: "read-2".to_string(),
+            request: AdminRequest::Diagnostics,
+        })
+        .unwrap();
+
+    let mut dispatcher = AsyncRouteDispatcher::default();
+    let mut requests = TickRequests::default();
+    dispatcher.dispatch(
+        vec![
+            // Unrelated congested gameplay packet for connection 1.
+            WorldEvent::Send {
+                connection_id: ConnectionId(1),
+                packet: ClientboundPlayPacket::ChunkBatchStart,
+            },
+            // Read-only MCP call with zero outbound effects must finish immediately.
+            WorldEvent::AdminBegin,
+            WorldEvent::Admin(admin_outcome(read_call.operation_id)),
+            // Admin write that targets congested connection 1.
+            WorldEvent::AdminBegin,
+            WorldEvent::Send {
+                connection_id: ConnectionId(1),
+                packet: ClientboundPlayPacket::ChunkBatchStart,
+            },
+            WorldEvent::Admin(admin_outcome(targeted_write.operation_id)),
+            // Subsequent unrelated MCP read must NOT chain behind the stalled write.
+            WorldEvent::AdminBegin,
+            WorldEvent::Admin(admin_outcome(second_read.operation_id)),
+        ],
+        RouteDispatchEnv {
+            routes: &routes,
+            compression_threshold: config.compression_threshold,
+            content_registry: bbb_protocol::content_registry::ContentRegistry::vanilla(),
+            gateway: &gateway,
+            network: &tokio::runtime::Handle::current(),
+            drain_timeout: Duration::from_secs(2),
+        },
+        &mut requests,
+    );
+
+    let first_reply = tokio::time::timeout(Duration::from_millis(100), read_call.answer)
+        .await
+        .expect("unrelated MCP read must not stall on congested client")
+        .unwrap();
+    assert_eq!(first_reply.operation_id, read_call.operation_id);
+
+    let second_reply = tokio::time::timeout(Duration::from_millis(100), second_read.answer)
+        .await
+        .expect("later unrelated MCP read must not chain behind stalled admin barrier")
+        .unwrap();
+    assert_eq!(second_reply.operation_id, second_read.operation_id);
+
+    // Cleanly drop dispatcher workers without waiting 2s.
+    routes.lock().unwrap().clear();
+    drop(dispatcher);
+}
+
+#[test]
+fn bonus_chest_flag_writes_world_gen_settings_and_places_starter_chest_on_initial_spawn() {
+    let root = std::env::temp_dir().join(format!(
+        "bbb-server-bonus-chest-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let options = ServerOptions::try_parse_from([
+        "bbb-server",
+        "--bind",
+        "127.0.0.1:0",
+        "--no-mcp",
+        "--level-type",
+        "flat",
+        "--bonus-chest",
+    ])
+    .unwrap();
+    let created = created_world(&root, &options).unwrap();
+    let paths = WorldSavePaths::new(&root).unwrap();
+    let storage = Java26WorldStorage::open(paths, WorldSaveLimits::default()).unwrap();
+    storage
+        .create_world(&created, RegionCompression::Zlib, 1)
+        .unwrap();
+    let bootstrap = storage.load_bootstrap().unwrap();
+    assert!(bootstrap.world_gen_settings().generate_bonus_chest);
+
+    let datapacks = Arc::new(
+        DatapackStartup::load(&DatapackStartupOptions {
+            datapacks_dir: None,
+            saved_data_packs: None,
+            safe_mode: false,
+            limits: DatapackLoadLimits::default(),
+        })
+        .unwrap(),
+    );
+    let candidate = bbb_server_core::world_creation::load_candidate_from_bootstrap(
+        &storage,
+        bootstrap,
+        &datapacks.registries,
+    )
+    .unwrap();
+    let mut world = ServerWorld::restore(
+        ServerWorldConfig {
+            datapacks: Some(datapacks),
+            ..ServerWorldConfig::default()
+        },
+        &candidate,
+    )
+    .unwrap();
+
+    // Query initial spawn and verify a bonus chest was placed in the spawn chunk.
+    let (sender, receiver) =
+        bbb_server_core::mailbox::world_command_mailbox(Default::default()).unwrap();
+    sender
+        .try_send(bbb_server_core::world::WorldCommand::Admin {
+            envelope: bbb_server_core::admin::AdminEnvelope {
+                operation_id: 1,
+                request_id: "info".to_string(),
+                principal: "test".to_string(),
+                scope: AdminScope::Read,
+                deadline_tick: 10,
+                now: 0,
+            },
+            request: AdminRequest::WorldInfo,
+        })
+        .unwrap();
+    let info_tick = world.tick(receiver.drain());
+    let spawn = info_tick
+        .events
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::Admin(outcome) => match outcome.result {
+                Ok(AdminResult::WorldInfo(info)) => Some(info.spawn.position),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("WorldInfo outcome");
+
+    let min_x = (spawn.x >> 4) << 4;
+    let min_z = (spawn.z >> 4) << 4;
+    let mut positions = Vec::with_capacity(256);
+    for x in min_x..min_x + 16 {
+        for z in min_z..min_z + 16 {
+            positions.push(bbb_protocol::packets::BlockPos { x, y: spawn.y, z });
+        }
+    }
+    sender
+        .try_send(bbb_server_core::world::WorldCommand::Admin {
+            envelope: bbb_server_core::admin::AdminEnvelope {
+                operation_id: 2,
+                request_id: "blocks".to_string(),
+                principal: "test".to_string(),
+                scope: AdminScope::Read,
+                deadline_tick: 10,
+                now: 0,
+            },
+            request: AdminRequest::WorldBlocks {
+                dimension: "minecraft:overworld".to_string(),
+                positions,
+            },
+        })
+        .unwrap();
+    let blocks_tick = world.tick(receiver.drain());
+    let found_chest = blocks_tick.events.into_iter().any(|event| match event {
+        WorldEvent::Admin(outcome) => match outcome.result {
+            Ok(AdminResult::WorldBlocks(report)) => report.blocks.iter().any(|block| {
+                block
+                    .state
+                    .as_ref()
+                    .is_some_and(|identity| identity.name == "minecraft:chest")
+            }),
+            _ => false,
+        },
+        _ => false,
+    });
+    assert!(
+        found_chest,
+        "expected starter bonus chest near initial spawn {spawn:?}"
+    );
+    storage.close().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
 }

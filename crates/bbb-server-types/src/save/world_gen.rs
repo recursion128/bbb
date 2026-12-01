@@ -287,6 +287,8 @@ impl Java26WorldPreset {
 pub struct Java26WorldOptions {
     pub seed: i64,
     pub generate_structures: bool,
+    /// `WorldOptions.generateBonusChest` (`Main.java:72`, `:249`).
+    pub generate_bonus_chest: bool,
     pub preset: Java26WorldPreset,
     /// `LevelSettings.DifficultySettings.hardcore` (`Main.java:245`).
     pub hardcore: bool,

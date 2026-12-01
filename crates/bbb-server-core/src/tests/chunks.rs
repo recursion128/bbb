@@ -347,6 +347,7 @@ fn chunk_batch_packet_kinds(tick: &TickResult) -> Vec<&'static str> {
                 _ => None,
             },
             WorldEvent::Close { .. }
+            | WorldEvent::AdminBegin
             | WorldEvent::Admin(_)
             | WorldEvent::SaveRequested { .. }
             | WorldEvent::ReloadRequested { .. }

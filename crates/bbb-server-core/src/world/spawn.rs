@@ -246,7 +246,7 @@ impl ServerWorld {
     /// `MinecraftServer.setInitialSpawn` (`MinecraftServer.java:480-532`) for a
     /// level that was never initialized: start from the climate spawn target,
     /// then take the first valid column of the 11x11-chunk spiral around it.
-    pub(super) fn set_initial_spawn(&mut self) -> SaveResult<()> {
+    pub(super) fn set_initial_spawn(&mut self, spawn_bonus_chest: bool) -> SaveResult<()> {
         let dimension =
             super::LevelId::from(bbb_server_types::save::Java26BuiltinDimension::Overworld);
         let (origin, has_ceiling, generator_spawn_height) = {
@@ -307,6 +307,22 @@ impl ServerWorld {
                 x_rot: 0.0,
             },
         };
+        // `MinecraftServer.setInitialSpawn` (`MinecraftServer.java:523-528`):
+        // place the configured `minecraft:bonus_chest` feature at initial spawn.
+        if spawn_bonus_chest {
+            let chunk = (spawn.x.div_euclid(16), spawn.z.div_euclid(16));
+            self.install_full_chunks_by_key(
+                &dimension,
+                &[
+                    chunk,
+                    (chunk.0 - 1, chunk.1),
+                    (chunk.0 + 1, chunk.1),
+                    (chunk.0, chunk.1 - 1),
+                    (chunk.0, chunk.1 + 1),
+                ],
+            )?;
+            let _ = self.place_live_configured_feature(dimension, "minecraft:bonus_chest", spawn);
+        }
         Ok(())
     }
 
