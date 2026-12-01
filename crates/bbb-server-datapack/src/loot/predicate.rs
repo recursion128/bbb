@@ -925,6 +925,19 @@ pub enum PropertyMatcher {
         min: Option<JavaString>,
         max: Option<JavaString>,
     },
+    /// Exact matcher for `bbb_state_offset` bound to a registered multistate
+    /// custom block's `state_count` at decode time.
+    ModOffsetExact {
+        value: JavaString,
+        state_count: u16,
+    },
+    /// Ranged matcher for `bbb_state_offset` bound to a registered multistate
+    /// custom block's `state_count` at decode time.
+    ModOffsetRanged {
+        min: Option<JavaString>,
+        max: Option<JavaString>,
+        state_count: u16,
+    },
 }
 
 impl StatePropertiesPredicate {
@@ -947,6 +960,34 @@ impl StatePropertiesPredicate {
             })
             .collect::<Result<_>>()
             .map(Self)
+    }
+
+    pub(crate) fn set_mod_state_count(&mut self, state_count: u16) {
+        for (name, matcher) in &mut self.0 {
+            if name == bbb_server_types::block_state_parse::MOD_STATE_OFFSET_PROPERTY {
+                let replacement = match std::mem::replace(
+                    matcher,
+                    PropertyMatcher::Ranged {
+                        min: None,
+                        max: None,
+                    },
+                ) {
+                    PropertyMatcher::Exact(value)
+                    | PropertyMatcher::ModOffsetExact { value, .. } => {
+                        PropertyMatcher::ModOffsetExact { value, state_count }
+                    }
+                    PropertyMatcher::Ranged { min, max }
+                    | PropertyMatcher::ModOffsetRanged { min, max, .. } => {
+                        PropertyMatcher::ModOffsetRanged {
+                            min,
+                            max,
+                            state_count,
+                        }
+                    }
+                };
+                *matcher = replacement;
+            }
+        }
     }
 }
 

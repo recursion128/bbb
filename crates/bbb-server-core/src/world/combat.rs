@@ -65,6 +65,7 @@ mod item_references;
 mod pick_block;
 mod player_damage_reduction;
 mod player_death;
+mod player_hurt;
 mod player_melee;
 mod player_weapon;
 mod post_attack;
@@ -597,7 +598,7 @@ impl ServerWorld {
             },
             failure: None,
         };
-        let outcome = bbb_server_datapack::damage::hurt_player_with_hooks(
+        let outcome = player_hurt::hurt_player_with_hooks(
             hurt_target,
             source,
             causing_living_non_player,

@@ -186,6 +186,11 @@ pub fn load_function_library(
                 continue;
             };
             let Some(bytes) = resources.read(namespace, path) else {
+                warnings.push(FunctionLoadWarning {
+                    element_id,
+                    pack: pack_id.to_string(),
+                    message: format!("failed to read resource data/{namespace}/{path}"),
+                });
                 continue;
             };
             if bytes.len() > limits.max_element_bytes {

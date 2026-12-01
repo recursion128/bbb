@@ -11,11 +11,12 @@ use bbb_protocol::attribute_types::{
 };
 use bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID;
 use bbb_protocol::equipment_slots::EquipmentSlot;
-use bbb_server_datapack::damage::{DamageTypeFacts, PlayerHurtHooks};
+use bbb_server_datapack::damage::DamageTypeFacts;
 use bbb_server_types::item_stack::RuntimeItemStack;
 use bbb_server_types::stats::custom_stat;
 
 use super::enchanted_damage::{EnchantedDamageSource, SourceEntity};
+use super::player_hurt::PlayerHurtHooks;
 use super::player_melee::MeleeTarget;
 use super::{decidecimal_damage, DAMAGE_STATISTIC_LIMIT};
 use crate::world::{ServerWorld, WorldEvent};

@@ -6,8 +6,10 @@ use bbb_protocol::data_component_types::{
     VANILLA_DATA_COMPONENT_FIREWORKS_TYPE_ID, VANILLA_DATA_COMPONENT_FIREWORK_EXPLOSION_TYPE_ID,
     VANILLA_DATA_COMPONENT_MAX_DAMAGE_TYPE_ID, VANILLA_DATA_COMPONENT_POTION_CONTENTS_TYPE_ID,
     VANILLA_DATA_COMPONENT_POT_DECORATIONS_TYPE_ID,
+    VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID,
 };
 use bbb_protocol::item_component_value_types::FireworkExplosionShapeSummary;
+use bbb_protocol::item_types::VANILLA_ITEM_ENCHANTED_BOOK_ID;
 use bbb_protocol::packets::{
     DataComponentPatchSummary, FireworkExplosionSummary, ItemEnchantmentSummary, ItemStackSummary,
     WrittenBookContentSummary,
@@ -927,7 +929,10 @@ impl RepairItemRecipe {
             patch.damage = Some(damage);
         }
         let mut curses: Vec<ItemEnchantmentSummary> = Vec::new();
-        for enchantment in enchantments(first).iter().chain(enchantments(second)) {
+        for enchantment in enchantments_for_crafting(first)
+            .iter()
+            .chain(enchantments_for_crafting(second))
+        {
             if !tags.is_curse_enchantment(enchantment.holder_id) {
                 continue;
             }
@@ -940,8 +945,13 @@ impl RepairItemRecipe {
             }
         }
         if !curses.is_empty() {
-            put_patch_entry(patch, VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID);
-            patch.enchantments = curses;
+            if item_id == VANILLA_ITEM_ENCHANTED_BOOK_ID {
+                put_patch_entry(patch, VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID);
+                patch.stored_enchantments = curses;
+            } else {
+                put_patch_entry(patch, VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID);
+                patch.enchantments = curses;
+            }
         }
         result
     }
@@ -982,15 +992,26 @@ fn damage_value(stack: &ItemStackSummary) -> i32 {
     .clamp(0, max_damage(stack).max(0))
 }
 
-/// `EnchantmentHelper.getEnchantmentsForCrafting` for a damageable item; every
-/// 26.1 prototype default for `ENCHANTMENTS` is empty.
-fn enchantments(stack: &ItemStackSummary) -> &[ItemEnchantmentSummary] {
-    match patch_declares(
-        &stack.component_patch,
-        VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID,
-    ) {
-        Some(true) => &stack.component_patch.enchantments,
-        _ => &[],
+/// `EnchantmentHelper.getEnchantmentsForCrafting` (`EnchantmentHelper.java:77-83`):
+/// enchanted books store crafting enchantments in `STORED_ENCHANTMENTS`;
+/// every 26.1 prototype default for both components is empty.
+fn enchantments_for_crafting(stack: &ItemStackSummary) -> &[ItemEnchantmentSummary] {
+    if stack.item_id == Some(VANILLA_ITEM_ENCHANTED_BOOK_ID) {
+        match patch_declares(
+            &stack.component_patch,
+            VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID,
+        ) {
+            Some(true) => &stack.component_patch.stored_enchantments,
+            _ => &[],
+        }
+    } else {
+        match patch_declares(
+            &stack.component_patch,
+            VANILLA_DATA_COMPONENT_ENCHANTMENTS_TYPE_ID,
+        ) {
+            Some(true) => &stack.component_patch.enchantments,
+            _ => &[],
+        }
     }
 }
 

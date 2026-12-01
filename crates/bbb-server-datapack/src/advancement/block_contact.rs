@@ -55,7 +55,7 @@ pub(super) fn parse_block_contact_condition_with_content_registry(
             Ok(block)
         })
         .transpose()?;
-    let state = field("state")
+    let mut state = field("state")
         .map(|value| {
             let canonical = canonical_state_properties_predicate_from_source(
                 V::Json(value),
@@ -66,7 +66,7 @@ pub(super) fn parse_block_contact_condition_with_content_registry(
                 .map_err(|error| decode_error(error.to_string()))
         })
         .transpose()?;
-    if let (Some(block), Some(properties)) = (&block, &state) {
+    if let (Some(block), Some(properties)) = (&block, state.as_mut()) {
         let mod_spec = vanilla_block_type_for_resource_id(block)
             .is_none()
             .then(|| content_registry.block_by_resource_id(block))
@@ -87,6 +87,11 @@ pub(super) fn parse_block_contact_condition_with_content_registry(
                 return Err(decode_error(format!(
                     "block {block} has no property {name}"
                 )));
+            }
+        }
+        if let Some(spec) = mod_spec {
+            if spec.state_count > 1 {
+                properties.set_mod_state_count(spec.state_count);
             }
         }
     }

@@ -483,7 +483,13 @@ fn flat_stems_regenerate_the_column_the_runtime_serves_for_each_builtin_shape() 
             "{name}"
         );
 
-        let source = FlatLevelSource::from_level_stem(&stem, None, &path).unwrap();
+        let source = FlatLevelSource::from_level_stem(
+            &stem,
+            None,
+            bbb_protocol::content_registry::ContentRegistry::vanilla(),
+            &path,
+        )
+        .unwrap();
         assert_eq!(
             (source.min_y(), source.height()),
             (shape.min_y, shape.height)
@@ -526,4 +532,69 @@ fn the_air_predicate_resolves_to_the_three_generated_air_blocks() {
         let state = vanilla_block_default_state_id(block.id).expect("a built-in block");
         assert!(!block_state_is_air(state), "{resource_id} is not air");
     }
+}
+
+#[test]
+fn flat_layers_resolve_registered_custom_blocks_before_air_fallback() {
+    use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:floor".to_string(),
+        state_count: 2,
+        light_emission: 0,
+        destroy_speed: 2.0,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    let registry = builder.freeze_for_session().unwrap();
+    let custom = registry.block_by_resource_id("modtest:floor").unwrap();
+    let raw = NbtSummaryValue::Compound(vec![NbtSummaryEntry {
+        name: "layers".into(),
+        value: NbtSummaryValue::List(vec![
+            NbtSummaryValue::Compound(vec![
+                NbtSummaryEntry {
+                    name: "block".into(),
+                    value: NbtSummaryValue::string("modtest:floor"),
+                },
+                NbtSummaryEntry {
+                    name: "height".into(),
+                    value: NbtSummaryValue::Int(2),
+                },
+            ]),
+            NbtSummaryValue::Compound(vec![
+                NbtSummaryEntry {
+                    name: "block".into(),
+                    value: NbtSummaryValue::string("modtest:unknown"),
+                },
+                NbtSummaryEntry {
+                    name: "height".into(),
+                    value: NbtSummaryValue::Int(1),
+                },
+            ]),
+        ]),
+    }]);
+
+    let settings = FlatLevelGeneratorSettings::parse_with_content_registry(&raw, &registry, PATH)
+        .expect("custom flat settings parse");
+    assert_eq!(settings.layers_info()[0].block(), "modtest:floor");
+    assert_eq!(
+        settings.layers_info()[0].block_state_id(),
+        custom.first_state_id
+    );
+    assert_eq!(settings.layers_info()[1].block(), "minecraft:air");
+    assert!(!settings.is_void_gen());
+
+    let source = FlatLevelSource::new(settings, 0, 64).unwrap();
+    let generated = source.generate_chunk_with_biome_registry(0, 0, 0, 1);
+    assert_eq!(
+        generated.column().get_block_state(0, 0, 0),
+        Some(custom.first_state_id)
+    );
+    assert_eq!(
+        generated.column().get_block_state(0, 1, 0),
+        Some(custom.first_state_id)
+    );
+    assert_eq!(generated.ocean_floor_wg(), 2);
+    assert_eq!(generated.world_surface_wg(), 2);
 }

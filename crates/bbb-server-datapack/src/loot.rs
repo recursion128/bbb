@@ -514,6 +514,12 @@ pub fn load_loot_registries(
                     continue;
                 };
                 let Some(bytes) = resources.read(namespace, path) else {
+                    result.warnings.push(LootLoadWarning {
+                        registry_id: registry_id.to_string(),
+                        element_id: Some(element_id),
+                        pack: pack_id.to_string(),
+                        message: format!("failed to read resource data/{namespace}/{path}"),
+                    });
                     continue;
                 };
                 let warning = |message| LootLoadWarning {

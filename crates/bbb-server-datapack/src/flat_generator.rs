@@ -4,6 +4,7 @@
 use bbb_protocol::{
     block_state_types::vanilla_block_default_state_id,
     block_types::{vanilla_block_type, vanilla_block_type_for_resource_id, VANILLA_BLOCK_AIR_ID},
+    content_registry::ContentRegistry,
     heightmap_types::{
         VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID,
         VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
@@ -11,6 +12,7 @@ use bbb_protocol::{
     NbtSummaryValue,
 };
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::dimension_type::{builtin_dimension_type_shape, dimension_type_shape};
@@ -18,7 +20,8 @@ use crate::dynamic_registry::DatapackGeneration;
 use bbb_registry_codec::registry_codec::DimensionTypeScalars;
 use bbb_server_types::chunk_data::ChunkColumn;
 use bbb_server_types::fluid::{
-    block_state_blocks_motion, block_state_fluid_state, block_state_is_air,
+    block_state_blocks_motion, block_state_blocks_motion_with_registry, block_state_fluid_state,
+    block_state_is_air,
 };
 use bbb_server_types::save::{Java26LevelKey, Java26LevelStem, SaveResult};
 use bbb_server_types::schema_support::{bool_or, field, int_or, invalid_schema, list_or_empty};
@@ -47,8 +50,9 @@ const SECTION_HEIGHT: i32 = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlatLayerInfo {
     height: i32,
-    block: &'static str,
+    block: Cow<'static, str>,
     block_state_id: i32,
+    blocks_motion: bool,
 }
 
 impl FlatLayerInfo {
@@ -59,9 +63,9 @@ impl FlatLayerInfo {
     }
 
     /// The resource id of the block this layer resolved to, which is
-    /// `minecraft:air` whenever the declared id is not a built-in block.
-    pub const fn block(&self) -> &'static str {
-        self.block
+    /// `minecraft:air` whenever the declared id is unknown.
+    pub fn block(&self) -> &str {
+        self.block.as_ref()
     }
 
     /// `FlatLayerInfo.getBlockState` (`FlatLayerInfo.java:29-31`) as a global
@@ -70,24 +74,52 @@ impl FlatLayerInfo {
         self.block_state_id
     }
 
-    fn parse(value: &NbtSummaryValue) -> Option<Self> {
+    fn parse_with_content_registry(
+        value: &NbtSummaryValue,
+        content_registry: &ContentRegistry,
+    ) -> Option<Self> {
         let NbtSummaryValue::Compound(fields) = value else {
             return None;
         };
         let height = int_or(fields, "height", 0).clamp(0, DimensionTypeScalars::Y_SIZE);
-        let block_type_id = match field(fields, "block") {
+        let normalized_id = match field(fields, "block") {
             Some(NbtSummaryValue::String(id)) => id
                 .try_to_string()
                 .ok()
-                .and_then(|raw| bbb_protocol::normalize_resource_location(raw).ok())
-                .and_then(|id| vanilla_block_type_for_resource_id(&id)),
+                .and_then(|raw| bbb_protocol::normalize_resource_location(raw).ok()),
             _ => None,
+        };
+        // `FlatLayerInfo.CODEC` (`FlatLayerInfo.java:15`) resolves the block registry
+        // before falling back to `Blocks.AIR`.
+        if let Some(id) = normalized_id.as_deref() {
+            if let Some(entry) = vanilla_block_type_for_resource_id(id) {
+                let block_state_id = vanilla_block_default_state_id(entry.id)?;
+                return Some(Self {
+                    height,
+                    block: Cow::Borrowed(entry.resource_id),
+                    block_state_id,
+                    blocks_motion: block_state_blocks_motion(block_state_id),
+                });
+            }
+            if let Some(custom) = content_registry.block_by_resource_id(id) {
+                let block_state_id = custom.first_state_id;
+                return Some(Self {
+                    height,
+                    block: Cow::Owned(custom.resource_id().to_owned()),
+                    block_state_id,
+                    blocks_motion: block_state_blocks_motion_with_registry(
+                        block_state_id,
+                        content_registry,
+                    ),
+                });
+            }
         }
-        .map_or(VANILLA_BLOCK_AIR_ID, |entry| entry.id);
+        let block_state_id = vanilla_block_default_state_id(VANILLA_BLOCK_AIR_ID)?;
         Some(Self {
             height,
-            block: vanilla_block_type(block_type_id)?.resource_id,
-            block_state_id: vanilla_block_default_state_id(block_type_id)?,
+            block: Cow::Borrowed(vanilla_block_type(VANILLA_BLOCK_AIR_ID)?.resource_id),
+            block_state_id,
+            blocks_motion: block_state_blocks_motion(block_state_id),
         })
     }
 }
@@ -114,22 +146,40 @@ pub struct FlatLevelGeneratorSettings {
     decoration: bool,
     biome: String,
     layers: Vec<i32>,
+    layer_blocks_motion: Vec<bool>,
     void_gen: bool,
 }
 
 impl FlatLevelGeneratorSettings {
     pub fn from_level_stem(stem: &Java26LevelStem, path: &str) -> SaveResult<Self> {
+        Self::from_level_stem_with_content_registry(stem, ContentRegistry::vanilla(), path)
+    }
+
+    pub fn from_level_stem_with_content_registry(
+        stem: &Java26LevelStem,
+        content_registry: &ContentRegistry,
+        path: &str,
+    ) -> SaveResult<Self> {
         let fields = match &stem.raw_generator {
             NbtSummaryValue::Compound(fields) => fields.as_slice(),
             _ => &[],
         };
-        Self::parse(
+        Self::parse_with_content_registry(
             field(fields, "settings").unwrap_or(&NbtSummaryValue::Compound(Vec::new())),
+            content_registry,
             path,
         )
     }
 
-    pub fn parse(settings: &NbtSummaryValue, _path: &str) -> SaveResult<Self> {
+    pub fn parse(settings: &NbtSummaryValue, path: &str) -> SaveResult<Self> {
+        Self::parse_with_content_registry(settings, ContentRegistry::vanilla(), path)
+    }
+
+    pub fn parse_with_content_registry(
+        settings: &NbtSummaryValue,
+        content_registry: &ContentRegistry,
+        _path: &str,
+    ) -> SaveResult<Self> {
         let fields = match settings {
             NbtSummaryValue::Compound(fields) => fields.as_slice(),
             _ => &[],
@@ -138,7 +188,7 @@ impl FlatLevelGeneratorSettings {
             field(fields, "structure_overrides").and_then(parse_structure_overrides);
         let mut layers_info: Vec<_> = list_or_empty(fields, "layers")
             .iter()
-            .filter_map(FlatLayerInfo::parse)
+            .filter_map(|value| FlatLayerInfo::parse_with_content_registry(value, content_registry))
             .collect();
         let mut remaining = DimensionTypeScalars::Y_SIZE;
         for layer in &mut layers_info {
@@ -160,6 +210,7 @@ impl FlatLevelGeneratorSettings {
             decoration: bool_or(fields, "features", false),
             biome,
             layers: Vec::new(),
+            layer_blocks_motion: Vec::new(),
             void_gen: false,
         };
         settings.update_layers()?;
@@ -171,9 +222,11 @@ impl FlatLevelGeneratorSettings {
     /// state once per block of its height, bottom layer first.
     fn update_layers(&mut self) -> SaveResult<()> {
         self.layers.clear();
+        self.layer_blocks_motion.clear();
         for layer in &self.layers_info {
             for _ in 0..layer.height {
                 self.layers.push(layer.block_state_id);
+                self.layer_blocks_motion.push(layer.blocks_motion);
             }
         }
         // `s.is(Blocks.AIR)` is block identity, so `cave_air`/`void_air`
@@ -260,9 +313,10 @@ impl FlatLevelSource {
             .layers
             .iter()
             .copied()
+            .zip(self.settings.layer_blocks_motion.iter().copied())
             .enumerate()
-            .filter_map(|(index, state)| {
-                (self.decoration_layers_prepared && is_deferred_layer(state))
+            .filter_map(|(index, (state, blocks_motion))| {
+                (self.decoration_layers_prepared && is_deferred_layer(state, blocks_motion))
                     .then_some((self.min_y + index as i32, state))
             })
     }
@@ -271,14 +325,21 @@ impl FlatLevelSource {
         if !(self.min_y..self.min_y + self.height).contains(&y) {
             return None;
         }
+        let layer_index = (y - self.min_y) as usize;
         let state = self
             .settings
             .layers
-            .get((y - self.min_y) as usize)
+            .get(layer_index)
             .copied()
             .unwrap_or(self.air_block_state_id);
+        let blocks_motion = self
+            .settings
+            .layer_blocks_motion
+            .get(layer_index)
+            .copied()
+            .unwrap_or(false);
         Some(
-            if self.decoration_layers_prepared && is_deferred_layer(state) {
+            if self.decoration_layers_prepared && is_deferred_layer(state, blocks_motion) {
                 self.air_block_state_id
             } else {
                 state
@@ -311,9 +372,14 @@ impl FlatLevelSource {
     fn from_level_stem(
         stem: &Java26LevelStem,
         generation: Option<&DatapackGeneration>,
+        content_registry: &ContentRegistry,
         path: &str,
     ) -> SaveResult<Self> {
-        let settings = FlatLevelGeneratorSettings::from_level_stem(stem, path)?;
+        let settings = FlatLevelGeneratorSettings::from_level_stem_with_content_registry(
+            stem,
+            content_registry,
+            path,
+        )?;
         let shape = match generation {
             Some(generation) => dimension_type_shape(generation, &stem.dimension_type),
             None => builtin_dimension_type_shape(&stem.dimension_type),
@@ -383,7 +449,8 @@ impl FlatLevelSource {
 
         for layer_index in 0..self.filled_layer_count() {
             let block_state_id = self.settings.layers[layer_index];
-            if self.decoration_layers_prepared && is_deferred_layer(block_state_id) {
+            let blocks_motion = self.settings.layer_blocks_motion[layer_index];
+            if self.decoration_layers_prepared && is_deferred_layer(block_state_id, blocks_motion) {
                 continue;
             }
             let y = self.min_y + layer_index as i32;
@@ -397,10 +464,10 @@ impl FlatLevelSource {
             // current top. It cannot fire here: that branch needs
             // `firstAvailable - 1 == y`, and a bottom-up fill never revisits a
             // y, so `firstAvailable` is always `<= y`.
-            if HeightmapPredicate::MaterialMotionBlocking.test(block_state_id) {
+            if HeightmapPredicate::MaterialMotionBlocking.test(block_state_id, blocks_motion) {
                 ocean_floor_wg = y + 1;
             }
-            if HeightmapPredicate::NotAir.test(block_state_id) {
+            if HeightmapPredicate::NotAir.test(block_state_id, blocks_motion) {
                 world_surface_wg = y + 1;
             }
         }
@@ -435,10 +502,11 @@ impl FlatLevelSource {
             .min(max_y);
         for layer_index in (0..=highest).rev() {
             let block_state_id = self.settings.layers[layer_index as usize];
-            if self.decoration_layers_prepared && is_deferred_layer(block_state_id) {
+            let blocks_motion = self.settings.layer_blocks_motion[layer_index as usize];
+            if self.decoration_layers_prepared && is_deferred_layer(block_state_id, blocks_motion) {
                 continue;
             }
-            if predicate.test(block_state_id) {
+            if predicate.test(block_state_id, blocks_motion) {
                 return Some(self.min_y + layer_index + 1);
             }
         }
@@ -447,8 +515,8 @@ impl FlatLevelSource {
 }
 
 // FlatLevelGeneratorSettings.java:165-175; Heightmap.java:149: fluids remain in base terrain.
-fn is_deferred_layer(state: i32) -> bool {
-    !block_state_blocks_motion(state) && block_state_fluid_state(state).is_empty()
+fn is_deferred_layer(state: i32, blocks_motion: bool) -> bool {
+    !blocks_motion && block_state_fluid_state(state).is_empty()
 }
 
 /// One chunk column a [`FlatLevelSource`] produced, with the two world-gen
@@ -528,12 +596,10 @@ impl HeightmapPredicate {
         }
     }
 
-    /// A state id outside the generated catalog cannot reach here: every id a
-    /// layer holds was resolved through it.
-    fn test(self, block_state_id: i32) -> bool {
+    fn test(self, block_state_id: i32, blocks_motion: bool) -> bool {
         match self {
             Self::NotAir => !block_state_is_air(block_state_id),
-            Self::MaterialMotionBlocking => block_state_blocks_motion(block_state_id),
+            Self::MaterialMotionBlocking => blocks_motion,
         }
     }
 }
@@ -619,6 +685,20 @@ pub fn served_level_sources_from_stems(
     generation: Option<&super::dynamic_registry::SharedDatapackGeneration>,
     path: &str,
 ) -> SaveResult<DeclaredLevelSources> {
+    served_level_sources_from_stems_with_content_registry(
+        dimensions,
+        generation,
+        ContentRegistry::vanilla(),
+        path,
+    )
+}
+
+pub fn served_level_sources_from_stems_with_content_registry(
+    dimensions: &BTreeMap<Java26LevelKey, Java26LevelStem>,
+    generation: Option<&super::dynamic_registry::SharedDatapackGeneration>,
+    content_registry: &ContentRegistry,
+    path: &str,
+) -> SaveResult<DeclaredLevelSources> {
     let generation = generation.map(std::ops::Deref::deref);
     let mut served = BTreeMap::new();
     let mut unserved = BTreeMap::new();
@@ -632,6 +712,7 @@ pub fn served_level_sources_from_stems(
             FlatLevelSource::from_level_stem(
                 stem,
                 generation,
+                content_registry,
                 &format!("{path}.{}", name.as_str()),
             )?,
         );

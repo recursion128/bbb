@@ -4,12 +4,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::{decode_nbt_summary, NbtSummaryValue};
 use bbb_registry_codec::registry_codec::DimensionTypeScalars;
 use bbb_server_datapack::debug_generator::DebugLevelSource;
 use bbb_server_datapack::dimension_type::bake_java_26_1_level_stems;
 use bbb_server_datapack::dimension_type::DIMENSION_TYPE_REGISTRY;
-use bbb_server_datapack::flat_generator::{served_level_sources_from_stems, FlatLevelSource};
+use bbb_server_datapack::flat_generator::{
+    served_level_sources_from_stems_with_content_registry, FlatLevelSource,
+};
 use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_persistence::Java26WorldGenSettings;
 #[cfg(test)]
@@ -54,9 +57,13 @@ pub(super) fn level_sources_from_world_gen_settings(
                 .is_ok()
         }
     });
-    let mut declared = served_level_sources_from_stems(
+    let content_registry = startup.map_or(ContentRegistry::vanilla().as_ref(), |startup| {
+        startup.content_registry()
+    });
+    let mut declared = served_level_sources_from_stems_with_content_registry(
         &dimensions,
         startup.map(|startup| &startup.registries),
+        content_registry,
         PATH,
     )?;
     let mut served = declared
@@ -71,7 +78,11 @@ pub(super) fn level_sources_from_world_gen_settings(
     {
         served.insert(
             dimension.clone(),
-            ServerLevelSource::Debug(DebugLevelSource::new(0, 384)?),
+            ServerLevelSource::Debug(DebugLevelSource::with_content_registry(
+                0,
+                384,
+                content_registry,
+            )?),
         );
         declared.unserved.remove(dimension);
     }
@@ -202,9 +213,10 @@ pub(super) fn bind_level_sources_to_published_dimension_types(
             ServerLevelSource::Flat(flat) => ServerLevelSource::Flat(
                 FlatLevelSource::new(flat.settings().clone(), min_y, height).map_err(invalid)?,
             ),
-            ServerLevelSource::Debug(_) => {
-                ServerLevelSource::Debug(DebugLevelSource::new(min_y, height).map_err(invalid)?)
-            }
+            ServerLevelSource::Debug(debug) => ServerLevelSource::Debug(
+                DebugLevelSource::with_block_state_count(min_y, height, debug.block_state_count())
+                    .map_err(invalid)?,
+            ),
             ServerLevelSource::Noise { program, .. } => {
                 if program.dimension_type_id() != element_id {
                     return Err(ServerWorldError::InvalidConfiguration(format!(

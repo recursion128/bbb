@@ -219,11 +219,17 @@ fn compile_displays(
                 } else {
                     transmute.result.count
                 };
+                // `TransmuteRecipe.display` (`TransmuteRecipe.java:185`) uses
+                // `this.result.withCount(resultCount)`, preserving result components.
                 displays.push(
                     RecipeDisplaySummary::crafting_shapeless(
                         ingredients.clone(),
                         stack_display(
-                            item_stack(transmute.result.item_id, result_count),
+                            ItemStackSummary {
+                                item_id: Some(transmute.result.item_id),
+                                count: result_count,
+                                component_patch: transmute.result.components.clone().into(),
+                            },
                             content_registry,
                         )?,
                         crafting_table.clone(),

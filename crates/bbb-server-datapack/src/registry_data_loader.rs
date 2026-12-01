@@ -241,6 +241,12 @@ fn load_registry(
                 continue;
             };
             let Some(bytes) = resources.read_shared(namespace, path) else {
+                errors.push(DatapackElementError {
+                    registry_id: spec.registry_id.to_string(),
+                    element_id: Some(element_id),
+                    pack: pack_id.to_string(),
+                    message: format!("failed to read resource data/{namespace}/{path}"),
+                });
                 continue;
             };
             if bytes.len() > limits.max_element_bytes {

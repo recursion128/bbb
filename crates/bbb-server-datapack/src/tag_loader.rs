@@ -457,6 +457,12 @@ pub fn load_tag_entries_for_registry(
         let tag_id = format!("{namespace}:{tag_path}");
         for resource in stacked_resources(packs, &namespace, &path) {
             let Some(bytes) = resource.resources.read(&namespace, &path) else {
+                warnings.push(TagLoadWarning {
+                    registry_id: registry_id.to_string(),
+                    tag_id: Some(tag_id.clone()),
+                    pack: Some(resource.pack_id.to_string()),
+                    message: format!("failed to read resource data/{namespace}/{path}"),
+                });
                 continue;
             };
             if bytes.len() > limits.max_element_bytes {

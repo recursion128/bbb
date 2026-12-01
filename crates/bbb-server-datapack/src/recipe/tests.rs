@@ -697,4 +697,47 @@ mod special_assembly {
             vec![enchantment("minecraft:vanishing_curse", 1)]
         );
     }
+
+    #[test]
+    fn repair_preserves_stored_curses_on_damageable_enchanted_books() {
+        use bbb_protocol::data_component_types::{
+            VANILLA_DATA_COMPONENT_MAX_DAMAGE_TYPE_ID,
+            VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID,
+        };
+        use bbb_protocol::item_types::VANILLA_ITEM_ENCHANTED_BOOK_ID;
+
+        let lookup = builtin_lookup();
+        let enchantment = |id: &str, level| ItemEnchantmentSummary {
+            holder_id: lookup.holder_id("minecraft:enchantment", id).unwrap(),
+            level,
+        };
+        let book = |damage, stored: Vec<ItemEnchantmentSummary>| {
+            let mut stack = with_component(
+                item_stack(VANILLA_ITEM_ENCHANTED_BOOK_ID, 1),
+                VANILLA_DATA_COMPONENT_MAX_DAMAGE_TYPE_ID,
+            );
+            stack.component_patch.max_damage = Some(100);
+            stack = with_component(stack, VANILLA_DATA_COMPONENT_DAMAGE_TYPE_ID);
+            stack.component_patch.damage = Some(damage);
+            stack = with_component(stack, VANILLA_DATA_COMPONENT_STORED_ENCHANTMENTS_TYPE_ID);
+            stack.component_patch.stored_enchantments = stored;
+            stack
+        };
+        let mut items = vec![empty(); 9];
+        items[0] = book(
+            60,
+            vec![
+                enchantment("minecraft:binding_curse", 1),
+                enchantment("minecraft:sharpness", 3),
+            ],
+        );
+        items[1] = book(50, Vec::new());
+        let repaired = craft(items);
+        assert_eq!(repaired.item_id, Some(VANILLA_ITEM_ENCHANTED_BOOK_ID));
+        assert_eq!(
+            repaired.component_patch.stored_enchantments,
+            vec![enchantment("minecraft:binding_curse", 1)]
+        );
+        assert!(repaired.component_patch.enchantments.is_empty());
+    }
 }

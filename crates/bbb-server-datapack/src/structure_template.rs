@@ -835,6 +835,11 @@ pub fn load_structure_templates_with_content_registry(
                 continue;
             };
             let Some(bytes) = resources.read(namespace, path) else {
+                warnings.push(StructureTemplateLoadWarning {
+                    element_id,
+                    pack: pack_id.to_string(),
+                    message: format!("failed to read resource data/{namespace}/{path}"),
+                });
                 continue;
             };
             if bytes.len() > limits.max_element_bytes {

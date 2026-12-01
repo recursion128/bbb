@@ -105,10 +105,13 @@ impl ServerPackResources for LayeredPackResources<'_> {
             || self.primary.contains(namespace, path)
     }
 
+    // `CompositePackResources.getResource` (`CompositePackResources.java:35-44`):
+    // select the highest-priority layer by presence so an unreadable overlay entry
+    // never falls through to an overridden copy.
     fn read(&self, namespace: &str, path: &str) -> Option<Vec<u8>> {
         for overlay in self.overlays.iter().rev() {
-            if let Some(bytes) = overlay.read(namespace, path) {
-                return Some(bytes);
+            if overlay.contains(namespace, path) {
+                return overlay.read(namespace, path);
             }
         }
         self.primary.read(namespace, path)
@@ -116,8 +119,8 @@ impl ServerPackResources for LayeredPackResources<'_> {
 
     fn read_shared(&self, namespace: &str, path: &str) -> Option<std::sync::Arc<[u8]>> {
         for overlay in self.overlays.iter().rev() {
-            if let Some(bytes) = overlay.read_shared(namespace, path) {
-                return Some(bytes);
+            if overlay.contains(namespace, path) {
+                return overlay.read_shared(namespace, path);
             }
         }
         self.primary.read_shared(namespace, path)
@@ -550,6 +553,77 @@ mod tests {
                 .resources
                 .read("minecraft", "tags/damage_type/t.json"),
             Some(b"overlay-tag".to_vec())
+        );
+    }
+
+    #[test]
+    fn unreadable_overlay_entry_does_not_expose_primary_and_fails_registry_load() {
+        struct UnreadableOverlay {
+            namespace: &'static str,
+            path: &'static str,
+        }
+        impl ServerPackResources for UnreadableOverlay {
+            fn provided_namespaces(&self) -> Vec<String> {
+                vec![self.namespace.to_string()]
+            }
+            fn list_paths(&self, namespace: &str, dir: &str) -> Vec<String> {
+                if namespace != self.namespace {
+                    return Vec::new();
+                }
+                let prefix = if dir.is_empty() {
+                    String::new()
+                } else {
+                    format!("{dir}/")
+                };
+                if self.path.starts_with(&prefix) {
+                    vec![self.path.to_string()]
+                } else {
+                    Vec::new()
+                }
+            }
+            fn contains(&self, namespace: &str, path: &str) -> bool {
+                namespace == self.namespace && path == self.path
+            }
+            fn read(&self, _namespace: &str, _path: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn read_root(&self, _path: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+
+        let primary = MockPack::new(&[(
+            "minecraft",
+            "damage_type/custom.json",
+            r#"{"message_id":"custom","scaling":"never","exhaustion":0.0}"#,
+        )]);
+        let broken_overlay = UnreadableOverlay {
+            namespace: "minecraft",
+            path: "damage_type/custom.json",
+        };
+        let layered = LayeredPackResources::new(&primary, vec![Box::new(broken_overlay)]);
+        assert!(layered.contains("minecraft", "damage_type/custom.json"));
+        assert_eq!(layered.read("minecraft", "damage_type/custom.json"), None);
+        assert_eq!(
+            layered.read_shared("minecraft", "damage_type/custom.json"),
+            None
+        );
+
+        let packs = [input("file/broken", &layered, None)];
+        let view = MergedServerDataView::merge(&packs);
+        let err = crate::registry_data_loader::load_dynamic_registries(
+            &view,
+            &packs,
+            crate::registry_data_loader::DatapackLoadLimits::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.errors.iter().any(|entry| {
+                entry.pack == "file/broken"
+                    && entry.message.contains("data/minecraft/damage_type/custom.json")
+            }),
+            "expected read failure error with pack and path, got: {:?}",
+            err.errors
         );
     }
 }

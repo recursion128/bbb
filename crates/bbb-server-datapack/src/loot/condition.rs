@@ -125,7 +125,7 @@ impl LootCondition {
                     }
                     Ok(block)
                 })?;
-                let properties = obj.opt("properties", StatePropertiesPredicate::decode)?;
+                let mut properties = obj.opt("properties", StatePropertiesPredicate::decode)?;
                 // `LootItemBlockStatePropertyCondition.validate`.
                 let mod_spec = vanilla_block_type_for_resource_id(&block)
                     .is_none()
@@ -145,6 +145,11 @@ impl LootCondition {
                         .unwrap_or(false)
                 }) {
                     return fail(format!("Block {block} has no property {name}"));
+                }
+                if let (Some(spec), Some(properties)) = (mod_spec, properties.as_mut()) {
+                    if spec.state_count > 1 {
+                        properties.set_mod_state_count(spec.state_count);
+                    }
                 }
                 Self::BlockStateProperty { block, properties }
             }

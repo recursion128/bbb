@@ -2,6 +2,7 @@
 
 use bbb_protocol::block_state_types::{vanilla_block_default_state_id, VANILLA_BLOCK_STATE_COUNT};
 use bbb_protocol::block_types::{VANILLA_BLOCK_AIR_ID, VANILLA_BLOCK_BARRIER_ID};
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_registry_codec::registry_codec::DimensionTypeScalars;
 use bbb_server_types::chunk_data::ChunkColumn;
 
@@ -10,8 +11,6 @@ use bbb_server_types::schema_support::invalid_schema;
 
 const SCHEMA: &str = "debug_generator";
 const SECTION_HEIGHT: i32 = 16;
-const GRID_WIDTH: i32 = 173;
-const GRID_HEIGHT: i32 = 173;
 const BARRIER_HEIGHT: i32 = 60;
 const DISPLAY_HEIGHT: i32 = 70;
 const DEBUG_SEA_LEVEL: i32 = 63;
@@ -25,18 +24,49 @@ pub struct DebugLevelSource {
     height: i32,
     air_block_state_id: i32,
     barrier_block_state_id: i32,
+    block_state_count: i32,
+    grid_width: i32,
+    grid_height: i32,
 }
 
 impl DebugLevelSource {
     pub fn new(min_y: i32, height: i32) -> SaveResult<Self> {
+        Self::with_block_state_count(min_y, height, VANILLA_BLOCK_STATE_COUNT)
+    }
+
+    pub fn with_content_registry(
+        min_y: i32,
+        height: i32,
+        content_registry: &ContentRegistry,
+    ) -> SaveResult<Self> {
+        Self::with_block_state_count(min_y, height, content_registry.total_block_state_count())
+    }
+
+    /// `DebugLevelSource` sized from the frozen session block-state count
+    /// (`DebugLevelSource.java:36-40`).
+    pub fn with_block_state_count(
+        min_y: i32,
+        height: i32,
+        block_state_count: i32,
+    ) -> SaveResult<Self> {
         DimensionTypeScalars::check_shape(min_y, height, None)
             .map_err(|message| invalid_schema(SCHEMA, message))?;
+        let block_state_count = block_state_count.max(VANILLA_BLOCK_STATE_COUNT);
+        let grid_width = (block_state_count as f32).sqrt().ceil() as i32;
+        let grid_height = (block_state_count as f32 / grid_width as f32).ceil() as i32;
         Ok(Self {
             min_y,
             height,
             air_block_state_id: default_state(VANILLA_BLOCK_AIR_ID)?,
             barrier_block_state_id: default_state(VANILLA_BLOCK_BARRIER_ID)?,
+            block_state_count,
+            grid_width,
+            grid_height,
         })
+    }
+
+    pub const fn block_state_count(&self) -> i32 {
+        self.block_state_count
     }
 
     pub const fn min_y(&self) -> i32 {
@@ -113,11 +143,16 @@ impl DebugLevelSource {
         }
         let grid_x = world_x / 2;
         let grid_z = world_z / 2;
-        if grid_x > GRID_WIDTH || grid_z > GRID_HEIGHT {
+        if grid_x > self.grid_width || grid_z > self.grid_height {
             return self.air_block_state_id;
         }
-        let index = grid_x * GRID_WIDTH + grid_z;
-        if index < VANILLA_BLOCK_STATE_COUNT {
+        let Some(index) = grid_x
+            .checked_mul(self.grid_width)
+            .and_then(|base| base.checked_add(grid_z))
+        else {
+            return self.air_block_state_id;
+        };
+        if index < self.block_state_count {
             index
         } else {
             self.air_block_state_id
@@ -181,5 +216,38 @@ mod tests {
         }
         assert_eq!(negative.get_block_state(15, 70, 15), Some(0));
         assert_ne!(positive.get_block_state(1, 70, 1), Some(0));
+    }
+
+    #[test]
+    fn custom_block_states_appear_in_the_debug_grid() {
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+
+        let mut builder = ContentRegistryBuilder::new();
+        builder.register_block(ModBlockRegistration {
+            resource_id: "modtest:debug_block".to_string(),
+            state_count: 3,
+            light_emission: 0,
+            destroy_speed: 1.0,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let registry = builder.freeze_for_session().unwrap();
+        let custom = registry
+            .block_by_resource_id("modtest:debug_block")
+            .unwrap();
+        let source = DebugLevelSource::with_content_registry(0, 384, &registry).unwrap();
+        assert_eq!(
+            source.block_state_count(),
+            registry.total_block_state_count()
+        );
+        for offset in 0..i32::from(custom.state_count) {
+            let state_id = custom.first_state_id + offset;
+            let grid_x = state_id / source.grid_width;
+            let grid_z = state_id % source.grid_width;
+            assert_eq!(
+                source.block_state_at(grid_x * 2 + 1, DISPLAY_HEIGHT, grid_z * 2 + 1),
+                state_id
+            );
+        }
     }
 }

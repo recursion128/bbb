@@ -310,6 +310,60 @@ fn transmute_matches_only_a_change_to_effective_components_for_the_same_item() {
     assert!(removal.matches_crafting(&builtin_lookup(), &explicit_default, &tags, None));
 }
 
+#[test]
+fn transmute_display_preview_preserves_result_components_and_updates_count() {
+    use crate::dynamic_registry::DatapackGeneration;
+    use crate::recipe::{RecipeElement, RecipeSet};
+    use bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_RARITY_TYPE_ID;
+    use bbb_protocol::packets::{CraftingRecipeDisplaySummary, SlotDisplayValue};
+
+    let parsed = parse_recipe(&json!({
+        "type": "minecraft:crafting_transmute",
+        "input": "minecraft:stick",
+        "material": "minecraft:red_dye",
+        "material_count": { "min": 1, "max": 2 },
+        "add_material_count_to_result": true,
+        "result": {
+            "id": "minecraft:stick",
+            "count": 1,
+            "components": { "minecraft:rarity": "epic" }
+        }
+    }))
+    .expect("transmute recipe parses");
+    let mut set = RecipeSet {
+        recipes: vec![RecipeElement {
+            id: "test:epic_stick".to_string(),
+            source_pack: "test".to_string(),
+            recipe: parsed,
+        }],
+        warnings: Vec::new(),
+    };
+    let catalog = set.finalize_client_catalog(
+        &ItemTagIndex::new(),
+        &DatapackGeneration {
+            registries: Vec::new(),
+            worldgen: Default::default(),
+        },
+    );
+    assert_eq!(catalog.all_displays().len(), 2);
+    for (entry, expected_count) in catalog.all_displays().iter().zip([2, 3]) {
+        let Some(CraftingRecipeDisplaySummary::Shapeless { result, .. }) =
+            entry.display.crafting.as_deref()
+        else {
+            panic!("expected shapeless transmute display");
+        };
+        let SlotDisplayValue::ItemStack { stack } = result.decode_value().unwrap() else {
+            panic!("expected item stack slot display");
+        };
+        assert_eq!(stack.count, expected_count);
+        assert!(stack
+            .component_patch
+            .added_type_ids
+            .contains(&VANILLA_DATA_COMPONENT_RARITY_TYPE_ID));
+        assert_eq!(stack.component_patch.rarity, Some(ItemRaritySummary::Epic));
+    }
+}
+
 /// `BannerDuplicateRecipe.assemble` (`BannerDuplicateRecipe.java:79-91`): `:85`
 /// rebuilds the copy from the patterned banner's own patch.
 #[test]
