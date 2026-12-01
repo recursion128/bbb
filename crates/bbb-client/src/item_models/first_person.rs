@@ -233,6 +233,40 @@ fn append_first_person_hand_item_models(
         using_hand,
     );
 
+    let local_has_bobber = world.local_player_fishing_bobber_id().is_some();
+    let main_hand_holds_rod = current_main_stack.is_some_and(|stack| {
+        first_person_stack_is_vanilla_item_type(
+            stack,
+            item_runtime,
+            item_types::VANILLA_ITEM_FISHING_ROD_ID,
+        )
+    });
+    // Vanilla `FishingHookRenderer.getHoldingArm` (`FishingHookRenderer.java:66-68`).
+    let fishing_holding_hand = if main_hand_holds_rod {
+        InteractionHand::MainHand
+    } else {
+        InteractionHand::OffHand
+    };
+    let local_owner_pose = world.local_player_pose().map_or_else(
+        || ItemOwnerPose {
+            position: [
+                f64::from(camera_pose.position[0]),
+                f64::from(camera_pose.position[1]),
+                f64::from(camera_pose.position[2]),
+            ],
+            y_rot_degrees: camera_pose.y_rot,
+            is_local_player: true,
+            is_player: true,
+        },
+        |pose| ItemOwnerPose {
+            position: [pose.position.x, pose.position.y, pose.position.z],
+            y_rot_degrees: pose.y_rot,
+            is_local_player: true,
+            is_player: true,
+        },
+    );
+    let local_owner_seed = world.local_player_id().unwrap_or(0);
+
     for (hand, stack) in [
         (InteractionHand::MainHand, main_stack),
         (InteractionHand::OffHand, off_stack),
@@ -468,6 +502,19 @@ fn append_first_person_hand_item_models(
                 attach = first_person_apply_charged_crossbow_idle_transform(attach, arm_left);
             }
         }
+        let current_hand_stack = match hand {
+            InteractionHand::MainHand => current_main_stack,
+            InteractionHand::OffHand => current_off_stack,
+        };
+        // Vanilla `FishingRodCast.get` (`FishingRodCast.java:17-22`).
+        let fishing_rod_cast = local_has_bobber
+            && hand == fishing_holding_hand
+            && current_hand_stack == Some(stack)
+            && first_person_stack_is_vanilla_item_type(
+                stack,
+                item_runtime,
+                item_types::VANILLA_ITEM_FISHING_ROD_ID,
+            );
         bake_item_stack(
             &env,
             stack,
@@ -478,6 +525,9 @@ fn append_first_person_hand_item_models(
                 team_color_rgb: world.local_player_team_color_rgb(),
                 using_item: using_this_hand,
                 using_item_ticks: world.local_player().interaction.using_item_ticks as f32,
+                fishing_rod_cast,
+                pose: Some(local_owner_pose),
+                seed: local_owner_seed,
             },
             &ItemPlacement::attached(
                 attach,

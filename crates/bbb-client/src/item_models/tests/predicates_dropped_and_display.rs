@@ -1560,3 +1560,451 @@ fn left_hand_display_mirror_negates_x_translation_and_yz_rotation() {
     let left_dir = left.transform_vector3(Vec3::X);
     assert!((left_dir - Vec3::new(right_dir.x, -right_dir.y, -right_dir.z)).length() < 1e-6);
 }
+
+#[test]
+fn glowing_item_frame_submits_outline_for_visible_border_and_non_map_item() {
+    let root = unique_item_model_temp_dir("glowing-item-frame-outline");
+    let assets = item_model_assets_dir(&root);
+    write_item_atlases(&assets);
+    write_item_registry_source(&root, &["diamond"]);
+    write_json(
+        &assets.join("items").join("diamond.json"),
+        r#"{ "model": { "type": "minecraft:model", "model": "minecraft:item/diamond" } }"#,
+    );
+    write_flat_item_model_and_texture(&assets, "diamond", &[80, 220, 240, 255]);
+    let item_runtime =
+        NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap()).unwrap();
+
+    let accessors = bbb_client_world::vanilla_entity_metadata_entity_accessors().unwrap();
+    let frame_accessors =
+        bbb_client_world::vanilla_entity_metadata_item_frame_accessors_for_entity_type(
+            bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ITEM_FRAME_ID,
+        )
+        .unwrap();
+    let diamond_stack = ItemStackSummary {
+        item_id: item_runtime.item_protocol_id("minecraft:diamond"),
+        count: 1,
+        component_patch: DataComponentPatchSummary::default().into(),
+    };
+
+    let mut world = WorldStore::new();
+    world.apply_add_entity(protocol_add_entity(
+        701,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ITEM_FRAME_ID,
+    ));
+    assert!(world.apply_set_entity_data(SetEntityData {
+        id: 701,
+        values: vec![
+            EntityDataValue {
+                data_id: accessors.shared_flags_data_id,
+                serializer_id: bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                value: EntityDataValueKind::Byte(accessors.glowing_mask),
+            },
+            EntityDataValue {
+                data_id: frame_accessors.item_data_id,
+                serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_ITEM_STACK_ID,
+                value: EntityDataValueKind::ItemStack(diamond_stack.clone()),
+            },
+        ],
+    }));
+
+    let models = crate::item_frames::item_frame_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        &ItemRegistryKeySet::default(),
+    );
+    let outline_instances: Vec<_> = models
+        .residency
+        .instances
+        .iter()
+        .filter(|inst| {
+            inst.target == ItemModelDrawTarget::EntityOutline
+                && inst.phase == ItemModelDrawPhase::Outline
+        })
+        .collect();
+    assert!(
+        outline_instances
+            .iter()
+            .any(|inst| inst.atlas == ItemModelAtlasKind::Blocks),
+        "visible glowing item frame must submit border outline"
+    );
+    assert!(
+        outline_instances
+            .iter()
+            .any(|inst| inst.atlas == ItemModelAtlasKind::Items),
+        "glowing item frame must submit outline for framed non-map item"
+    );
+
+    // Invisible glowing frame omits the border outline while retaining the framed item outline.
+    assert!(world.apply_set_entity_data(SetEntityData {
+        id: 701,
+        values: vec![EntityDataValue {
+            data_id: accessors.shared_flags_data_id,
+            serializer_id: bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+            value: EntityDataValueKind::Byte(accessors.glowing_mask | accessors.invisible_mask),
+        }],
+    }));
+    let invisible_models = crate::item_frames::item_frame_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        &ItemRegistryKeySet::default(),
+    );
+    let invisible_outlines: Vec<_> = invisible_models
+        .residency
+        .instances
+        .iter()
+        .filter(|inst| inst.target == ItemModelDrawTarget::EntityOutline)
+        .collect();
+    assert!(
+        !invisible_outlines
+            .iter()
+            .any(|inst| inst.atlas == ItemModelAtlasKind::Blocks),
+        "invisible glowing item frame must not submit border outline"
+    );
+    assert!(
+        invisible_outlines
+            .iter()
+            .any(|inst| inst.atlas == ItemModelAtlasKind::Items),
+        "invisible glowing item frame must still outline its framed item"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn held_and_shelf_clocks_compasses_and_fishing_rods_use_owner_context() {
+    let root = unique_item_model_temp_dir("held-shelf-clock-compass-rod");
+    let assets = item_model_assets_dir(&root);
+    write_item_atlases(&assets);
+    write_item_registry_source(&root, &["clock", "compass", "fishing_rod"]);
+    write_json(
+        &assets.join("items").join("clock.json"),
+        r#"{
+            "model": {
+                "type": "minecraft:range_dispatch",
+                "property": "minecraft:time",
+                "source": "daytime",
+                "wobble": false,
+                "entries": [
+                    { "threshold": 0.0, "model": { "type": "minecraft:model", "model": "minecraft:item/clock_day" } },
+                    { "threshold": 0.4, "model": { "type": "minecraft:model", "model": "minecraft:item/clock_night" } }
+                ],
+                "fallback": { "type": "minecraft:model", "model": "minecraft:item/clock_day" }
+            }
+        }"#,
+    );
+    write_json(
+        &assets.join("items").join("compass.json"),
+        r#"{
+            "model": {
+                "type": "minecraft:range_dispatch",
+                "property": "minecraft:compass",
+                "target": "spawn",
+                "wobble": false,
+                "entries": [
+                    { "threshold": 0.0, "model": { "type": "minecraft:model", "model": "minecraft:item/compass_low" } },
+                    { "threshold": 0.5, "model": { "type": "minecraft:model", "model": "minecraft:item/compass_high" } }
+                ],
+                "fallback": { "type": "minecraft:model", "model": "minecraft:item/compass_low" }
+            }
+        }"#,
+    );
+    write_json(
+        &assets.join("items").join("fishing_rod.json"),
+        r#"{
+            "model": {
+                "type": "minecraft:condition",
+                "property": "minecraft:fishing_rod/cast",
+                "on_true": { "type": "minecraft:model", "model": "minecraft:item/fishing_rod_cast" },
+                "on_false": { "type": "minecraft:model", "model": "minecraft:item/fishing_rod_idle" }
+            }
+        }"#,
+    );
+    write_flat_item_model_and_texture(&assets, "clock_day", &[240, 220, 40, 255]);
+    write_flat_item_model_and_texture(&assets, "clock_night", &[40, 60, 180, 255]);
+    write_flat_item_model_and_texture(&assets, "compass_low", &[200, 50, 50, 255]);
+    write_flat_item_model_and_texture(&assets, "compass_high", &[50, 200, 80, 255]);
+    write_flat_item_model_and_texture(&assets, "fishing_rod_idle", &[140, 100, 60, 255]);
+    write_flat_item_model_and_texture(&assets, "fishing_rod_cast", &[60, 180, 220, 255]);
+
+    let item_runtime =
+        NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap()).unwrap();
+    let clock_stack = ItemStackSummary {
+        item_id: item_runtime.item_protocol_id("minecraft:clock"),
+        count: 1,
+        component_patch: DataComponentPatchSummary::default().into(),
+    };
+    let compass_stack = ItemStackSummary {
+        item_id: item_runtime.item_protocol_id("minecraft:compass"),
+        count: 1,
+        component_patch: DataComponentPatchSummary::default().into(),
+    };
+    let rod_stack = ItemStackSummary {
+        item_id: item_runtime.item_protocol_id("minecraft:fishing_rod"),
+        count: 1,
+        component_patch: DataComponentPatchSummary::default().into(),
+    };
+
+    // 1. First-person clock changes between day (6000) and night (18000).
+    let mut world = world_with_level_dimension("minecraft:overworld");
+    world.set_local_player_pose(bbb_client_world::LocalPlayerPoseState {
+        position: bbb_client_world::EntityVec3 {
+            x: 0.5,
+            y: 64.0,
+            z: 0.5,
+        },
+        y_rot: 0.0,
+        ..Default::default()
+    });
+    world.apply_default_spawn_position(bbb_protocol::packets::SetDefaultSpawnPosition {
+        dimension: "minecraft:overworld".to_string(),
+        pos: ProtocolBlockPos {
+            x: 10,
+            y: 64,
+            z: 0,
+        },
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    world.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 10,
+        clock_updates: vec![bbb_protocol::packets::ClockUpdate {
+            clock_id: 0,
+            total_ticks: 6_000,
+            partial_tick: 0.0,
+            rate: 1.0,
+        }],
+    });
+    world.apply_set_player_inventory(SetPlayerInventory {
+        slot: 0,
+        item: clock_stack.clone(),
+    });
+    let camera = CameraPose {
+        position: [0.5, 64.0, 0.5],
+        y_rot: 0.0,
+        x_rot: 0.0,
+        eye_height: 1.62,
+    };
+    let day_models = first_person_item_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        Some(camera),
+        1.0,
+    );
+    assert_eq!(day_models.residency.assets.len(), 1);
+    let day_asset = day_models.residency.assets[0].clone();
+
+    world.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 11,
+        clock_updates: vec![bbb_protocol::packets::ClockUpdate {
+            clock_id: 0,
+            total_ticks: 18_000,
+            partial_tick: 0.0,
+            rate: 1.0,
+        }],
+    });
+    let night_models = first_person_item_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        Some(camera),
+        1.0,
+    );
+    assert_eq!(night_models.residency.assets.len(), 1);
+    assert_ne!(
+        night_models.residency.assets[0], day_asset,
+        "held clock must switch model between day and night"
+    );
+
+    // 2. First-person compass changes as the player turns away from spawn.
+    world.apply_set_player_inventory(SetPlayerInventory {
+        slot: 0,
+        item: compass_stack.clone(),
+    });
+    let facing_south = first_person_item_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        Some(camera),
+        1.0,
+    );
+    world.set_local_player_pose(bbb_client_world::LocalPlayerPoseState {
+        position: bbb_client_world::EntityVec3 {
+            x: 0.5,
+            y: 64.0,
+            z: 0.5,
+        },
+        y_rot: 180.0,
+        ..Default::default()
+    });
+    let facing_north = first_person_item_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        Some(CameraPose {
+            y_rot: 180.0,
+            ..camera
+        }),
+        1.0,
+    );
+    assert_ne!(
+        facing_south.residency.assets[0], facing_north.residency.assets[0],
+        "held compass must update model as the player rotates"
+    );
+
+    // 3. Non-living shelf owner resolves both clock (time) and compass (shelf facing).
+    let shelf_clock = |day_time: i64| {
+        let mut shelf_world = world_with_level_dimension("minecraft:overworld");
+        shelf_world.apply_world_time(bbb_protocol::packets::PlayTime {
+            game_time: 10,
+            clock_updates: vec![bbb_protocol::packets::ClockUpdate {
+                clock_id: 0,
+                total_ticks: day_time,
+                partial_tick: 0.0,
+                rate: 1.0,
+            }],
+        });
+        let mut residency = ItemModelResidencyFrame::default();
+        bake_item_stack(
+            &ItemBakeEnv {
+                world: &shelf_world,
+                item_runtime: &item_runtime,
+                variant_textures: None,
+                registry_keys: Default::default(),
+            },
+            &clock_stack,
+            BlockModelDisplayContext::OnShelf,
+            &ItemOwner {
+                pose: Some(ItemOwnerPose {
+                    position: [0.5, 64.5, 0.5],
+                    y_rot_degrees: 180.0,
+                    is_local_player: false,
+                    is_player: false,
+                }),
+                ..ItemOwner::default()
+            },
+            &ItemPlacement::attached(
+                Mat4::IDENTITY,
+                BlockModelDisplayContext::OnShelf,
+                false,
+                BlockModelDisplayTransform::default(),
+                BlockModelDisplayTransform::default(),
+            ),
+            &mut residency,
+        );
+        residency.assets.remove(0)
+    };
+    assert_ne!(
+        shelf_clock(6_000),
+        shelf_clock(18_000),
+        "clock on a non-living shelf owner must resolve world time"
+    );
+
+    let shelf_compass = |y_rot_degrees: f32| {
+        let mut residency = ItemModelResidencyFrame::default();
+        bake_item_stack(
+            &ItemBakeEnv {
+                world: &world,
+                item_runtime: &item_runtime,
+                variant_textures: None,
+                registry_keys: Default::default(),
+            },
+            &compass_stack,
+            BlockModelDisplayContext::OnShelf,
+            &ItemOwner {
+                pose: Some(ItemOwnerPose {
+                    position: [0.5, 64.5, 0.5],
+                    y_rot_degrees,
+                    is_local_player: false,
+                    is_player: false,
+                }),
+                ..ItemOwner::default()
+            },
+            &ItemPlacement::attached(
+                Mat4::IDENTITY,
+                BlockModelDisplayContext::OnShelf,
+                false,
+                BlockModelDisplayTransform::default(),
+                BlockModelDisplayTransform::default(),
+            ),
+            &mut residency,
+        );
+        residency.assets.remove(0)
+    };
+    assert_ne!(
+        shelf_compass(0.0),
+        shelf_compass(180.0),
+        "compass on a non-living shelf owner must resolve shelf facing"
+    );
+
+    // 4. Held fishing rod switches to its cast model in both first-person and third-person
+    // while a bobber is owned by the player, with main hand taking precedence over off hand.
+    world.apply_set_player_inventory(SetPlayerInventory {
+        slot: 0,
+        item: rod_stack.clone(),
+    });
+    let idle_fp = first_person_item_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        Some(camera),
+        1.0,
+    );
+    let mut bobber = protocol_add_entity(
+        77,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_FISHING_BOBBER_ID,
+    );
+    bobber.data = 1; // owned by local player id 1
+    world.apply_add_entity(bobber);
+    let cast_fp = first_person_item_models(
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+        Some(camera),
+        1.0,
+    );
+    assert_ne!(
+        idle_fp.residency.assets[0], cast_fp.residency.assets[0],
+        "first-person fishing rod must switch to its cast model while bobber is active"
+    );
+
+    // Third-person player holding fishing rods in both hands: only main hand uses cast model.
+    world.apply_add_entity(protocol_add_entity(
+        1,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+    ));
+    assert!(world.apply_set_equipment(SetEquipment {
+        entity_id: 1,
+        slots: vec![
+            EquipmentSlotUpdate {
+                slot: EquipmentSlot::MainHand,
+                item: rod_stack.clone(),
+            },
+            EquipmentSlotUpdate {
+                slot: EquipmentSlot::OffHand,
+                item: rod_stack,
+            },
+        ],
+    }));
+    let player_instance = EntityModelInstance::player(1, [0.5, 64.0, 0.5], 0.0, false);
+    let held = held_item_models(
+        &[player_instance],
+        &world,
+        Some(&item_runtime),
+        &TerrainTextureState::default(),
+    );
+    assert_eq!(held.residency.assets.len(), 2);
+    assert_eq!(
+        held.residency.assets[0], cast_fp.residency.assets[0],
+        "third-person main-hand rod must use the cast model"
+    );
+    assert_eq!(
+        held.residency.assets[1], idle_fp.residency.assets[0],
+        "third-person off-hand rod must stay uncast when main hand also holds a rod"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

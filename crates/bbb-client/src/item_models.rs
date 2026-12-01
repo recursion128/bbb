@@ -83,7 +83,8 @@ pub(crate) use dropped::held_item_models;
 pub(crate) use dropped::{
     display_matrix, dropped_item_models, entity_block_models,
     held_item_models_with_variant_textures, item_pickup_particle_item_models, item_stack_foil_mode,
-    ominous_item_spawner_models, push_resident_item_instances, MovingPistonVisibility,
+    ominous_item_spawner_models, push_resident_item_instances,
+    push_resident_item_outline_instances_for_asset, MovingPistonVisibility,
 };
 #[cfg(test)]
 pub(crate) use first_person::first_person_item_models;
@@ -95,7 +96,10 @@ pub(crate) use smithing_preview::smithing_entity_preview_item_models;
 pub(crate) use special::{
     project_special_item_model, special_item_leaf_matrix, special_item_pack_texture_descriptors,
 };
-pub(crate) use stack::{bake_item_stack, ItemBakeEnv, ItemOwner, ItemPlacement, ItemSubmit};
+pub(crate) use stack::{
+    bake_item_stack, sample_item_model_compass_context, sample_item_model_time_context,
+    ItemBakeEnv, ItemOwner, ItemOwnerPose, ItemPlacement, ItemSubmit,
+};
 
 /// Immutable holder-order keys shared by every item-model consumer in one
 /// registry generation. The render extraction cache owns lifetime/revision;

@@ -2,7 +2,11 @@
 
 use super::*;
 use crate::entity_variant_textures::NativeEntityVariantTextureRuntime;
-use bbb_client_render::item_model::{ItemAtlasIcon, ItemModelContext, ItemModelRegistryKeys};
+use bbb_client_render::item_model::{
+    ItemAtlasIcon, ItemModelCompassContext, ItemModelCompassTarget, ItemModelContext,
+    ItemModelRegistryKeys, ItemModelTimeContext,
+};
+use bbb_client_world::EnvironmentBiomeSampling;
 
 impl ItemRegistryKeySet {
     pub(crate) fn model_keys(&self) -> ItemModelRegistryKeys<'_> {
@@ -47,7 +51,17 @@ impl<'a> ItemBakeEnv<'a> {
     }
 }
 
-/// The living entity holding the stack, when there is one.
+/// Spatial and identity inputs an `ItemOwner` supplies to `minecraft:time`
+/// (`Time.java:55-66`) and `minecraft:compass` (`CompassAngleState.java:58-89`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ItemOwnerPose {
+    pub(crate) position: [f64; 3],
+    pub(crate) y_rot_degrees: f32,
+    pub(crate) is_local_player: bool,
+    pub(crate) is_player: bool,
+}
+
+/// The entity or block-entity owner holding the stack, when there is one.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ItemOwner<'a> {
     pub(crate) entity_type: Option<&'a str>,
@@ -55,6 +69,84 @@ pub(crate) struct ItemOwner<'a> {
     pub(crate) team_color_rgb: Option<u32>,
     pub(crate) using_item: bool,
     pub(crate) using_item_ticks: f32,
+    pub(crate) fishing_rod_cast: bool,
+    pub(crate) pose: Option<ItemOwnerPose>,
+    pub(crate) seed: i32,
+}
+
+/// Samples world clock and dimension environment attributes at `position` (or the
+/// level's unsampled defaults when `position` is absent) for `minecraft:time`.
+pub(crate) fn sample_item_model_time_context(
+    world: &WorldStore,
+    position: Option<[f64; 3]>,
+) -> Option<ItemModelTimeContext> {
+    let time = world.world_time()?;
+    let environment_attributes = position
+        .map_or_else(
+            || world.sampled_client_environment_attributes(),
+            |pos| {
+                world.sampled_client_environment_attributes_at(
+                    pos,
+                    EnvironmentBiomeSampling::Direct,
+                )
+            },
+        )
+        .ok();
+    let has_authoritative_dimension_type = world
+        .registry_content(bbb_client_world::DIMENSION_TYPE_REGISTRY)
+        .is_some();
+    Some(ItemModelTimeContext {
+        game_time: time.game_time,
+        day_time: time.day_time,
+        sun_angle_degrees: environment_attributes
+            .as_ref()
+            .and_then(|attributes| attributes.sun_angle_degrees)
+            .or_else(|| has_authoritative_dimension_type.then_some(0.0)),
+        moon_phase_index: environment_attributes
+            .as_ref()
+            .and_then(|attributes| attributes.moon_phase)
+            .map(crate::runtime::client_moon_phase_index)
+            .or_else(|| has_authoritative_dimension_type.then_some(0)),
+    })
+}
+
+/// Projects `ItemModelCompassContext` for an owner at `pose`.
+/// Vanilla `CompassAngleState.java:122`: only `Player` owners expose
+/// `lastDeathLocation` for recovery compasses.
+pub(crate) fn sample_item_model_compass_context<'w>(
+    world: &'w WorldStore,
+    pose: ItemOwnerPose,
+) -> Option<ItemModelCompassContext<'w>> {
+    let level = world.level_info()?;
+    let spawn = world
+        .local_player()
+        .default_spawn
+        .as_ref()
+        .map(|spawn| ItemModelCompassTarget {
+            dimension: spawn.dimension.as_str(),
+            pos: [spawn.pos.x, spawn.pos.y, spawn.pos.z],
+        });
+    let recovery = pose
+        .is_player
+        .then(|| {
+            level
+                .last_death_location
+                .as_ref()
+                .map(|target| ItemModelCompassTarget {
+                    dimension: target.dimension.as_str(),
+                    pos: [target.pos.x, target.pos.y, target.pos.z],
+                })
+        })
+        .flatten();
+    Some(ItemModelCompassContext {
+        game_time: world.world_time().map_or(0, |time| time.game_time),
+        level_dimension: level.dimension.as_str(),
+        owner_position: pose.position,
+        owner_y_rot_degrees: pose.y_rot_degrees,
+        owner_is_local_player: pose.is_local_player,
+        spawn,
+        recovery,
+    })
 }
 
 /// Where and how one baked stack is submitted.
@@ -174,12 +266,25 @@ pub(crate) fn bake_item_stack(
     let item_runtime = env.item_runtime;
     let effective_stack = env.world.effective_item_stack(stack);
     let stack = effective_stack.as_ref();
+    let time = owner.pose.and_then(|pose| {
+        item_runtime
+            .item_model_uses_time(stack)
+            .then(|| sample_item_model_time_context(env.world, Some(pose.position)))
+            .flatten()
+    });
+    let compass = owner
+        .pose
+        .and_then(|pose| sample_item_model_compass_context(env.world, pose));
     let context = ItemModelContext {
+        time,
+        compass,
         owner_main_hand_left: owner.main_hand_left,
         context_entity_type: owner.entity_type,
         owner_team_color_rgb: owner.team_color_rgb,
         using_item: owner.using_item,
         use_context: item_use_context(env.world, item_runtime, stack, owner),
+        fishing_rod_cast: owner.fishing_rod_cast,
+        seed: owner.seed,
         ..env.model_context(display_context)
     };
     let Some(geometry) = item_runtime.resolve_item_model(stack, &context) else {

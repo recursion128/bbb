@@ -117,6 +117,8 @@ pub(super) fn bake_held_hand(
         BlockModelDisplayContext::ThirdPersonRightHand
     };
     let using_item = entity_hand_using_item(instance, off_hand);
+    let mut owner = entity_item_owner(env.world, instance, using_item);
+    owner.fishing_rod_cast = player_held_hand_fishing_rod_cast(env, instance, off_hand, stack);
     // Vanilla `PlayerItemInHandLayer.submitArmWithItem`: an avatar using a spyglass in this hand
     // outside a melee swing (`attackTime < 1e-5`) replaces the in-hand render with
     // `renderItemHeldToEye` — the stack resolved at `ItemDisplayContext.HEAD` with the same living
@@ -132,7 +134,7 @@ pub(super) fn bake_held_hand(
                 env,
                 stack,
                 BlockModelDisplayContext::Head,
-                &entity_item_owner(env.world, instance, using_item),
+                &owner,
                 &ItemPlacement::attached_to_entity(
                     instance,
                     eye,
@@ -150,7 +152,7 @@ pub(super) fn bake_held_hand(
             env,
             stack,
             context,
-            &entity_item_owner(env.world, instance, using_item),
+            &owner,
             &ItemPlacement::attached_to_entity(
                 instance,
                 hand,
@@ -453,12 +455,58 @@ fn entity_item_owner(
     instance: &EntityModelInstance,
     using_item: bool,
 ) -> ItemOwner<'static> {
+    let is_player = matches!(instance.kind, EntityModelKind::Player { .. });
     ItemOwner {
         entity_type: entity_model_context_entity_type(instance.kind),
         main_hand_left: Some(instance.render_state.main_arm_left),
         team_color_rgb: world.entity_team_color_rgb(instance.entity_id),
         using_item,
         using_item_ticks: entity_use_elapsed_ticks(instance, using_item),
+        fishing_rod_cast: false,
+        pose: Some(ItemOwnerPose {
+            position: [
+                f64::from(instance.position[0]),
+                f64::from(instance.position[1]),
+                f64::from(instance.position[2]),
+            ],
+            // Vanilla `LivingEntity.getVisualRotationYInDegrees` (`LivingEntity.java:3881`).
+            y_rot_degrees: instance.render_state.body_rot,
+            is_local_player: world.local_player_id() == Some(instance.entity_id),
+            is_player,
+        }),
+        seed: instance.entity_id,
+    }
+}
+
+/// Vanilla `FishingRodCast.get` (`FishingRodCast.java:17-22`) and
+/// `FishingHookRenderer.getHoldingArm` (`FishingHookRenderer.java:66-68`).
+fn player_held_hand_fishing_rod_cast(
+    env: &ItemBakeEnv<'_>,
+    instance: &EntityModelInstance,
+    off_hand: bool,
+    stack: &ItemStackSummary,
+) -> bool {
+    if !matches!(instance.kind, EntityModelKind::Player { .. })
+        || env.world.player_fishing_bobber_id(instance.entity_id).is_none()
+        || !held_stack_is_vanilla_item_type(
+            env.item_runtime,
+            stack,
+            item_types::VANILLA_ITEM_FISHING_ROD_ID,
+        )
+    {
+        return false;
+    }
+    let main_hand_holds_rod = env.world.held_item(instance.entity_id, false).is_some_and(|s| {
+        held_stack_is_vanilla_item_type(
+            env.item_runtime,
+            s,
+            item_types::VANILLA_ITEM_FISHING_ROD_ID,
+        )
+    });
+    if main_hand_holds_rod {
+        !off_hand
+    } else {
+        off_hand
     }
 }
 
@@ -472,14 +520,19 @@ pub(super) fn held_stack_is_spyglass(
     item_runtime: &NativeItemRuntime,
     stack: &ItemStackSummary,
 ) -> bool {
+    held_stack_is_vanilla_item_type(item_runtime, stack, item_types::VANILLA_ITEM_SPYGLASS_ID)
+}
+
+fn held_stack_is_vanilla_item_type(
+    item_runtime: &NativeItemRuntime,
+    stack: &ItemStackSummary,
+    vanilla_item_type_id: i32,
+) -> bool {
     stack.item_id.is_some_and(|item_id| {
         item_runtime
             .item_resource_id(item_id)
             .is_some_and(|resource_id| {
-                item_types::vanilla_item_resource_id_matches_type(
-                    resource_id,
-                    item_types::VANILLA_ITEM_SPYGLASS_ID,
-                )
+                item_types::vanilla_item_resource_id_matches_type(resource_id, vanilla_item_type_id)
             })
     })
 }

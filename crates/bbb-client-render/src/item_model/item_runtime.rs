@@ -556,6 +556,9 @@ pub struct ItemModelCompassContext<'a> {
     pub level_dimension: &'a str,
     pub owner_position: [f64; 3],
     pub owner_y_rot_degrees: f32,
+    /// Vanilla `CompassAngleState.java:62`: only the local player uses the
+    /// stateful compass wobbler when the level runs normally.
+    pub owner_is_local_player: bool,
     pub spawn: Option<ItemModelCompassTarget<'a>>,
     pub recovery: Option<ItemModelCompassTarget<'a>>,
 }

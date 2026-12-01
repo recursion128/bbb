@@ -21,7 +21,8 @@ use bbb_client_world::{ItemFrameFacing, ItemFrameRenderState, TerrainLight, Worl
 use glam::{Mat4, Vec3};
 
 use crate::item_models::{
-    bake_item_stack, ItemBakeEnv, ItemOwner, ItemPlacement, ItemRegistryKeySet,
+    bake_item_stack, push_resident_item_outline_instances_for_asset, ItemBakeEnv, ItemOwner,
+    ItemOwnerPose, ItemPlacement, ItemRegistryKeySet,
 };
 use crate::map_textures::{MapTextureExtractionCache, MAP_SIZE};
 use bbb_client_render::item_model::NativeItemRuntime;
@@ -113,6 +114,7 @@ pub(crate) fn item_frame_models_with_map_cache(
         let border = terrain_textures.item_frame_border_quads(state.glow, map.is_some());
         if !state.invisible && !border.is_empty() {
             let border_transform = base * Mat4::from_translation(Vec3::splat(-0.5));
+            let border_light = item_frame_border_light(state.glow, state.light);
             let identity = ItemModelAssetIdentity::new(
                 Arc::<str>::from(if state.glow {
                     "minecraft:block/glow_item_frame"
@@ -129,12 +131,12 @@ pub(crate) fn item_frame_models_with_map_cache(
                 source: ItemModelAssetSource::Quads(Arc::clone(&border)),
             });
             residency.instances.push(ItemModelInstanceRequest {
-                identity,
+                identity: identity.clone(),
                 atlas: ItemModelAtlasKind::Blocks,
                 geometry_class: ItemModelGeometryClass::Solid,
                 transform: border_transform,
                 tint: [1.0; 4],
-                light: item_frame_border_light(state.glow, state.light),
+                light: border_light,
                 overlay: ITEM_MODEL_NO_OVERLAY,
                 foil: ItemModelFoil::None,
                 target: ItemModelDrawTarget::BlockFeature,
@@ -145,6 +147,19 @@ pub(crate) fn item_frame_models_with_map_cache(
                 .expect("item-frame submit order overflow"),
                 scissor: None,
             });
+            // Vanilla `ItemFrameRenderer.java:69`: pass `state.outlineColor` to the visible border.
+            if let Some(outline_color) = state.outline_color {
+                push_resident_item_outline_instances_for_asset(
+                    &mut residency,
+                    identity,
+                    ItemModelAtlasKind::Blocks,
+                    ItemModelGeometryClass::Solid,
+                    &[border_transform],
+                    outline_color,
+                    border_light,
+                    ITEM_MODEL_NO_OVERLAY,
+                );
+            }
         }
 
         if let Some(map) = map {
@@ -224,7 +239,21 @@ pub(crate) fn item_frame_models_with_map_cache(
             },
             stack,
             BlockModelDisplayContext::Fixed,
-            &ItemOwner::default(),
+            &ItemOwner {
+                entity_type: Some(if state.glow {
+                    "minecraft:glow_item_frame"
+                } else {
+                    "minecraft:item_frame"
+                }),
+                pose: Some(ItemOwnerPose {
+                    position: [state.center.x, state.center.y, state.center.z],
+                    y_rot_degrees: item_frame_visual_y_rot(state.facing, state.rotation),
+                    is_local_player: false,
+                    is_player: false,
+                }),
+                seed: state.entity_id,
+                ..ItemOwner::default()
+            },
             &ItemPlacement {
                 attach: item_attach,
                 left_hand: false,
@@ -232,7 +261,8 @@ pub(crate) fn item_frame_models_with_map_cache(
                 generated_fallback: BlockModelDisplayTransform::default(),
                 light: item_frame_contents_light(state.glow, state.light),
                 target: ItemModelDrawTarget::World,
-                outline_color: None,
+                // Vanilla `ItemFrameRenderer.java:93`: pass `state.outlineColor` to the framed non-map item.
+                outline_color: state.outline_color,
             },
             &mut residency,
         );
@@ -254,6 +284,27 @@ pub(crate) fn item_frame_models_with_map_cache(
         map_decoration_textures,
         map_decoration_surfaces,
         map_text_surfaces,
+    }
+}
+
+/// Vanilla `ItemFrame.getVisualRotationYInDegrees` (`ItemFrame.java:422-425`).
+fn item_frame_visual_y_rot(facing: ItemFrameFacing, rotation: u8) -> f32 {
+    let (data_2d, rotation_correction) = match facing {
+        ItemFrameFacing::Down => (-1, -90),
+        ItemFrameFacing::Up => (-1, 90),
+        ItemFrameFacing::South => (0, 0),
+        ItemFrameFacing::West => (1, 0),
+        ItemFrameFacing::North => (2, 0),
+        ItemFrameFacing::East => (3, 0),
+    };
+    let raw = (180 + data_2d * 90 + i32::from(rotation) * 45 + rotation_correction) as f32;
+    let wrapped = raw % 360.0;
+    if wrapped >= 180.0 {
+        wrapped - 360.0
+    } else if wrapped < -180.0 {
+        wrapped + 360.0
+    } else {
+        wrapped
     }
 }
 

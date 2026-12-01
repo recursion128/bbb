@@ -1117,9 +1117,22 @@ impl EntityStore {
                 entity_accessors.shared_flags_default,
             ) & entity_accessors.invisible_mask
                 != 0,
+            outline_color: None,
             item: item_frame_item(accessors, &metadata.data_values),
             map_id: item_frame_map_id(accessors, &metadata.data_values),
         })
+    }
+
+    pub(crate) fn glowing_entity_identity(&self, id: i32) -> Option<(i32, Uuid)> {
+        let entity = self.record(id)?;
+        let accessors = vanilla_entity_metadata_entity_accessors()?;
+        let shared_flags = entity_data_byte(
+            &entity.metadata.data_values,
+            accessors.shared_flags_data_id,
+            accessors.shared_flags_default,
+        );
+        (shared_flags & accessors.glowing_mask != 0)
+            .then_some((entity.identity.entity_type_id, entity.identity.uuid))
     }
 
     /// The item a humanoid entity holds in its main (`off_hand = false`) or off hand (vanilla

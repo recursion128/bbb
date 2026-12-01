@@ -2176,6 +2176,7 @@ fn hotbar_item_icons_project_spawn_compass_range_dispatch() {
                     level_dimension: "minecraft:overworld",
                     owner_position: [0.5, 64.0, 0.5],
                     owner_y_rot_degrees: 0.0,
+                    owner_is_local_player: true,
                     spawn: Some(bbb_client_render::item_model::ItemModelCompassTarget {
                         dimension: "minecraft:overworld",
                         pos: [10, 64, 0],
@@ -2216,6 +2217,7 @@ fn hotbar_item_icons_project_spawn_compass_range_dispatch() {
                     level_dimension: "minecraft:overworld",
                     owner_position: [0.5, 64.0, 0.5],
                     owner_y_rot_degrees: 0.0,
+                    owner_is_local_player: true,
                     spawn: Some(bbb_client_render::item_model::ItemModelCompassTarget {
                         dimension: "minecraft:overworld",
                         pos: [10, 64, 0],
@@ -2393,6 +2395,7 @@ fn hotbar_item_icons_project_lodestone_compass_range_dispatch() {
                     level_dimension: "minecraft:overworld",
                     owner_position: [0.5, 64.0, 0.5],
                     owner_y_rot_degrees: 0.0,
+                    owner_is_local_player: true,
                     spawn: None,
                     recovery: None,
                 }),
@@ -2486,6 +2489,7 @@ fn hotbar_item_icons_project_recovery_compass_range_dispatch() {
                     level_dimension: "minecraft:overworld",
                     owner_position: [0.5, 64.0, 0.5],
                     owner_y_rot_degrees: 0.0,
+                    owner_is_local_player: true,
                     spawn: None,
                     recovery: Some(bbb_client_render::item_model::ItemModelCompassTarget {
                         dimension: "minecraft:overworld",

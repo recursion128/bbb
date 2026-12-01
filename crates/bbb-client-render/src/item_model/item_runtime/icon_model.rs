@@ -150,7 +150,10 @@ fn compass_value(
             .map(|target| target.pos),
     };
     if let Some(target_pos) = target_pos {
-        let wobble_state = wobble.then_some((target, state_id));
+        // Vanilla `CompassAngleState.java:62-70`: only the local player uses the
+        // stateful compass wobbler; non-local and block-entity owners point
+        // directly from their facing.
+        let wobble_state = (wobble && compass.owner_is_local_player).then_some((target, state_id));
         if let Some(rotation) = compass_rotation_to_target(ctx, compass, target_pos, wobble_state) {
             return rotation;
         }
@@ -169,16 +172,15 @@ fn compass_value(
         .unwrap_or(0.0)
 }
 
-/// Vanilla `Time.get`.
+/// Vanilla `Time.get` (`NeedleDirectionHelper.java:16-26`, `Time.java:55-66`):
+/// accepts any `ItemOwner` (including non-living owners such as `ShelfBlockEntity`)
+/// as long as the caller supplies the sampled `time_context`.
 fn time_value(
     source: TimeSource,
     ctx: IconResolveContext<'_>,
     wobble: bool,
     state_id: Option<u64>,
 ) -> f32 {
-    if ctx.context_entity_type.is_none() {
-        return 0.0;
-    }
     let Some(time) = ctx.time_context else {
         return 0.0;
     };

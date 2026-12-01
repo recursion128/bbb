@@ -885,6 +885,26 @@ impl NativeItemRuntime {
             .collect()
     }
 
+    /// Whether the stack's item model tree can evaluate `minecraft:time`
+    /// (or nests bundle items that might). Callers use this to avoid sampling
+    /// environment attributes for stacks whose models never read time.
+    pub fn item_model_uses_time(&self, stack: &ItemStackSummary) -> bool {
+        let Some(protocol_id) = stack.item_id else {
+            return false;
+        };
+        let Some(item_id) = self.item_resource_id_for_protocol_id(protocol_id) else {
+            return false;
+        };
+        let Some(item_model_id) = item_model_id_for_stack(item_id, Some(&stack.component_patch))
+        else {
+            return false;
+        };
+        self.item_icon_models
+            .get(item_model_id)
+            .or_else(|| self.mod_item_icon_models.get(item_model_id))
+            .is_some_and(ItemIconModel::uses_time)
+    }
+
     /// The single client-item resolver: selects the stack's model tree for
     /// `context` and returns its ordered leaves, keeping `minecraft:special`
     /// leaves (vanilla `ItemModelResolver.appendItemLayers`).

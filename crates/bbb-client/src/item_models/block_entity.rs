@@ -21,7 +21,7 @@ use glam::{Mat4, Vec3};
 use bbb_client_render::item_model::NativeItemRuntime;
 
 use super::dropped::{cluster_transforms, item_cluster_seed, rendered_amount};
-use super::stack::{bake_item_stack, ItemBakeEnv, ItemOwner, ItemPlacement};
+use super::stack::{bake_item_stack, ItemBakeEnv, ItemOwner, ItemOwnerPose, ItemPlacement};
 use super::ItemRegistryKeySet;
 use crate::entity_variant_textures::NativeEntityVariantTextureRuntime;
 
@@ -79,6 +79,7 @@ pub(crate) fn block_entity_item_models(
                 stack,
                 campfire_item_transform(&source, *slot),
                 BlockModelDisplayContext::Fixed,
+                &ItemOwner::default(),
                 light,
                 &mut residency,
             );
@@ -88,6 +89,20 @@ pub(crate) fn block_entity_item_models(
         source_is_visible(pos, DEFAULT_BLOCK_ENTITY_VIEW_DISTANCE)
     }) {
         let light = block_entity_shader_light(world, source.pos);
+        // Vanilla `ShelfRenderer.extractRenderState` (`ShelfRenderer.java:46-54`) and
+        // `ShelfBlockEntity` `ItemOwner` (`ShelfBlockEntity.java:126-133`): block center
+        // and `facing.getOpposite().toYRot()`.
+        let shelf_pose = ItemOwnerPose {
+            position: [
+                f64::from(source.pos.x) + 0.5,
+                f64::from(source.pos.y) + 0.5,
+                f64::from(source.pos.z) + 0.5,
+            ],
+            y_rot_degrees: horizontal_direction_y_rot((source.facing_2d + 2) % 4),
+            is_local_player: false,
+            is_player: false,
+        };
+        let shelf_seed = shelf_block_pos_seed(source.pos);
         for (slot, stack) in &source.items {
             // `ShelfRenderer.submitItem` seats the item from its model-space bounds.
             let mut item = ItemModelResidencyFrame::default();
@@ -96,6 +111,11 @@ pub(crate) fn block_entity_item_models(
                 stack,
                 Mat4::IDENTITY,
                 BlockModelDisplayContext::OnShelf,
+                &ItemOwner {
+                    pose: Some(shelf_pose),
+                    seed: shelf_seed.wrapping_add(i32::from(*slot)),
+                    ..ItemOwner::default()
+                },
                 light,
                 &mut item,
             );
@@ -128,6 +148,7 @@ pub(crate) fn block_entity_item_models(
             &source.item,
             brushable_item_transform(&source),
             BlockModelDisplayContext::Fixed,
+            &ItemOwner::default(),
             shader_light(coords),
             &mut residency,
         );
@@ -144,6 +165,7 @@ pub(crate) fn block_entity_item_models(
             &source.item,
             Mat4::IDENTITY,
             BlockModelDisplayContext::Ground,
+            &ItemOwner::default(),
             light,
             &mut item,
         );
@@ -387,11 +409,20 @@ fn shader_light(coords: u32) -> [f32; 2] {
     ]
 }
 
+/// Vanilla `HashCommon.long2int(pos.asLong())` (`ShelfRenderer.java:46`).
+fn shelf_block_pos_seed(pos: BlockPos) -> i32 {
+    let packed = ((u64::from(pos.x as u32) & 0x3FF_FFFF) << 38)
+        | ((u64::from(pos.z as u32) & 0x3FF_FFFF) << 12)
+        | (u64::from(pos.y as u32) & 0xFFF);
+    (packed ^ (packed >> 32)) as i32
+}
+
 fn bake_block_entity_item(
     env: &ItemBakeEnv<'_>,
     stack: &bbb_protocol::packets::ItemStackSummary,
     transform: Mat4,
     context: BlockModelDisplayContext,
+    owner: &ItemOwner<'_>,
     light: [f32; 2],
     residency: &mut ItemModelResidencyFrame,
 ) {
@@ -399,7 +430,7 @@ fn bake_block_entity_item(
         env,
         stack,
         context,
-        &ItemOwner::default(),
+        owner,
         &ItemPlacement {
             attach: transform,
             left_hand: false,

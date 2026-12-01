@@ -75,31 +75,16 @@ impl<'w> HudItemModelContext<'w> {
         registry_keys: ItemRegistryKeySet,
     ) -> Self {
         let context_dimension = world.level_info().map(|level| level.dimension.as_str());
-        let compass_spawn = world.local_player().default_spawn.as_ref().map(|spawn| {
-            bbb_client_render::item_model::ItemModelCompassTarget {
-                dimension: spawn.dimension.as_str(),
-                pos: [spawn.pos.x, spawn.pos.y, spawn.pos.z],
-            }
-        });
-        let compass_recovery = world.level_info().and_then(|level| {
-            level.last_death_location.as_ref().map(|target| {
-                bbb_client_render::item_model::ItemModelCompassTarget {
-                    dimension: target.dimension.as_str(),
-                    pos: [target.pos.x, target.pos.y, target.pos.z],
-                }
-            })
-        });
-        let compass = context_dimension.and_then(|level_dimension| {
-            world.local_player_pose().map(|pose| {
-                bbb_client_render::item_model::ItemModelCompassContext {
-                    game_time: world.world_time().map(|time| time.game_time).unwrap_or(0),
-                    level_dimension,
-                    owner_position: [pose.position.x, pose.position.y, pose.position.z],
-                    owner_y_rot_degrees: pose.y_rot,
-                    spawn: compass_spawn,
-                    recovery: compass_recovery,
-                }
-            })
+        let compass = world.local_player_pose().and_then(|pose| {
+            crate::item_models::sample_item_model_compass_context(
+                world,
+                crate::item_models::ItemOwnerPose {
+                    position: [pose.position.x, pose.position.y, pose.position.z],
+                    y_rot_degrees: pose.y_rot,
+                    is_local_player: true,
+                    is_player: true,
+                },
+            )
         });
         Self {
             world,
@@ -114,36 +99,11 @@ impl<'w> HudItemModelContext<'w> {
 
     fn time(&self) -> Option<ItemModelTimeContext> {
         *self.time.get_or_init(|| {
-            let world = self.world;
-            let time = world.world_time()?;
-            let environment_attributes = world
+            let position = self
+                .world
                 .local_player_pose()
-                .map_or_else(
-                    || world.sampled_client_environment_attributes(),
-                    |pose| {
-                        world.sampled_client_environment_attributes_at(
-                            [pose.position.x, pose.position.y, pose.position.z],
-                            EnvironmentBiomeSampling::Direct,
-                        )
-                    },
-                )
-                .ok();
-            let has_authoritative_dimension_type = world
-                .registry_content(bbb_client_world::DIMENSION_TYPE_REGISTRY)
-                .is_some();
-            Some(ItemModelTimeContext {
-                game_time: time.game_time,
-                day_time: time.day_time,
-                sun_angle_degrees: environment_attributes
-                    .as_ref()
-                    .and_then(|attributes| attributes.sun_angle_degrees)
-                    .or_else(|| has_authoritative_dimension_type.then_some(0.0)),
-                moon_phase_index: environment_attributes
-                    .as_ref()
-                    .and_then(|attributes| attributes.moon_phase)
-                    .map(client_moon_phase_index)
-                    .or_else(|| has_authoritative_dimension_type.then_some(0)),
-            })
+                .map(|pose| [pose.position.x, pose.position.y, pose.position.z]);
+            crate::item_models::sample_item_model_time_context(self.world, position)
         })
     }
 

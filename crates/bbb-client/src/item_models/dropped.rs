@@ -763,7 +763,7 @@ fn push_resident_item_instances_for_asset(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::item_models) fn push_resident_item_outline_instances_for_asset(
+pub(crate) fn push_resident_item_outline_instances_for_asset(
     frame: &mut ItemModelResidencyFrame,
     identity: ItemModelAssetIdentity,
     atlas: ItemModelAtlasKind,

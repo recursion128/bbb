@@ -1463,9 +1463,19 @@ impl WorldStore {
         }
 
         let scoreboard_name = self.entity_scoreboard_name(source);
+        self.outline_color_for_scoreboard_name(&scoreboard_name)
+    }
+
+    pub(super) fn glowing_entity_outline_color(&self, entity_id: i32) -> Option<u32> {
+        let (entity_type_id, uuid) = self.entities.glowing_entity_identity(entity_id)?;
+        let scoreboard_name = self.scoreboard_name_for_identity(entity_type_id, uuid);
+        Some(self.outline_color_for_scoreboard_name(&scoreboard_name))
+    }
+
+    fn outline_color_for_scoreboard_name(&self, scoreboard_name: &str) -> u32 {
         let rgb = self
             .scoreboard
-            .team_color_rgb_for_scoreboard_name(&scoreboard_name)
+            .team_color_rgb_for_scoreboard_name(scoreboard_name)
             .unwrap_or(VANILLA_DEFAULT_ENTITY_OUTLINE_RGB);
         VANILLA_OPAQUE_ALPHA | rgb
     }

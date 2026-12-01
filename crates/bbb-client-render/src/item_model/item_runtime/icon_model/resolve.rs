@@ -383,6 +383,32 @@ pub(super) fn lodestone_target_for_patch(
 }
 
 impl ItemIconModel {
+    pub(crate) fn uses_time(&self) -> bool {
+        match self {
+            Self::Empty | Self::Layers { .. } => false,
+            Self::BundleSelectedItem => true,
+            Self::Special { base, .. } => base.uses_time(),
+            Self::Transformed { model, .. } => model.uses_time(),
+            Self::Condition {
+                on_true, on_false, ..
+            } => on_true.uses_time() || on_false.uses_time(),
+            Self::RangeDispatch {
+                property,
+                entries,
+                fallback,
+                ..
+            } => {
+                matches!(property, ItemModelRangeProperty::Time { .. })
+                    || entries.iter().any(|(_, model)| model.uses_time())
+                    || fallback.uses_time()
+            }
+            Self::Select {
+                cases, fallback, ..
+            } => cases.iter().any(|(_, model)| model.uses_time()) || fallback.uses_time(),
+            Self::Composite(models) => models.iter().any(Self::uses_time),
+        }
+    }
+
     pub(super) fn display_transform(
         &self,
         context: BlockModelDisplayContext,

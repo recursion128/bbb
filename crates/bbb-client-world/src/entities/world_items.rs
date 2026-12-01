@@ -234,6 +234,7 @@ impl WorldStore {
         state.light = self
             .sample_block_light(entity_light_block_pos(state.center))
             .unwrap_or(ENTITY_LIGHT_PROBE_FULL_BRIGHT);
+        state.outline_color = self.glowing_entity_outline_color(state.entity_id);
         Some(state)
     }
 
@@ -253,6 +254,7 @@ impl WorldStore {
             state.light = self
                 .sample_block_light(entity_light_block_pos(state.center))
                 .unwrap_or(ENTITY_LIGHT_PROBE_FULL_BRIGHT);
+            state.outline_color = self.glowing_entity_outline_color(state.entity_id);
             state
         })
     }

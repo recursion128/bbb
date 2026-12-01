@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use bbb_client_assets::{PackRoots, ResourceLocation, SpriteImage};
 use bbb_client_render::{
@@ -8,51 +10,37 @@ use bbb_client_render::{
 
 const END_SKY_TEXTURE: &str = "textures/environment/end_sky.png";
 const CLOUD_TEXTURE: &str = "textures/environment/clouds.png";
-const CELESTIAL_TEXTURES: &[(CelestialTextureKind, &str, &str)] = &[
-    (
-        CelestialTextureKind::Sun,
-        "textures/environment/celestial/sun.png",
-        "minecraft:textures/environment/celestial/sun",
-    ),
-    (
-        CelestialTextureKind::MoonFull,
-        "textures/environment/celestial/moon/full_moon.png",
-        "minecraft:textures/environment/celestial/moon/full_moon",
-    ),
+const CELESTIALS_ATLAS_NAME: &str = "celestials";
+const CELESTIALS_ATLAS_DEFINITION: &str = "atlases/celestials.json";
+const MISSING_TEXTURE_SPRITE_ID: &str = "minecraft:missingno";
+// Vanilla `AtlasManager.java:44` and `SkyRenderer.java:44, 125-126, 149-157`.
+const CELESTIAL_SPRITES: &[(CelestialTextureKind, &str)] = &[
+    (CelestialTextureKind::Sun, "minecraft:sun"),
+    (CelestialTextureKind::MoonFull, "minecraft:moon/full_moon"),
     (
         CelestialTextureKind::MoonWaningGibbous,
-        "textures/environment/celestial/moon/waning_gibbous.png",
-        "minecraft:textures/environment/celestial/moon/waning_gibbous",
+        "minecraft:moon/waning_gibbous",
     ),
     (
         CelestialTextureKind::MoonThirdQuarter,
-        "textures/environment/celestial/moon/third_quarter.png",
-        "minecraft:textures/environment/celestial/moon/third_quarter",
+        "minecraft:moon/third_quarter",
     ),
     (
         CelestialTextureKind::MoonWaningCrescent,
-        "textures/environment/celestial/moon/waning_crescent.png",
-        "minecraft:textures/environment/celestial/moon/waning_crescent",
+        "minecraft:moon/waning_crescent",
     ),
-    (
-        CelestialTextureKind::MoonNew,
-        "textures/environment/celestial/moon/new_moon.png",
-        "minecraft:textures/environment/celestial/moon/new_moon",
-    ),
+    (CelestialTextureKind::MoonNew, "minecraft:moon/new_moon"),
     (
         CelestialTextureKind::MoonWaxingCrescent,
-        "textures/environment/celestial/moon/waxing_crescent.png",
-        "minecraft:textures/environment/celestial/moon/waxing_crescent",
+        "minecraft:moon/waxing_crescent",
     ),
     (
         CelestialTextureKind::MoonFirstQuarter,
-        "textures/environment/celestial/moon/first_quarter.png",
-        "minecraft:textures/environment/celestial/moon/first_quarter",
+        "minecraft:moon/first_quarter",
     ),
     (
         CelestialTextureKind::MoonWaxingGibbous,
-        "textures/environment/celestial/moon/waxing_gibbous.png",
-        "minecraft:textures/environment/celestial/moon/waxing_gibbous",
+        "minecraft:moon/waxing_gibbous",
     ),
 ];
 
@@ -254,30 +242,38 @@ fn load_world_border_image(roots: &PackRoots) -> Result<SpriteImage> {
 }
 
 fn load_celestial_images(roots: &PackRoots) -> Result<Vec<CelestialTextureImage>> {
-    CELESTIAL_TEXTURES
-        .iter()
-        .map(|(kind, path, id)| load_celestial_image(roots, *kind, path, id))
-        .collect()
-}
+    let definition = ResourceLocation::parse(CELESTIALS_ATLAS_DEFINITION)?;
+    if roots
+        .resource_stack()
+        .get_resource_stack(&definition)
+        .is_empty()
+    {
+        anyhow::bail!("missing celestials atlas definition minecraft:{CELESTIALS_ATLAS_DEFINITION}");
+    }
+    let mut sprites: HashMap<String, SpriteImage> = roots
+        .load_atlas_texture_images(CELESTIALS_ATLAS_NAME)?
+        .into_iter()
+        .map(|image| (image.id.clone(), image))
+        .collect();
+    let missingno = sprites.remove(MISSING_TEXTURE_SPRITE_ID);
 
-fn load_celestial_image(
-    roots: &PackRoots,
-    kind: CelestialTextureKind,
-    path: &str,
-    id: &str,
-) -> Result<CelestialTextureImage> {
-    let location = ResourceLocation::parse(path)?;
-    let resources = roots.resource_stack();
-    let resource = resources
-        .get_resource(&location)
-        .with_context(|| format!("missing celestial texture minecraft:{path}"))?;
-    let image = SpriteImage::from_pack_resource(id, &resource, &resources)?;
-    Ok(CelestialTextureImage {
-        kind,
-        width: image.width,
-        height: image.height,
-        rgba: image.rgba,
-    })
+    CELESTIAL_SPRITES
+        .iter()
+        .map(|(kind, sprite_id)| {
+            let image = sprites
+                .remove(*sprite_id)
+                .or_else(|| missingno.clone())
+                .with_context(|| {
+                    format!("missing sprite {sprite_id} in atlas {CELESTIALS_ATLAS_NAME}")
+                })?;
+            Ok(CelestialTextureImage {
+                kind: *kind,
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -308,8 +304,25 @@ mod tests {
     fn loads_vanilla_celestial_textures_from_resource_stack_in_phase_order() {
         let temp = unique_temp_dir("bbb-celestial-textures");
         let sources = temp.join("sources").join("26.1");
-        for (_, path, _) in CELESTIAL_TEXTURES {
-            let texture_path = sources.join("assets").join("minecraft").join(path);
+        let atlas_path = sources
+            .join("assets")
+            .join("minecraft")
+            .join(CELESTIALS_ATLAS_DEFINITION);
+        std::fs::create_dir_all(atlas_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &atlas_path,
+            r#"{"sources":[{"type":"minecraft:directory","source":"environment/celestial","prefix":""}]}"#,
+        )
+        .unwrap();
+        for (_, sprite_id) in CELESTIAL_SPRITES {
+            let relative = sprite_id.strip_prefix("minecraft:").unwrap();
+            let texture_path = sources
+                .join("assets")
+                .join("minecraft")
+                .join("textures")
+                .join("environment")
+                .join("celestial")
+                .join(format!("{relative}.png"));
             std::fs::create_dir_all(texture_path.parent().unwrap()).unwrap();
             write_png(&texture_path, 8, 8);
         }
@@ -317,7 +330,7 @@ mod tests {
 
         let images = load_celestial_images(&roots).unwrap();
 
-        assert_eq!(images.len(), CELESTIAL_TEXTURES.len());
+        assert_eq!(images.len(), CELESTIAL_SPRITES.len());
         assert_eq!(images[0].kind, CelestialTextureKind::Sun);
         assert_eq!(images[1].kind, CelestialTextureKind::MoonFull);
         assert_eq!(images[2].kind, CelestialTextureKind::MoonWaningGibbous);
@@ -328,6 +341,36 @@ mod tests {
         assert!(images
             .iter()
             .all(|image| (image.width, image.height) == (8, 8)));
+
+        // Overlay pack remaps `minecraft:sun` through `atlases/celestials.json`
+        // without replacing the original `textures/environment/celestial/sun.png`.
+        let pack = temp.join("celestial-pack");
+        let pack_atlas = pack
+            .join("assets")
+            .join("minecraft")
+            .join(CELESTIALS_ATLAS_DEFINITION);
+        std::fs::create_dir_all(pack_atlas.parent().unwrap()).unwrap();
+        std::fs::write(
+            &pack_atlas,
+            r#"{"sources":[{"type":"minecraft:single","resource":"minecraft:environment/celestial/custom_sun","sprite":"minecraft:sun"}]}"#,
+        )
+        .unwrap();
+        let custom_sun = pack
+            .join("assets")
+            .join("minecraft")
+            .join("textures")
+            .join("environment")
+            .join("celestial")
+            .join("custom_sun.png");
+        std::fs::create_dir_all(custom_sun.parent().unwrap()).unwrap();
+        write_png_color(&custom_sun, 4, 4, [200, 120, 40, 255]);
+
+        let remapped_roots = roots.with_resource_pack_dirs([pack]);
+        let remapped = load_celestial_images(&remapped_roots).unwrap();
+        assert_eq!(remapped[0].kind, CelestialTextureKind::Sun);
+        assert_eq!((remapped[0].width, remapped[0].height), (4, 4));
+        assert_eq!(&remapped[0].rgba[..4], &[200, 120, 40, 255]);
+
         std::fs::remove_dir_all(temp).unwrap();
     }
 
@@ -424,7 +467,11 @@ mod tests {
     }
 
     fn write_png(path: &std::path::Path, width: u32, height: u32) {
-        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([7, 11, 13, 255]));
+        write_png_color(path, width, height, [7, 11, 13, 255]);
+    }
+
+    fn write_png_color(path: &std::path::Path, width: u32, height: u32, rgba: [u8; 4]) {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba(rgba));
         image.save(path).unwrap();
     }
 }

@@ -282,6 +282,7 @@ pub struct ItemFrameRenderState<'a> {
     pub rotation: u8,
     pub glow: bool,
     pub invisible: bool,
+    pub outline_color: Option<u32>,
     pub item: Option<&'a ProtocolItemStackSummary>,
     pub map_id: Option<i32>,
 }

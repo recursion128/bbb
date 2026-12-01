@@ -640,7 +640,7 @@ pub(super) fn overworld_moon_phase(day_time: i64) -> SkyMoonPhase {
     SkyMoonPhase::from_vanilla_index(phase as usize)
 }
 
-pub(super) fn client_moon_phase_index(phase: bbb_client_world::ClientMoonPhase) -> u8 {
+pub(crate) fn client_moon_phase_index(phase: bbb_client_world::ClientMoonPhase) -> u8 {
     match phase {
         bbb_client_world::ClientMoonPhase::FullMoon => 0,
         bbb_client_world::ClientMoonPhase::WaningGibbous => 1,

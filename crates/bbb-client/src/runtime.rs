@@ -374,7 +374,7 @@ mod weather;
 #[cfg(test)]
 pub(crate) use weather::clear_color_for_day_time;
 use weather::terrain_camera_position;
-pub(crate) use weather::CameraEnvironmentColors;
+pub(crate) use weather::{client_moon_phase_index, CameraEnvironmentColors};
 use weather::{
     apply_atmospheric_rain_fog_distance, apply_fog_brightening, apply_weather_cloud_color_layers,
     apply_weather_sky_color_layers, apply_weather_star_brightness_layers,
@@ -382,7 +382,7 @@ use weather::{
     atmospheric_fog_distance_for_dimension, atmospheric_rain_fog_target_multiplier,
     atmospheric_sky_fog_end, camera_environment_colors_from_cached_sample,
     clear_color_for_atmospheric_environment, clear_color_from_argb, clear_color_to_argb,
-    clear_color_with_sky_flash, client_moon_phase_index, dimension_fog_color_for_kind,
+    clear_color_with_sky_flash, dimension_fog_color_for_kind,
     dimension_sky_color_for_kind, overworld_moon_angle, overworld_moon_phase, overworld_star_angle,
     overworld_sun_angle, rain_weather_column, rgb_u8_to_argb,
     sampled_camera_fog_and_sky_attributes_at_camera, sampled_full_environment_attributes_at_camera,
