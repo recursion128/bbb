@@ -411,7 +411,6 @@ pub(in crate::client::inventory) fn apply_anvil_result_quick_move_to_slots(
     };
     if item_stack_is_empty(&slots[source_index].item)
         || item_stack_is_empty(&slots[input_index].item)
-        || slots[input_index].item.count != 1
         || !item_stack_is_empty(&slots[additional_index].item)
     {
         return;
@@ -440,35 +439,41 @@ pub(in crate::client::inventory) fn apply_anvil_result_quick_move_to_slots(
     slots.clone_from_slice(&trial);
 }
 
+/// Vanilla `AnvilMenu.onTake` (`AnvilMenu.java:75-100`).
 pub(in crate::client::inventory) fn apply_anvil_result_to_slots(
     slots: &mut [ContainerSlot],
     destination: ResultTakeDestination<'_>,
     result_may_pickup: bool,
-) -> bool {
-    if !result_may_pickup || !destination.may_take() {
-        return false;
+) -> ResultTakeOutcome {
+    if !result_may_pickup {
+        return ResultTakeOutcome::Unsupported;
     }
     let Some(source_index) = slots.iter().position(|slot| slot.slot == ANVIL_RESULT_SLOT) else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(input_index) = slots.iter().position(|slot| slot.slot == ANVIL_INPUT_SLOT) else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(additional_index) = slots
         .iter()
         .position(|slot| slot.slot == ANVIL_ADDITIONAL_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if item_stack_is_empty(&slots[source_index].item)
         || item_stack_is_empty(&slots[input_index].item)
-        || slots[input_index].item.count != 1
         || !item_stack_is_empty(&slots[additional_index].item)
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
 
-    destination.take(slots, source_index, &[input_index])
+    destination.take_with_result_update(
+        slots,
+        source_index,
+        &[ResultTakeInputConsume::Clear(input_index)],
+        ResultTakeRemoval::FullStack,
+        |_| false,
+    )
 }
 
 pub(in crate::client::inventory) fn anvil_result_may_pickup(
@@ -726,18 +731,31 @@ pub(in crate::client::inventory) fn apply_brewing_stand_menu_quick_move_to_slots
                 profiles,
             )
         } else if item_stack_item_id_in_set(&source_item, brewing_potion_item_ids) {
-            move_item_stack_to_slots_where_with_limit(
-                container_id,
-                slots,
-                source_index,
-                &mut moving,
-                BREWING_STAND_BOTTLE_SLOT_START,
-                BREWING_STAND_BOTTLE_SLOT_END,
-                false,
-                |_| true,
-                brewing_stand_slot_max_stack_size,
-                profiles,
-            )
+            // Vanilla `AbstractContainerMenu.doClick` (`AbstractContainerMenu.java:423-427`)
+            // repeats `BrewingStandMenu.quickMoveStack` (`BrewingStandMenu.java:78-81`)
+            // while the source stack retains the same item, filling up to all three
+            // single-item bottle slots in one shift-click.
+            let mut moved_any = false;
+            while item_stack_is_non_empty(&moving) {
+                let count_before = moving.count;
+                if !move_item_stack_to_slots_where_with_limit(
+                    container_id,
+                    slots,
+                    source_index,
+                    &mut moving,
+                    BREWING_STAND_BOTTLE_SLOT_START,
+                    BREWING_STAND_BOTTLE_SLOT_END,
+                    false,
+                    |_| true,
+                    brewing_stand_slot_max_stack_size,
+                    profiles,
+                ) || moving.count == count_before
+                {
+                    break;
+                }
+                moved_any = true;
+            }
+            moved_any
         } else if (BREWING_STAND_PLAYER_MAIN_START..BREWING_STAND_PLAYER_MAIN_END)
             .contains(&slot_num)
         {
@@ -964,41 +982,49 @@ pub(in crate::client::inventory) fn apply_cartography_table_result_quick_move_to
     true
 }
 
+/// Vanilla `CartographyTableMenu` result slot `onTake` (`CartographyTableMenu.java:68-70`).
 pub(in crate::client::inventory) fn apply_cartography_table_result_to_slots(
     slots: &mut [ContainerSlot],
     destination: ResultTakeDestination<'_>,
-) -> bool {
-    if !destination.may_take() {
-        return false;
-    }
+) -> ResultTakeOutcome {
     let Some(source_index) = slots
         .iter()
         .position(|slot| slot.slot == CARTOGRAPHY_TABLE_RESULT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(map_index) = slots
         .iter()
         .position(|slot| slot.slot == CARTOGRAPHY_TABLE_MAP_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(additional_index) = slots
         .iter()
         .position(|slot| slot.slot == CARTOGRAPHY_TABLE_ADDITIONAL_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if item_stack_is_empty(&slots[source_index].item)
         || item_stack_is_empty(&slots[map_index].item)
         || item_stack_is_empty(&slots[additional_index].item)
-        || slots[map_index].item.count != 1
-        || slots[additional_index].item.count != 1
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
 
-    destination.take(slots, source_index, &[map_index, additional_index])
+    destination.take_with_result_update(
+        slots,
+        source_index,
+        &[
+            ResultTakeInputConsume::Decrement(map_index, 1),
+            ResultTakeInputConsume::Decrement(additional_index, 1),
+        ],
+        ResultTakeRemoval::FullStack,
+        |updated| {
+            !item_stack_is_empty(&updated[map_index].item)
+                && !item_stack_is_empty(&updated[additional_index].item)
+        },
+    )
 }
 
 pub(in crate::client::inventory) fn apply_loom_menu_quick_move_to_slots(
@@ -1133,36 +1159,44 @@ pub(in crate::client::inventory) fn apply_loom_result_quick_move_to_slots(
     true
 }
 
+/// Vanilla `LoomMenu` result slot `onTake` (`LoomMenu.java:89-94`).
 pub(in crate::client::inventory) fn apply_loom_result_to_slots(
     slots: &mut [ContainerSlot],
     destination: ResultTakeDestination<'_>,
-) -> bool {
-    if !destination.may_take() {
-        return false;
-    }
+) -> ResultTakeOutcome {
     let Some(source_index) = slots.iter().position(|slot| slot.slot == LOOM_RESULT_SLOT) else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(banner_index) = slots.iter().position(|slot| slot.slot == LOOM_BANNER_SLOT) else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(dye_index) = slots.iter().position(|slot| slot.slot == LOOM_DYE_SLOT) else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(pattern_index) = slots.iter().position(|slot| slot.slot == LOOM_PATTERN_SLOT) else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if item_stack_is_empty(&slots[source_index].item)
         || (matches!(destination, ResultTakeDestination::Drop)
             && slots[source_index].item.count != 1)
         || item_stack_is_empty(&slots[banner_index].item)
         || item_stack_is_empty(&slots[dye_index].item)
-        || slots[banner_index].item.count != 1
-        || slots[dye_index].item.count != 1
         || !item_stack_is_empty(&slots[pattern_index].item)
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
 
-    destination.take(slots, source_index, &[banner_index, dye_index])
+    destination.take_with_result_update(
+        slots,
+        source_index,
+        &[
+            ResultTakeInputConsume::Decrement(banner_index, 1),
+            ResultTakeInputConsume::Decrement(dye_index, 1),
+        ],
+        ResultTakeRemoval::SplitOnSecondary,
+        |updated| {
+            !item_stack_is_empty(&updated[banner_index].item)
+                && !item_stack_is_empty(&updated[dye_index].item)
+        },
+    )
 }

@@ -131,33 +131,36 @@ fn apply_stonecutter_result_quick_move_to_slots(
     slots.clone_from_slice(&trial);
 }
 
+/// Vanilla `StonecutterMenu` result slot `onTake` (`StonecutterMenu.java:62-68`).
 pub(super) fn apply_stonecutter_result_to_slots(
     slots: &mut [ContainerSlot],
     destination: ResultTakeDestination<'_>,
-) -> bool {
-    if !destination.may_take() {
-        return false;
-    }
+) -> ResultTakeOutcome {
     let Some(source_index) = slots
         .iter()
         .position(|slot| slot.slot == STONECUTTER_RESULT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(input_index) = slots
         .iter()
         .position(|slot| slot.slot == STONECUTTER_INPUT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if item_stack_is_empty(&slots[source_index].item)
         || item_stack_is_empty(&slots[input_index].item)
-        || slots[input_index].item.count != 1
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
 
-    destination.take(slots, source_index, &[input_index])
+    destination.take_with_result_update(
+        slots,
+        source_index,
+        &[ResultTakeInputConsume::Decrement(input_index, 1)],
+        ResultTakeRemoval::FullStack,
+        |updated| !item_stack_is_empty(&updated[input_index].item),
+    )
 }
 
 fn stonecutter_accepts_input(

@@ -708,7 +708,7 @@ fn apply_local_smithing_result_quick_move_keeps_stacked_inputs_server_authoritat
 }
 
 #[test]
-fn apply_local_smithing_result_pickup_keeps_stacked_inputs_server_authoritative() {
+fn apply_local_smithing_result_pickup_consumes_one_from_stacked_inputs() {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -718,7 +718,7 @@ fn apply_local_smithing_result_pickup_keeps_stacked_inputs_server_authoritative(
     let mut items = vec![ProtocolItemStackSummary::empty(); SMITHING_TOTAL_SLOT_COUNT as usize];
     items[SMITHING_TEMPLATE_SLOT as usize] = item_stack(42, 2);
     items[SMITHING_BASE_SLOT as usize] = item_stack(43, 1);
-    items[SMITHING_ADDITIONAL_SLOT as usize] = item_stack(44, 1);
+    items[SMITHING_ADDITIONAL_SLOT as usize] = item_stack(44, 3);
     items[SMITHING_RESULT_SLOT as usize] = item_stack(90, 1);
     store.apply_container_set_content(ProtocolContainerSetContent {
         container_id: 7,
@@ -727,28 +727,40 @@ fn apply_local_smithing_result_pickup_keeps_stacked_inputs_server_authoritative(
         carried_item: ProtocolItemStackSummary::empty(),
     });
 
-    assert_eq!(
-        store.apply_local_container_click_slot(ContainerClickSlotRequest {
+    let pickup = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
             slot_num: SMITHING_RESULT_SLOT,
             button_num: 0,
             input: ProtocolContainerInput::Pickup,
-        }),
-        Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-            ProtocolContainerInput::Pickup
-        ))
+        })
+        .unwrap();
+    assert_eq!(
+        pickup.changed_slots,
+        BTreeMap::from([
+            (SMITHING_TEMPLATE_SLOT, hashed_item_stack(42, 1)),
+            (SMITHING_BASE_SLOT, ProtocolHashedStack::Empty),
+            (SMITHING_ADDITIONAL_SLOT, hashed_item_stack(44, 2)),
+            (SMITHING_RESULT_SLOT, ProtocolHashedStack::Empty),
+        ])
     );
+    assert_eq!(pickup.carried_item, hashed_item_stack(90, 1));
     assert_eq!(
         open_container_slot_item(&store, SMITHING_TEMPLATE_SLOT),
-        item_stack(42, 2)
+        item_stack(42, 1)
+    );
+    assert_eq!(
+        open_container_slot_item(&store, SMITHING_BASE_SLOT),
+        ProtocolItemStackSummary::empty()
+    );
+    assert_eq!(
+        open_container_slot_item(&store, SMITHING_ADDITIONAL_SLOT),
+        item_stack(44, 2)
     );
     assert_eq!(
         open_container_slot_item(&store, SMITHING_RESULT_SLOT),
-        item_stack(90, 1)
-    );
-    assert_eq!(
-        store.inventory().cursor_item,
         ProtocolItemStackSummary::empty()
     );
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 1));
 }
 
 #[test]
@@ -1169,7 +1181,7 @@ fn apply_local_grindstone_result_pickup_consumes_inputs_to_cursor() {
 }
 
 #[test]
-fn apply_local_grindstone_result_secondary_pickup_requires_server_authority() {
+fn apply_local_grindstone_and_anvil_result_secondary_pickup_predict_full_take() {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -1186,24 +1198,64 @@ fn apply_local_grindstone_result_secondary_pickup_requires_server_authority() {
         carried_item: ProtocolItemStackSummary::empty(),
     });
 
-    assert_eq!(
-        store.apply_local_container_click_slot(ContainerClickSlotRequest {
+    let grindstone = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
             slot_num: GRINDSTONE_RESULT_SLOT,
             button_num: 1,
             input: ProtocolContainerInput::Pickup,
-        }),
-        Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-            ProtocolContainerInput::Pickup
-        ))
-    );
+        })
+        .unwrap();
     assert_eq!(
-        open_container_slot_item(&store, GRINDSTONE_INPUT_SLOT),
-        item_stack(42, 1)
+        grindstone.changed_slots,
+        BTreeMap::from([
+            (GRINDSTONE_INPUT_SLOT, ProtocolHashedStack::Empty),
+            (GRINDSTONE_RESULT_SLOT, ProtocolHashedStack::Empty),
+        ])
     );
+    assert_eq!(grindstone.carried_item, hashed_item_stack(90, 1));
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 1));
+
+    // Secondary pickup on an Anvil result (e.g., renamed single item) also predicts immediately.
+    store.apply_open_screen(ProtocolOpenScreen {
+        container_id: 8,
+        menu_type_id: VANILLA_MENU_TYPE_ANVIL_ID,
+        title: bbb_protocol::RichTextComponent::plain("Anvil"),
+    });
+    let mut anvil_items = vec![ProtocolItemStackSummary::empty(); ANVIL_TOTAL_SLOT_COUNT as usize];
+    anvil_items[ANVIL_INPUT_SLOT as usize] = item_stack(42, 1);
+    anvil_items[ANVIL_RESULT_SLOT as usize] = item_stack(90, 1);
+    store.apply_container_set_content(ProtocolContainerSetContent {
+        container_id: 8,
+        state_id: 2,
+        items: anvil_items,
+        carried_item: ProtocolItemStackSummary::empty(),
+    });
+    store.apply_container_set_data(ProtocolContainerSetData {
+        container_id: 8,
+        id: ANVIL_COST_DATA_ID,
+        value: 1,
+    });
+    store.apply_player_experience(ProtocolPlayerExperience {
+        progress: 0.0,
+        level: 1,
+        total: 0,
+    });
+    let anvil = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: ANVIL_RESULT_SLOT,
+            button_num: 1,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
     assert_eq!(
-        open_container_slot_item(&store, GRINDSTONE_RESULT_SLOT),
-        item_stack(90, 1)
+        anvil.changed_slots,
+        BTreeMap::from([
+            (ANVIL_INPUT_SLOT, ProtocolHashedStack::Empty),
+            (ANVIL_RESULT_SLOT, ProtocolHashedStack::Empty),
+        ])
     );
+    assert_eq!(anvil.carried_item, hashed_item_stack(90, 1));
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 1));
 }
 
 #[test]

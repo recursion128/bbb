@@ -273,7 +273,7 @@ pub(super) fn apply_merchant_menu_quick_move_to_slots(
             },
             selected_offer,
             profiles,
-        );
+        ) == ResultTakeOutcome::Taken;
     }
     let Some(source_index) = slots.iter().position(|slot| slot.slot == slot_num) else {
         return false;
@@ -322,33 +322,30 @@ pub(super) fn apply_merchant_result_to_slots(
     destination: ResultTakeDestination<'_>,
     selected_offer: Option<&MerchantOfferState>,
     profiles: &ItemProfiles,
-) -> bool {
-    if !destination.may_take() {
-        return false;
-    }
+) -> ResultTakeOutcome {
     let Some(offer) = selected_offer else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if merchant_offer_result_take_requires_server_authority(offer, profiles) {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
     let Some(source_index) = slots
         .iter()
         .position(|slot| slot.slot == MERCHANT_RESULT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(payment_1_index) = slots
         .iter()
         .position(|slot| slot.slot == MERCHANT_PAYMENT_SLOT_1)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(payment_2_index) = slots
         .iter()
         .position(|slot| slot.slot == MERCHANT_PAYMENT_SLOT_2)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let payment_take = merchant_payment_slots_satisfy_offer(
         &slots[payment_1_index].item,
@@ -360,7 +357,7 @@ pub(super) fn apply_merchant_result_to_slots(
         || !merchant_result_matches_offer(&slots[source_index].item, offer)
         || payment_take.is_none()
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
     let payment_take = payment_take.expect("checked payment take");
 
@@ -383,22 +380,47 @@ pub(super) fn apply_merchant_result_to_slots(
                 profiles,
             ) || !item_stack_is_empty(&moving)
             {
-                return false;
+                return ResultTakeOutcome::NoOp;
             }
         }
         ResultTakeDestination::Slot(dest_slot_num) => {
             let Some(dest_index) = trial.iter().position(|slot| slot.slot == *dest_slot_num) else {
-                return false;
+                return ResultTakeOutcome::Unsupported;
             };
             if dest_index == source_index || !item_stack_is_empty(&trial[dest_index].item) {
-                return false;
+                return ResultTakeOutcome::NoOp;
             }
             trial[dest_index].item = slots[source_index].item.clone();
             trial[dest_index].normalize_selection();
         }
-        ResultTakeDestination::Cursor(_, _) | ResultTakeDestination::Drop => {}
+        ResultTakeDestination::Cursor {
+            item: cursor,
+            button_num,
+            profiles: cursor_profiles,
+        } => {
+            if !matches!(*button_num, 0 | 1) {
+                return ResultTakeOutcome::NoOp;
+            }
+            if !item_stack_is_empty(cursor) {
+                if !same_item_same_components(&slots[source_index].item, cursor) {
+                    return ResultTakeOutcome::NoOp;
+                }
+                let cursor_max_stack_size = cursor_profiles.item_stack_max_stack_size(cursor);
+                let remaining_capacity = (cursor_max_stack_size - cursor.count).max(0);
+                if slots[source_index].item.count > remaining_capacity {
+                    return ResultTakeOutcome::NoOp;
+                }
+            }
+        }
+        ResultTakeDestination::ExternalSlot(dest) => {
+            if !item_stack_is_empty(dest) {
+                return ResultTakeOutcome::NoOp;
+            }
+        }
+        ResultTakeDestination::Drop => {}
     }
 
+    let taken = slots[source_index].item.clone();
     merchant_apply_payment_take_and_update_result(
         &mut trial,
         payment_1_index,
@@ -408,11 +430,23 @@ pub(super) fn apply_merchant_result_to_slots(
         offer,
         profiles,
     );
-    if let ResultTakeDestination::Cursor(cursor, _) = destination {
-        *cursor = slots[source_index].item.clone();
+    match destination {
+        ResultTakeDestination::Cursor { item: cursor, .. } => {
+            if item_stack_is_empty(cursor) {
+                *cursor = taken;
+            } else {
+                cursor.count += taken.count;
+            }
+        }
+        ResultTakeDestination::ExternalSlot(dest) => {
+            *dest = taken;
+        }
+        ResultTakeDestination::Slot(_)
+        | ResultTakeDestination::Drop
+        | ResultTakeDestination::PlayerInventory { .. } => {}
     }
     slots.clone_from_slice(&trial);
-    true
+    ResultTakeOutcome::Taken
 }
 
 pub(super) fn merchant_offer_result_take_requires_server_authority(

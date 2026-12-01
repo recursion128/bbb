@@ -28,9 +28,11 @@ impl InventoryState {
             slots: existing.slots,
             data_values: existing.data_values,
             merchant_offers: None,
+            carried_item: existing.carried_item,
         });
         let slots = std::mem::take(&mut self.open_container.as_mut().unwrap().slots);
         self.replace_container_slots(mount.container_id, slots);
+        self.sync_active_cursor_item();
         self.advance_open_container_revision();
         self.update_merchant_offer_count(counters);
     }
@@ -42,7 +44,8 @@ impl InventoryState {
             .map(|container| container.container_id);
         self.local_inventory_open = false;
         self.open_container = None;
-        self.cursor_item = ProtocolItemStackSummary::empty();
+        self.inventory_menu.carried_item = ProtocolItemStackSummary::empty();
+        self.sync_active_cursor_item();
         if server_container_id.is_some() {
             self.advance_open_container_revision();
         }
@@ -159,9 +162,14 @@ impl InventoryState {
                 body: active.then_some(MountArmorSlotKind::Nautilus),
             })
         } else if crate::entities::is_vanilla_abstract_horse_type(entity_type_id) {
+            let entity_tags = ctx.registries.tags.get("minecraft:entity_type");
             Some(MountEquipmentSlotVisibility {
-                saddle: mount_horse_saddle_slot_is_active(entity_type_id, &entity.data_values),
-                body: mount_horse_body_slot_kind(entity_type_id),
+                saddle: mount_horse_saddle_slot_is_active(
+                    entity_type_id,
+                    &entity.data_values,
+                    entity_tags,
+                ),
+                body: mount_horse_body_slot_kind(entity_type_id, entity_tags),
             })
         } else {
             None

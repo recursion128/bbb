@@ -297,6 +297,12 @@ impl From<InventoryWire> for InventoryState {
             open_container_revision: wire.open_container_revision,
             local_quick_craft: wire.local_quick_craft,
         };
+        let active_id = inventory.active_cursor_container_id();
+        if item_stack_is_empty(&inventory.container(active_id).unwrap().carried_item)
+            && !item_stack_is_empty(&inventory.cursor_item)
+        {
+            inventory.container_mut(active_id).carried_item = inventory.cursor_item.clone();
+        }
         let container_ids = [
             inventory
                 .open_container
@@ -335,7 +341,7 @@ impl Serialize for SlotsView<'_> {
 impl Serialize for ContainerView<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let container = self.1;
-        let mut state = serializer.serialize_struct("ContainerState", 8)?;
+        let mut state = serializer.serialize_struct("ContainerState", 9)?;
         state.serialize_field("container_id", &container.container_id)?;
         state.serialize_field("menu_type_id", &container.menu_type_id)?;
         state.serialize_field("title", &container.title)?;
@@ -344,6 +350,7 @@ impl Serialize for ContainerView<'_> {
         state.serialize_field("slots", &SlotsView(self.0, container))?;
         state.serialize_field("data_values", &container.data_values)?;
         state.serialize_field("merchant_offers", &container.merchant_offers)?;
+        state.serialize_field("carried_item", &container.carried_item)?;
         state.end()
     }
 }

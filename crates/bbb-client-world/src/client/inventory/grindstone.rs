@@ -79,36 +79,42 @@ pub(super) fn apply_grindstone_menu_quick_move_to_slots(
 pub(super) fn apply_grindstone_result_to_slots(
     slots: &mut [ContainerSlot],
     destination: ResultTakeDestination<'_>,
-) -> bool {
-    if !destination.may_take() {
-        return false;
-    }
+) -> ResultTakeOutcome {
     let Some(source_index) = slots
         .iter()
         .position(|slot| slot.slot == GRINDSTONE_RESULT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(input_index) = slots
         .iter()
         .position(|slot| slot.slot == GRINDSTONE_INPUT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(additional_index) = slots
         .iter()
         .position(|slot| slot.slot == GRINDSTONE_ADDITIONAL_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if item_stack_is_empty(&slots[source_index].item)
         || (item_stack_is_empty(&slots[input_index].item)
             && item_stack_is_empty(&slots[additional_index].item))
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
 
-    destination.take(slots, source_index, &[input_index, additional_index])
+    destination.take_with_result_update(
+        slots,
+        source_index,
+        &[
+            ResultTakeInputConsume::Clear(input_index),
+            ResultTakeInputConsume::Clear(additional_index),
+        ],
+        ResultTakeRemoval::FullStack,
+        |_| false,
+    )
 }
 
 pub(super) fn grindstone_quick_move_requires_server_authority(

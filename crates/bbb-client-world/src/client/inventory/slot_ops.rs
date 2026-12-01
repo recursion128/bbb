@@ -14,7 +14,12 @@ pub(super) use bundle::*;
 pub(super) use quick_move::*;
 
 pub(super) enum ResultTakeDestination<'a> {
-    Cursor(&'a mut ProtocolItemStackSummary, i8),
+    Cursor {
+        item: &'a mut ProtocolItemStackSummary,
+        button_num: i8,
+        profiles: &'a ItemProfiles,
+    },
+    ExternalSlot(&'a mut ProtocolItemStackSummary),
     Slot(i16),
     Drop,
     PlayerInventory {
@@ -24,46 +29,112 @@ pub(super) enum ResultTakeDestination<'a> {
     },
 }
 
-impl ResultTakeDestination<'_> {
-    pub(super) fn may_take(&self) -> bool {
-        match self {
-            Self::Cursor(item, button_num) => *button_num == 0 && item_stack_is_empty(item),
-            Self::Slot(_) | Self::Drop | Self::PlayerInventory { .. } => true,
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultTakeInputConsume {
+    Decrement(usize, i32),
+    Clear(usize),
+}
 
-    pub(super) fn take(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultTakeRemoval {
+    /// Backed by `ResultContainer` or `MerchantContainer` slot 2: `removeItem`
+    /// always removes the full stack on both primary and secondary clicks.
+    FullStack,
+    /// Backed by `SimpleContainer` (`LoomMenu.outputContainer`): secondary click
+    /// on an empty cursor takes `(count + 1) / 2`.
+    SplitOnSecondary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultTakeOutcome {
+    Taken,
+    NoOp,
+    Unsupported,
+}
+
+impl ResultTakeDestination<'_> {
+    /// Applies Vanilla `AbstractContainerMenu.doClick` (`AbstractContainerMenu.java:443-466`)
+    /// and `Slot.tryRemove` (`Slot.java:97-117`) for non-placeable workstation result slots,
+    /// then consumes ingredients and updates the result slot.
+    pub(super) fn take_with_result_update(
         self,
         slots: &mut [ContainerSlot],
         source_index: usize,
-        input_indices: &[usize],
-    ) -> bool {
+        consumptions: &[ResultTakeInputConsume],
+        removal: ResultTakeRemoval,
+        repopulate_result: impl FnOnce(&[ContainerSlot]) -> bool,
+    ) -> ResultTakeOutcome {
+        let original_result = slots[source_index].item.clone();
+        if item_stack_is_empty(&original_result) {
+            return ResultTakeOutcome::Unsupported;
+        }
         let mut trial = None;
         let target = match self {
-            Self::Cursor(item, _) => {
-                *item = slots[source_index].item.clone();
+            Self::Cursor {
+                item: cursor,
+                button_num,
+                profiles,
+            } => {
+                if !matches!(button_num, 0 | 1) {
+                    return ResultTakeOutcome::NoOp;
+                }
+                if item_stack_is_empty(cursor) {
+                    let amount = if button_num == 0 || removal == ResultTakeRemoval::FullStack {
+                        original_result.count
+                    } else {
+                        (original_result.count + 1) / 2
+                    };
+                    move_stack_count(&mut slots[source_index].item, cursor, amount);
+                    slots[source_index].normalize_selection();
+                } else if same_item_same_components(&original_result, cursor) {
+                    let cursor_max_stack_size = profiles.item_stack_max_stack_size(cursor);
+                    let remaining_capacity = (cursor_max_stack_size - cursor.count).max(0);
+                    if original_result.count > remaining_capacity {
+                        return ResultTakeOutcome::NoOp;
+                    }
+                    cursor.count += original_result.count;
+                    slots[source_index].item = ProtocolItemStackSummary::empty();
+                    slots[source_index].normalize_selection();
+                } else {
+                    return ResultTakeOutcome::NoOp;
+                }
+                &mut *slots
+            }
+            Self::ExternalSlot(dest) => {
+                if !item_stack_is_empty(dest) {
+                    return ResultTakeOutcome::NoOp;
+                }
+                *dest = original_result.clone();
+                slots[source_index].item = ProtocolItemStackSummary::empty();
+                slots[source_index].normalize_selection();
                 &mut *slots
             }
             Self::Slot(dest_slot_num) => {
                 let Some(dest_index) = slots.iter().position(|slot| slot.slot == dest_slot_num)
                 else {
-                    return false;
+                    return ResultTakeOutcome::Unsupported;
                 };
                 if dest_index == source_index || !item_stack_is_empty(&slots[dest_index].item) {
-                    return false;
+                    return ResultTakeOutcome::NoOp;
                 }
-                slots[dest_index].item = slots[source_index].item.clone();
+                slots[dest_index].item = original_result.clone();
                 slots[dest_index].normalize_selection();
+                slots[source_index].item = ProtocolItemStackSummary::empty();
+                slots[source_index].normalize_selection();
                 &mut *slots
             }
-            Self::Drop => &mut *slots,
+            Self::Drop => {
+                slots[source_index].item = ProtocolItemStackSummary::empty();
+                slots[source_index].normalize_selection();
+                &mut *slots
+            }
             Self::PlayerInventory {
                 container_id,
                 player_slots,
                 profiles,
             } => {
                 let candidate = trial.insert(slots.to_vec());
-                let mut moving = slots[source_index].item.clone();
+                let mut moving = original_result.clone();
                 if !move_item_stack_to_slots(
                     container_id,
                     candidate,
@@ -75,31 +146,81 @@ impl ResultTakeDestination<'_> {
                     profiles,
                 ) || !item_stack_is_empty(&moving)
                 {
-                    return false;
+                    return ResultTakeOutcome::NoOp;
                 }
+                candidate[source_index].item = ProtocolItemStackSummary::empty();
+                candidate[source_index].normalize_selection();
                 candidate.as_mut_slice()
             }
         };
-        for &index in std::iter::once(&source_index).chain(input_indices) {
-            target[index].item = ProtocolItemStackSummary::empty();
-            target[index].normalize_selection();
+        for &consumption in consumptions {
+            match consumption {
+                ResultTakeInputConsume::Decrement(index, count) => {
+                    target[index].item.count -= count;
+                    normalize_item_stack(&mut target[index].item);
+                    target[index].normalize_selection();
+                }
+                ResultTakeInputConsume::Clear(index) => {
+                    target[index].item = ProtocolItemStackSummary::empty();
+                    target[index].normalize_selection();
+                }
+            }
+        }
+        if repopulate_result(target) {
+            if item_stack_is_empty(&target[source_index].item) {
+                target[source_index].item = original_result;
+                target[source_index].normalize_selection();
+            }
+        } else {
+            target[source_index].item = ProtocolItemStackSummary::empty();
+            target[source_index].normalize_selection();
         }
         if let Some(trial) = trial {
             slots.clone_from_slice(&trial);
         }
-        true
+        ResultTakeOutcome::Taken
     }
 }
 
+const VANILLA_CAN_EQUIP_SADDLE_ENTITY_TAG: &str = "minecraft:can_equip_saddle";
+const VANILLA_CAN_WEAR_HORSE_ARMOR_ENTITY_TAG: &str = "minecraft:can_wear_horse_armor";
+
+fn entity_type_in_tag_or_vanilla(
+    entity_tags: Option<&RegistryTagState>,
+    tag: &str,
+    entity_type_id: i32,
+    vanilla_fallback: fn(i32) -> bool,
+) -> bool {
+    match entity_tags.and_then(|registry| registry.tags.get(tag)) {
+        Some(entries) => entries.contains(&entity_type_id),
+        None => vanilla_fallback(entity_type_id),
+    }
+}
+
+/// Vanilla `HorseInventoryScreen.shouldRenderSaddleSlot` (`HorseInventoryScreen.java:38`)
+/// and `HorseInventoryMenu` saddle slot `isActive` (`HorseInventoryMenu.java:24`).
 pub(super) fn mount_horse_saddle_slot_is_active(
     entity_type_id: i32,
     data_values: &[ProtocolEntityDataValue],
+    entity_tags: Option<&RegistryTagState>,
 ) -> bool {
-    if !crate::entities::is_vanilla_can_equip_saddle_type(entity_type_id) {
+    if !entity_type_in_tag_or_vanilla(
+        entity_tags,
+        VANILLA_CAN_EQUIP_SADDLE_ENTITY_TAG,
+        entity_type_id,
+        crate::entities::is_vanilla_can_equip_saddle_type,
+    ) {
         return false;
     }
     if crate::entities::vanilla_entity_type_can_use_every_equipment_slot(entity_type_id) {
         return true;
+    }
+    if matches!(
+        entity_type_id,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_CAMEL_ID
+            | bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_CAMEL_HUSK_ID
+    ) {
+        return !mount_entity_is_ageable_baby(entity_type_id, data_values);
     }
     let Some(accessors) =
         vanilla_entity_metadata_abstract_horse_accessors_for_entity_type(entity_type_id)
@@ -115,10 +236,20 @@ pub(super) fn mount_horse_saddle_slot_is_active(
             != 0
 }
 
-pub(super) fn mount_horse_body_slot_kind(entity_type_id: i32) -> Option<MountArmorSlotKind> {
+/// Vanilla `HorseInventoryScreen.shouldRenderArmorSlot` (`HorseInventoryScreen.java:43`)
+/// and `HorseInventoryMenu` body slot `isActive` (`HorseInventoryMenu.java:33`).
+pub(super) fn mount_horse_body_slot_kind(
+    entity_type_id: i32,
+    entity_tags: Option<&RegistryTagState>,
+) -> Option<MountArmorSlotKind> {
     if crate::entities::is_vanilla_llama_type(entity_type_id) {
         Some(MountArmorSlotKind::Llama)
-    } else if crate::entities::is_vanilla_can_wear_horse_armor_type(entity_type_id) {
+    } else if entity_type_in_tag_or_vanilla(
+        entity_tags,
+        VANILLA_CAN_WEAR_HORSE_ARMOR_ENTITY_TAG,
+        entity_type_id,
+        crate::entities::is_vanilla_can_wear_horse_armor_type,
+    ) {
         Some(MountArmorSlotKind::Horse)
     } else {
         None
@@ -2278,14 +2409,14 @@ pub(super) fn apply_slot_pickup_click(
             std::mem::swap(slot, cursor);
         }
     } else if same_item_same_components(slot, cursor) {
+        // Vanilla `AbstractContainerMenu.doClick` (`AbstractContainerMenu.java:459-464`)
+        // calls `Slot.tryRemove` (`Slot.java:97-104`), which refuses partial removal when
+        // `!allowModification(player)` (always true here since `!mayPlace(cursor)`).
         let cursor_max_stack_size = profiles.item_stack_max_stack_size(cursor);
-        let amount = slot
-            .count
-            .min((cursor_max_stack_size - cursor.count).max(0));
-        if amount > 0 {
-            slot.count -= amount;
-            cursor.count += amount;
-            normalize_item_stack(slot);
+        let remaining_capacity = (cursor_max_stack_size - cursor.count).max(0);
+        if slot.count <= remaining_capacity {
+            cursor.count += slot.count;
+            *slot = ProtocolItemStackSummary::empty();
         }
     }
 }

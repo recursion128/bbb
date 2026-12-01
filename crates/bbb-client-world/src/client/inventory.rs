@@ -316,7 +316,7 @@ pub struct LocalCrafterSlotStateChange {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContainerState {
     pub container_id: i32,
     pub menu_type_id: Option<i32>,
@@ -328,6 +328,26 @@ pub struct ContainerState {
     pub(crate) slots: Vec<ContainerSlot>,
     pub data_values: Vec<ContainerDataValue>,
     pub merchant_offers: Option<MerchantOffersState>,
+    /// Per-menu carried stack matching Vanilla `AbstractContainerMenu.carried`
+    /// (`AbstractContainerMenu.java:623-630`).
+    #[serde(default = "ProtocolItemStackSummary::empty")]
+    pub(crate) carried_item: ProtocolItemStackSummary,
+}
+
+impl Default for ContainerState {
+    fn default() -> Self {
+        Self {
+            container_id: 0,
+            menu_type_id: None,
+            title: None,
+            mount: None,
+            state_id: 0,
+            slots: Vec::new(),
+            data_values: Vec::new(),
+            merchant_offers: None,
+            carried_item: ProtocolItemStackSummary::empty(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,13 +550,38 @@ impl InventoryState {
         true
     }
 
+    pub(super) fn active_cursor_container_id(&self) -> i32 {
+        self.open_container
+            .as_ref()
+            .map_or(INVENTORY_MENU_CONTAINER_ID, |container| {
+                container.container_id
+            })
+    }
+
+    pub(super) fn sync_active_cursor_item(&mut self) {
+        self.cursor_item = self
+            .open_container
+            .as_ref()
+            .unwrap_or(&self.inventory_menu)
+            .carried_item
+            .clone();
+    }
+
+    fn set_menu_carried_item(&mut self, container_id: i32, item: ProtocolItemStackSummary) {
+        self.container_mut(container_id).carried_item = item;
+        if container_id == self.active_cursor_container_id() {
+            self.sync_active_cursor_item();
+        }
+    }
+
     pub(crate) fn apply_set_cursor_item(
         &mut self,
         counters: &mut WorldCounters,
         packet: ProtocolSetCursorItem,
     ) {
         counters.cursor_item_updates_received += 1;
-        self.cursor_item = packet.item;
+        let active_id = self.active_cursor_container_id();
+        self.set_menu_carried_item(active_id, packet.item);
     }
 
     pub(crate) fn apply_open_screen(
@@ -566,13 +611,19 @@ impl InventoryState {
             slots: existing.slots,
             data_values: existing.data_values,
             merchant_offers: existing.merchant_offers,
+            carried_item: existing.carried_item,
         });
         let slots = std::mem::take(&mut self.open_container.as_mut().unwrap().slots);
         self.replace_container_slots(packet.container_id, slots);
+        self.sync_active_cursor_item();
         self.advance_open_container_revision();
         self.update_merchant_offer_count(counters);
     }
 
+    /// Applies Vanilla `ClientPacketListener.handleContainerContent`
+    /// (`ClientPacketListener.java:1451-1459`) and `AbstractContainerMenu.initializeContents`
+    /// (`AbstractContainerMenu.java:623-630`), keeping each menu's carried stack isolated
+    /// so a container `0` refresh does not clobber an open container's cursor or drag state.
     pub(crate) fn apply_container_set_content(
         &mut self,
         counters: &mut WorldCounters,
@@ -593,8 +644,11 @@ impl InventoryState {
         {
             return false;
         }
-        self.cursor_item = carried_item;
-        self.local_quick_craft.reset();
+        let affects_active = container_id == self.active_cursor_container_id();
+        self.set_menu_carried_item(container_id, carried_item);
+        if affects_active {
+            self.local_quick_craft.reset();
+        }
         let max_slots = slot_state::container_slot_count(self.container(container_id).unwrap());
         let slots = items
             .into_iter()
@@ -695,13 +749,14 @@ impl InventoryState {
         counters.container_close_updates_received += 1;
         if self.local_inventory_open {
             self.local_inventory_open = false;
-            self.cursor_item = ProtocolItemStackSummary::empty();
+            self.inventory_menu.carried_item = ProtocolItemStackSummary::empty();
+            self.sync_active_cursor_item();
             self.local_quick_craft.reset();
             counters.container_close_updates_applied += 1;
             true
         } else if self.open_container.is_some() {
             self.open_container = None;
-            self.cursor_item = ProtocolItemStackSummary::empty();
+            self.sync_active_cursor_item();
             self.advance_open_container_revision();
             self.local_quick_craft.reset();
             counters.merchant_offers_tracked = 0;
@@ -721,7 +776,8 @@ impl InventoryState {
         if container_id == INVENTORY_MENU_CONTAINER_ID {
             if self.local_inventory_open {
                 self.local_inventory_open = false;
-                self.cursor_item = ProtocolItemStackSummary::empty();
+                self.inventory_menu.carried_item = ProtocolItemStackSummary::empty();
+                self.sync_active_cursor_item();
                 self.local_quick_craft.reset();
                 return true;
             }
@@ -734,7 +790,7 @@ impl InventoryState {
             .is_some_and(|container| container.container_id == container_id)
         {
             self.open_container = None;
-            self.cursor_item = ProtocolItemStackSummary::empty();
+            self.sync_active_cursor_item();
             self.advance_open_container_revision();
             self.local_quick_craft.reset();
             counters.merchant_offers_tracked = 0;
@@ -1064,26 +1120,40 @@ impl InventoryState {
                             .and_then(|index| offers.offers.get(index))
                             .cloned()
                     });
-                    if !apply_merchant_result_to_slots(
+                    match apply_merchant_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
                         selected_offer.as_ref(),
                         ctx.items,
                     ) {
-                        return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-                            ProtocolContainerInput::Pickup,
-                        ));
+                        ResultTakeOutcome::Taken => {
+                            merchant_increment_selected_offer_use(&mut merchant_offers_after);
+                        }
+                        ResultTakeOutcome::NoOp => {}
+                        ResultTakeOutcome::Unsupported => {
+                            return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
+                                ProtocolContainerInput::Pickup,
+                            ));
+                        }
                     }
-                    merchant_increment_selected_offer_use(&mut merchant_offers_after);
                 }
                 ProtocolContainerInput::Pickup
                     if menu_type_id == Some(VANILLA_MENU_TYPE_STONECUTTER_ID)
                         && request.slot_num == STONECUTTER_RESULT_SLOT =>
                 {
-                    if !apply_stonecutter_result_to_slots(
+                    if apply_stonecutter_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
-                    ) {
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
+                    ) == ResultTakeOutcome::Unsupported
+                    {
                         return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                             ProtocolContainerInput::Pickup,
                         ));
@@ -1093,10 +1163,15 @@ impl InventoryState {
                     if menu_type_id == Some(VANILLA_MENU_TYPE_LOOM_ID)
                         && request.slot_num == LOOM_RESULT_SLOT =>
                 {
-                    if !apply_loom_result_to_slots(
+                    if apply_loom_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
-                    ) {
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
+                    ) == ResultTakeOutcome::Unsupported
+                    {
                         return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                             ProtocolContainerInput::Pickup,
                         ));
@@ -1106,11 +1181,16 @@ impl InventoryState {
                     if menu_type_id == Some(VANILLA_MENU_TYPE_ANVIL_ID)
                         && request.slot_num == ANVIL_RESULT_SLOT =>
                 {
-                    if !apply_anvil_result_to_slots(
+                    if apply_anvil_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
                         anvil_result_may_pickup,
-                    ) {
+                    ) == ResultTakeOutcome::Unsupported
+                    {
                         return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                             ProtocolContainerInput::Pickup,
                         ));
@@ -1120,10 +1200,15 @@ impl InventoryState {
                     if menu_type_id == Some(VANILLA_MENU_TYPE_GRINDSTONE_ID)
                         && request.slot_num == GRINDSTONE_RESULT_SLOT =>
                 {
-                    if !apply_grindstone_result_to_slots(
+                    if apply_grindstone_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
-                    ) {
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
+                    ) == ResultTakeOutcome::Unsupported
+                    {
                         return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                             ProtocolContainerInput::Pickup,
                         ));
@@ -1133,10 +1218,15 @@ impl InventoryState {
                     if menu_type_id == Some(VANILLA_MENU_TYPE_SMITHING_ID)
                         && request.slot_num == SMITHING_RESULT_SLOT =>
                 {
-                    if !apply_smithing_result_to_slots(
+                    if apply_smithing_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
-                    ) {
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
+                    ) == ResultTakeOutcome::Unsupported
+                    {
                         return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                             ProtocolContainerInput::Pickup,
                         ));
@@ -1146,10 +1236,15 @@ impl InventoryState {
                     if menu_type_id == Some(VANILLA_MENU_TYPE_CARTOGRAPHY_TABLE_ID)
                         && request.slot_num == CARTOGRAPHY_TABLE_RESULT_SLOT =>
                 {
-                    if !apply_cartography_table_result_to_slots(
+                    if apply_cartography_table_result_to_slots(
                         &mut slots_after,
-                        ResultTakeDestination::Cursor(&mut cursor_after, request.button_num),
-                    ) {
+                        ResultTakeDestination::Cursor {
+                            item: &mut cursor_after,
+                            button_num: request.button_num,
+                            profiles: ctx.items,
+                        },
+                    ) == ResultTakeOutcome::Unsupported
+                    {
                         return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                             ProtocolContainerInput::Pickup,
                         ));
@@ -1598,7 +1693,7 @@ impl InventoryState {
                     {
                         let taken_item_id = container_slot_item(&slots_after, request.slot_num)
                             .and_then(|item| item.item_id);
-                        if !apply_interactive_menu_result_throw(
+                        let first_outcome = apply_interactive_menu_result_throw(
                             container_id,
                             menu_type_id,
                             &mut slots_after,
@@ -1606,7 +1701,8 @@ impl InventoryState {
                             anvil_result_may_pickup,
                             external_offhand_after.as_mut(),
                             ctx,
-                        ) {
+                        );
+                        if first_outcome == ResultTakeOutcome::Unsupported {
                             return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                                 ProtocolContainerInput::Throw,
                             ));
@@ -1628,16 +1724,26 @@ impl InventoryState {
                             ));
                         }
                         if request.button_num == 1
-                            && menu_type_id == Some(VANILLA_MENU_TYPE_MERCHANT_ID)
+                            && first_outcome == ResultTakeOutcome::Taken
+                            && matches!(
+                                menu_type_id,
+                                Some(
+                                    VANILLA_MENU_TYPE_MERCHANT_ID
+                                        | VANILLA_MENU_TYPE_STONECUTTER_ID
+                                        | VANILLA_MENU_TYPE_SMITHING_ID
+                                        | VANILLA_MENU_TYPE_CARTOGRAPHY_TABLE_ID
+                                        | VANILLA_MENU_TYPE_LOOM_ID
+                                )
+                            )
                         {
-                            // Vanilla `AbstractContainerMenu.doClick` loops `THROW` button 1 while
-                            // `ItemStack.isSameItem(slot.getItem(), itemStack)` remains true.
-                            while container_slot_item(&slots_after, MERCHANT_RESULT_SLOT)
+                            // Vanilla `AbstractContainerMenu.doClick` (`AbstractContainerMenu.java:524-534`)
+                            // loops `THROW` button 1 while `ItemStack.isSameItem(slot.getItem(), itemStack)`.
+                            while container_slot_item(&slots_after, request.slot_num)
                                 .is_some_and(|item| {
                                     item_stack_is_non_empty(item) && item.item_id == taken_item_id
                                 })
                             {
-                                if !apply_interactive_menu_result_throw(
+                                if apply_interactive_menu_result_throw(
                                     container_id,
                                     menu_type_id,
                                     &mut slots_after,
@@ -1645,7 +1751,8 @@ impl InventoryState {
                                     anvil_result_may_pickup,
                                     external_offhand_after.as_mut(),
                                     ctx,
-                                ) {
+                                ) != ResultTakeOutcome::Taken
+                                {
                                     break;
                                 }
                             }
@@ -1695,7 +1802,7 @@ impl InventoryState {
                                 .as_mut()
                                 .expect("external offhand captured for button 40");
                             if item_stack_is_empty(offhand)
-                                && !apply_interactive_menu_result_external_offhand_swap(
+                                && apply_interactive_menu_result_external_offhand_swap(
                                     container_id,
                                     menu_type_id,
                                     &mut slots_after,
@@ -1703,7 +1810,7 @@ impl InventoryState {
                                     &mut merchant_offers_after,
                                     anvil_result_may_pickup,
                                     ctx,
-                                )
+                                ) == ResultTakeOutcome::Unsupported
                             {
                                 return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                                     ProtocolContainerInput::Swap,
@@ -1715,7 +1822,7 @@ impl InventoryState {
                                 .expect("guarded swap source slot");
                             if container_slot_item(&slots_after, source_slot_num)
                                 .is_some_and(item_stack_is_empty)
-                                && !apply_interactive_menu_result_slot_swap(
+                                && apply_interactive_menu_result_slot_swap(
                                     container_id,
                                     menu_type_id,
                                     &mut slots_after,
@@ -1724,7 +1831,7 @@ impl InventoryState {
                                     anvil_result_may_pickup,
                                     external_offhand_after.as_mut(),
                                     ctx,
-                                )
+                                ) == ResultTakeOutcome::Unsupported
                             {
                                 return Err(ContainerClickBuildError::UnsupportedLocalClickInput(
                                     ProtocolContainerInput::Swap,
@@ -1926,7 +2033,7 @@ impl InventoryState {
         if menu_type_id == Some(VANILLA_MENU_TYPE_MERCHANT_ID) {
             self.container_mut(container_id).merchant_offers = merchant_offers_after;
         }
-        self.cursor_item = cursor_after;
+        self.set_menu_carried_item(container_id, cursor_after);
         self.local_quick_craft = quick_craft_after;
         if external_offhand_after != external_offhand_before {
             self.set_player_slot(InventorySlot::new(
@@ -1947,9 +2054,9 @@ fn apply_interactive_menu_result_throw(
     anvil_result_may_pickup: bool,
     external_offhand: Option<&mut ProtocolItemStackSummary>,
     ctx: InventoryCtx<'_>,
-) -> bool {
+) -> ResultTakeOutcome {
     if menu_type_id == Some(VANILLA_MENU_TYPE_CRAFTING_ID) {
-        return apply_crafting_menu_result_take_to_slots(
+        return if apply_crafting_menu_result_take_to_slots(
             container_id,
             slots,
             CraftingResultTakeTarget::Drop,
@@ -1958,7 +2065,11 @@ fn apply_interactive_menu_result_throw(
             external_offhand,
             ctx.local_player.selected_hotbar_slot,
             ctx.items,
-        );
+        ) {
+            ResultTakeOutcome::Taken
+        } else {
+            ResultTakeOutcome::Unsupported
+        };
     }
     apply_non_crafting_menu_result_take(
         menu_type_id,
@@ -1980,9 +2091,9 @@ fn apply_interactive_menu_result_slot_swap(
     anvil_result_may_pickup: bool,
     external_offhand: Option<&mut ProtocolItemStackSummary>,
     ctx: InventoryCtx<'_>,
-) -> bool {
+) -> ResultTakeOutcome {
     if menu_type_id == Some(VANILLA_MENU_TYPE_CRAFTING_ID) {
-        return apply_crafting_menu_result_take_to_slots(
+        return if apply_crafting_menu_result_take_to_slots(
             container_id,
             slots,
             CraftingResultTakeTarget::Slot(dest_slot_num),
@@ -1991,7 +2102,11 @@ fn apply_interactive_menu_result_slot_swap(
             external_offhand,
             ctx.local_player.selected_hotbar_slot,
             ctx.items,
-        );
+        ) {
+            ResultTakeOutcome::Taken
+        } else {
+            ResultTakeOutcome::Unsupported
+        };
     }
     apply_non_crafting_menu_result_take(
         menu_type_id,
@@ -2011,9 +2126,9 @@ fn apply_interactive_menu_result_external_offhand_swap(
     merchant_offers: &mut Option<MerchantOffersState>,
     anvil_result_may_pickup: bool,
     ctx: InventoryCtx<'_>,
-) -> bool {
+) -> ResultTakeOutcome {
     if menu_type_id == Some(VANILLA_MENU_TYPE_CRAFTING_ID) {
-        return apply_crafting_menu_result_take_to_slots(
+        return if apply_crafting_menu_result_take_to_slots(
             container_id,
             slots,
             CraftingResultTakeTarget::ExternalOffhand,
@@ -2022,12 +2137,16 @@ fn apply_interactive_menu_result_external_offhand_swap(
             Some(offhand),
             ctx.local_player.selected_hotbar_slot,
             ctx.items,
-        );
+        ) {
+            ResultTakeOutcome::Taken
+        } else {
+            ResultTakeOutcome::Unsupported
+        };
     }
     apply_non_crafting_menu_result_take(
         menu_type_id,
         slots,
-        ResultTakeDestination::Cursor(offhand, 0),
+        ResultTakeDestination::ExternalSlot(offhand),
         merchant_offers,
         anvil_result_may_pickup,
         ctx.items,
@@ -2041,7 +2160,7 @@ fn apply_non_crafting_menu_result_take(
     merchant_offers: &mut Option<MerchantOffersState>,
     anvil_result_may_pickup: bool,
     profiles: &ItemProfiles,
-) -> bool {
+) -> ResultTakeOutcome {
     match menu_type_id {
         Some(VANILLA_MENU_TYPE_MERCHANT_ID) => {
             let selected_offer = merchant_offers.as_ref().and_then(|offers| {
@@ -2050,16 +2169,16 @@ fn apply_non_crafting_menu_result_take(
                     .and_then(|index| offers.offers.get(index))
                     .cloned()
             });
-            if !apply_merchant_result_to_slots(
+            let outcome = apply_merchant_result_to_slots(
                 slots,
                 destination,
                 selected_offer.as_ref(),
                 profiles,
-            ) {
-                return false;
+            );
+            if outcome == ResultTakeOutcome::Taken {
+                merchant_increment_selected_offer_use(merchant_offers);
             }
-            merchant_increment_selected_offer_use(merchant_offers);
-            true
+            outcome
         }
         Some(VANILLA_MENU_TYPE_STONECUTTER_ID) => {
             apply_stonecutter_result_to_slots(slots, destination)
@@ -2075,7 +2194,7 @@ fn apply_non_crafting_menu_result_take(
         Some(VANILLA_MENU_TYPE_CARTOGRAPHY_TABLE_ID) => {
             apply_cartography_table_result_to_slots(slots, destination)
         }
-        _ => false,
+        _ => ResultTakeOutcome::Unsupported,
     }
 }
 

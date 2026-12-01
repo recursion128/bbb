@@ -49,6 +49,7 @@ fn inventory_state_serde_shape_survives_world_store_json_round_trip() {
     assert_eq!(
         container_keys,
         [
+            "carried_item",
             "container_id",
             "data_values",
             "menu_type_id",

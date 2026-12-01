@@ -165,14 +165,19 @@ pub(super) fn apply_crafting_menu_result_pickup_to_slots(
     // Vanilla `ResultSlot.remove` (`ResultSlot.java:30-36`) delegates to
     // `ResultContainer.removeItem` (`ResultContainer.java:37-39`), which always
     // takes the entire crafted stack regardless of left/right click.
+    // On an occupied matching cursor, `AbstractContainerMenu.doClick`
+    // (`AbstractContainerMenu.java:459-464`) calls `Slot.tryRemove` (`Slot.java:102-104`),
+    // which rejects taking the output if the full stack does not fit.
     let amount = if item_stack_is_empty(cursor) {
         slots[source_index].item.count
     } else if same_item_same_components(&slots[source_index].item, cursor) {
         let cursor_max_stack_size = profiles.item_stack_max_stack_size(cursor);
-        slots[source_index]
-            .item
-            .count
-            .min((cursor_max_stack_size - cursor.count).max(0))
+        let remaining_capacity = (cursor_max_stack_size - cursor.count).max(0);
+        if slots[source_index].item.count <= remaining_capacity {
+            slots[source_index].item.count
+        } else {
+            0
+        }
     } else {
         0
     };

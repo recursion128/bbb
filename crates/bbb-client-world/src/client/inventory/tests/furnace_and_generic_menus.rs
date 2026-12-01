@@ -981,3 +981,74 @@ fn open_container_revision_tracks_only_accepted_server_container_mutations() {
     assert!(store.apply_container_close(ProtocolContainerClose { container_id: 99 }));
     assert_eq!(store.inventory().open_container_revision, 5);
 }
+
+#[test]
+fn result_slot_pickup_rejects_partial_stack_onto_nearly_full_cursor() {
+    // Furnace result slot: 4 ingots with 63 matching ingots on cursor must be a no-op.
+    let mut store = WorldStore::new();
+    store.apply_open_screen(ProtocolOpenScreen {
+        container_id: 7,
+        menu_type_id: VANILLA_MENU_TYPE_FURNACE_ID,
+        title: bbb_protocol::RichTextComponent::plain("Furnace"),
+    });
+    let mut furnace_items = vec![ProtocolItemStackSummary::empty(); 39];
+    furnace_items[FURNACE_RESULT_SLOT as usize] = item_stack(90, 4);
+    store.apply_container_set_content(ProtocolContainerSetContent {
+        container_id: 7,
+        state_id: 1,
+        items: furnace_items,
+        carried_item: item_stack(90, 63),
+    });
+
+    let furnace_click = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: FURNACE_RESULT_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert!(furnace_click.changed_slots.is_empty());
+    assert_eq!(furnace_click.carried_item, hashed_item_stack(90, 63));
+    assert_eq!(
+        open_container_slot_item(&store, FURNACE_RESULT_SLOT),
+        item_stack(90, 4)
+    );
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 63));
+
+    // Crafting result slot: 4 planks with 63 on cursor must neither move items nor consume inputs.
+    store.set_default_item_crafting_remainders(BTreeMap::new());
+    store.apply_open_screen(ProtocolOpenScreen {
+        container_id: 8,
+        menu_type_id: VANILLA_MENU_TYPE_CRAFTING_ID,
+        title: bbb_protocol::RichTextComponent::plain("Crafting"),
+    });
+    let mut crafting_items =
+        vec![ProtocolItemStackSummary::empty(); CRAFTING_MENU_TOTAL_SLOT_COUNT as usize];
+    crafting_items[CRAFTING_MENU_RESULT_SLOT as usize] = item_stack(90, 4);
+    crafting_items[CRAFTING_MENU_CRAFT_SLOT_START as usize] = item_stack(42, 2);
+    store.apply_container_set_content(ProtocolContainerSetContent {
+        container_id: 8,
+        state_id: 2,
+        items: crafting_items,
+        carried_item: item_stack(90, 63),
+    });
+
+    let crafting_click = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: CRAFTING_MENU_RESULT_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert!(crafting_click.changed_slots.is_empty());
+    assert_eq!(crafting_click.carried_item, hashed_item_stack(90, 63));
+    assert_eq!(
+        open_container_slot_item(&store, CRAFTING_MENU_RESULT_SLOT),
+        item_stack(90, 4)
+    );
+    assert_eq!(
+        open_container_slot_item(&store, CRAFTING_MENU_CRAFT_SLOT_START),
+        item_stack(42, 2)
+    );
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 63));
+}

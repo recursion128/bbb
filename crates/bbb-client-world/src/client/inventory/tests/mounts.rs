@@ -26,6 +26,104 @@ fn mount_equipment_visibility_follows_vanilla_horse_type_tags() {
 }
 
 #[test]
+fn mount_equipment_visibility_and_clicks_follow_synchronized_entity_type_tags() {
+    let mut store = WorldStore::new();
+    store.set_test_equippable_defaults([
+        (
+            90,
+            crate::item_profiles::test_equippable(EquipmentSlot::Saddle),
+        ),
+        (
+            91,
+            crate::item_profiles::test_equippable(EquipmentSlot::Body),
+        ),
+    ]);
+    // Remove horse from both tags and add donkey to `can_wear_horse_armor`.
+    store.apply_update_tags(ProtocolUpdateTags {
+        registries: vec![RegistryTags {
+            registry: "minecraft:entity_type".to_string(),
+            tags: vec![
+                TagNetworkPayload {
+                    tag: "minecraft:can_equip_saddle".to_string(),
+                    entries: vec![],
+                },
+                TagNetworkPayload {
+                    tag: "minecraft:can_wear_horse_armor".to_string(),
+                    entries: vec![VANILLA_ENTITY_TYPE_DONKEY_ID],
+                },
+            ],
+        }],
+    });
+    store.apply_add_entity(protocol_add_entity_with_type(
+        42,
+        VANILLA_ENTITY_TYPE_HORSE_ID,
+    ));
+    store.apply_mount_screen_open(ProtocolMountScreenOpen {
+        container_id: 7,
+        inventory_columns: 5,
+        entity_id: 42,
+    });
+    assert_eq!(
+        store.open_mount_equipment_slot_visibility(),
+        Some(MountEquipmentSlotVisibility {
+            saddle: false,
+            body: None,
+        })
+    );
+    store.apply_container_set_content(ProtocolContainerSetContent {
+        container_id: 7,
+        state_id: 1,
+        items: vec![ProtocolItemStackSummary::empty(); 53],
+        carried_item: item_stack(90, 1),
+    });
+    let blocked_saddle = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: MOUNT_SADDLE_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert!(blocked_saddle.changed_slots.is_empty());
+    assert_eq!(blocked_saddle.carried_item, hashed_item_stack(90, 1));
+
+    // Donkey added to `can_wear_horse_armor` gains body armor slot.
+    store.apply_add_entity(protocol_add_entity_with_type(
+        43,
+        VANILLA_ENTITY_TYPE_DONKEY_ID,
+    ));
+    store.apply_mount_screen_open(ProtocolMountScreenOpen {
+        container_id: 8,
+        inventory_columns: 5,
+        entity_id: 43,
+    });
+    assert_eq!(
+        store.open_mount_equipment_slot_visibility(),
+        Some(MountEquipmentSlotVisibility {
+            saddle: false,
+            body: Some(MountArmorSlotKind::Horse),
+        })
+    );
+
+    // Llama keeps its body slot even when absent from `can_wear_horse_armor`.
+    store.apply_add_entity(protocol_add_entity_with_type(
+        44,
+        VANILLA_ENTITY_TYPE_LLAMA_ID,
+    ));
+    store.apply_mount_screen_open(ProtocolMountScreenOpen {
+        container_id: 9,
+        inventory_columns: 3,
+        entity_id: 44,
+    });
+    assert_eq!(
+        store.open_mount_equipment_slot_visibility(),
+        Some(MountEquipmentSlotVisibility {
+            saddle: false,
+            body: Some(MountArmorSlotKind::Llama),
+        })
+    );
+}
+
+#[test]
 fn apply_local_mount_quick_move_routes_non_equipment_player_item_to_mount_inventory() {
     let mut store = WorldStore::new();
     store.set_test_equippable_defaults([(

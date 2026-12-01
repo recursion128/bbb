@@ -1592,7 +1592,9 @@ fn brewing_stand_shift_click_potion_item_queues_predicted_quick_move() {
             input: ContainerInput::QuickMove,
             changed_slots: [
                 (0, HashedStack::Item(hashed_item(42, 1))),
-                (32, HashedStack::Item(hashed_item(42, 2))),
+                (1, HashedStack::Item(hashed_item(42, 1))),
+                (2, HashedStack::Item(hashed_item(42, 1))),
+                (32, HashedStack::Empty),
             ]
             .into(),
             carried_item: HashedStack::Empty,
@@ -1600,7 +1602,9 @@ fn brewing_stand_shift_click_potion_item_queues_predicted_quick_move() {
     );
     let slots = open_container_slots(&world);
     assert_eq!(slots[0].item, item_stack(42, 1));
-    assert_eq!(slots[32].item, item_stack(42, 2));
+    assert_eq!(slots[1].item, item_stack(42, 1));
+    assert_eq!(slots[2].item, item_stack(42, 1));
+    assert_eq!(slots[32].item, ItemStackSummary::empty());
 }
 
 #[test]
@@ -2109,7 +2113,7 @@ fn stonecutter_left_click_result_slot_queues_predicted_pickup() {
 }
 
 #[test]
-fn stonecutter_left_click_result_slot_with_remaining_input_queues_server_authoritative_click() {
+fn stonecutter_left_click_result_slot_with_remaining_input_queues_predicted_pickup() {
     let (tx, mut rx) = mpsc::channel(1);
     let commands = Some(tx);
     let mut input = ClientInputState::container_for_test();
@@ -2150,15 +2154,15 @@ fn stonecutter_left_click_result_slot_with_remaining_input_queues_server_authori
             slot_num: 1,
             button_num: 0,
             input: ContainerInput::Pickup,
-            changed_slots: BTreeMap::new(),
-            carried_item: HashedStack::Empty,
+            changed_slots: [(0, HashedStack::Item(hashed_item(42, 1)))].into(),
+            carried_item: HashedStack::Item(hashed_item(90, 1)),
         })
     );
     let inventory = world.inventory();
     let slots = open_container_slots(&world);
-    assert_eq!(slots[0].item, item_stack(42, 2));
+    assert_eq!(slots[0].item, item_stack(42, 1));
     assert_eq!(slots[1].item, item_stack(90, 1));
-    assert_eq!(inventory.cursor_item, ItemStackSummary::empty());
+    assert_eq!(inventory.cursor_item, item_stack(90, 1));
     assert!(rx.try_recv().is_err());
 }
 

@@ -494,7 +494,7 @@ fn apply_local_loom_result_pickup_consumes_single_banner_and_dye_to_cursor() {
 }
 
 #[test]
-fn apply_local_loom_result_quick_move_keeps_stacked_inputs_server_authoritative() {
+fn apply_local_loom_result_pickup_consumes_stacked_inputs_and_quick_move_keeps_server_authority() {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -516,39 +516,42 @@ fn apply_local_loom_result_quick_move_keeps_stacked_inputs_server_authoritative(
         store.apply_local_container_click_slot(ContainerClickSlotRequest {
             slot_num: LOOM_RESULT_SLOT,
             button_num: 0,
-            input: ProtocolContainerInput::Pickup,
-        }),
-        Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-            ProtocolContainerInput::Pickup
-        ))
-    );
-
-    assert_eq!(
-        store.apply_local_container_click_slot(ContainerClickSlotRequest {
-            slot_num: LOOM_RESULT_SLOT,
-            button_num: 0,
             input: ProtocolContainerInput::QuickMove,
         }),
         Err(ContainerClickBuildError::UnsupportedLocalClickInput(
             ProtocolContainerInput::QuickMove
         ))
     );
+
+    let pickup = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: LOOM_RESULT_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert_eq!(
+        pickup.changed_slots,
+        BTreeMap::from([
+            (LOOM_BANNER_SLOT, hashed_item_stack(42, 1)),
+            (LOOM_DYE_SLOT, ProtocolHashedStack::Empty),
+            (LOOM_RESULT_SLOT, ProtocolHashedStack::Empty),
+        ])
+    );
+    assert_eq!(pickup.carried_item, hashed_item_stack(90, 1));
     assert_eq!(
         open_container_slot_item(&store, LOOM_BANNER_SLOT),
-        item_stack(42, 2)
+        item_stack(42, 1)
     );
     assert_eq!(
         open_container_slot_item(&store, LOOM_DYE_SLOT),
-        item_stack(43, 1)
+        ProtocolItemStackSummary::empty()
     );
     assert_eq!(
         open_container_slot_item(&store, LOOM_RESULT_SLOT),
-        item_stack(90, 1)
-    );
-    assert_eq!(
-        open_container_slot_item(&store, LOOM_HOTBAR_END - 1),
         ProtocolItemStackSummary::empty()
     );
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 1));
 }
 
 #[test]
@@ -1113,7 +1116,7 @@ fn apply_local_cartography_table_result_quick_move_predicts_single_input_consump
 }
 
 #[test]
-fn apply_local_cartography_table_result_quick_move_keeps_stacked_inputs_server_authoritative() {
+fn apply_local_cartography_table_result_pickup_consumes_stacked_inputs_and_quick_move_keeps_server_authority() {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -1136,38 +1139,42 @@ fn apply_local_cartography_table_result_quick_move_keeps_stacked_inputs_server_a
         store.apply_local_container_click_slot(ContainerClickSlotRequest {
             slot_num: CARTOGRAPHY_TABLE_RESULT_SLOT,
             button_num: 0,
-            input: ProtocolContainerInput::Pickup,
-        }),
-        Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-            ProtocolContainerInput::Pickup
-        ))
-    );
-    assert_eq!(
-        store.apply_local_container_click_slot(ContainerClickSlotRequest {
-            slot_num: CARTOGRAPHY_TABLE_RESULT_SLOT,
-            button_num: 0,
             input: ProtocolContainerInput::QuickMove,
         }),
         Err(ContainerClickBuildError::UnsupportedLocalClickInput(
             ProtocolContainerInput::QuickMove
         ))
     );
+
+    let pickup = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: CARTOGRAPHY_TABLE_RESULT_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert_eq!(
+        pickup.changed_slots,
+        BTreeMap::from([
+            (CARTOGRAPHY_TABLE_MAP_SLOT, hashed_item_stack(42, 1)),
+            (CARTOGRAPHY_TABLE_ADDITIONAL_SLOT, ProtocolHashedStack::Empty),
+            (CARTOGRAPHY_TABLE_RESULT_SLOT, ProtocolHashedStack::Empty),
+        ])
+    );
+    assert_eq!(pickup.carried_item, hashed_item_stack(90, 1));
     assert_eq!(
         open_container_slot_item(&store, CARTOGRAPHY_TABLE_MAP_SLOT),
-        item_stack(42, 2)
+        item_stack(42, 1)
     );
     assert_eq!(
         open_container_slot_item(&store, CARTOGRAPHY_TABLE_ADDITIONAL_SLOT),
-        item_stack(43, 1)
+        ProtocolItemStackSummary::empty()
     );
     assert_eq!(
         open_container_slot_item(&store, CARTOGRAPHY_TABLE_RESULT_SLOT),
-        item_stack(90, 1)
-    );
-    assert_eq!(
-        open_container_slot_item(&store, CARTOGRAPHY_TABLE_HOTBAR_END - 1),
         ProtocolItemStackSummary::empty()
     );
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 1));
 }
 
 #[test]
@@ -1673,7 +1680,7 @@ fn apply_local_stonecutter_result_quick_move_predicts_single_input_consumption()
 }
 
 #[test]
-fn apply_local_stonecutter_result_pickup_keeps_remaining_input_server_authoritative() {
+fn apply_local_stonecutter_result_pickup_consumes_one_input_and_repopulates_result() {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -1681,8 +1688,8 @@ fn apply_local_stonecutter_result_pickup_keeps_remaining_input_server_authoritat
         title: bbb_protocol::RichTextComponent::plain("Stonecutter"),
     });
     let mut items = vec![ProtocolItemStackSummary::empty(); STONECUTTER_TOTAL_SLOT_COUNT as usize];
-    items[STONECUTTER_INPUT_SLOT as usize] = item_stack(42, 2);
-    items[STONECUTTER_RESULT_SLOT as usize] = item_stack(90, 1);
+    items[STONECUTTER_INPUT_SLOT as usize] = item_stack(42, 3);
+    items[STONECUTTER_RESULT_SLOT as usize] = item_stack(90, 2);
     store.apply_container_set_content(ProtocolContainerSetContent {
         container_id: 7,
         state_id: 16,
@@ -1690,27 +1697,63 @@ fn apply_local_stonecutter_result_pickup_keeps_remaining_input_server_authoritat
         carried_item: ProtocolItemStackSummary::empty(),
     });
 
-    assert_eq!(
-        store.apply_local_container_click_slot(ContainerClickSlotRequest {
+    let first_pickup = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
             slot_num: STONECUTTER_RESULT_SLOT,
             button_num: 0,
             input: ProtocolContainerInput::Pickup,
-        }),
-        Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-            ProtocolContainerInput::Pickup
-        ))
+        })
+        .unwrap();
+    assert_eq!(
+        first_pickup.changed_slots,
+        BTreeMap::from([(STONECUTTER_INPUT_SLOT, hashed_item_stack(42, 2))])
     );
+    assert_eq!(first_pickup.carried_item, hashed_item_stack(90, 2));
     assert_eq!(
         open_container_slot_item(&store, STONECUTTER_INPUT_SLOT),
         item_stack(42, 2)
     );
     assert_eq!(
         open_container_slot_item(&store, STONECUTTER_RESULT_SLOT),
-        item_stack(90, 1)
+        item_stack(90, 2)
+    );
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 2));
+
+    // Clicking again onto the matching occupied cursor stacks the full output and consumes one more.
+    let second_pickup = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: STONECUTTER_RESULT_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert_eq!(
+        second_pickup.changed_slots,
+        BTreeMap::from([(STONECUTTER_INPUT_SLOT, hashed_item_stack(42, 1))])
+    );
+    assert_eq!(second_pickup.carried_item, hashed_item_stack(90, 4));
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 4));
+
+    // When cursor has only 1 remaining capacity (63 of 64), taking 2 slabs is a no-op.
+    store.apply_set_cursor_item(ProtocolSetCursorItem {
+        item: item_stack(90, 63),
+    });
+    let rejected = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: STONECUTTER_RESULT_SLOT,
+            button_num: 0,
+            input: ProtocolContainerInput::Pickup,
+        })
+        .unwrap();
+    assert!(rejected.changed_slots.is_empty());
+    assert_eq!(rejected.carried_item, hashed_item_stack(90, 63));
+    assert_eq!(
+        open_container_slot_item(&store, STONECUTTER_INPUT_SLOT),
+        item_stack(42, 1)
     );
     assert_eq!(
-        store.inventory().cursor_item,
-        ProtocolItemStackSummary::empty()
+        open_container_slot_item(&store, STONECUTTER_RESULT_SLOT),
+        item_stack(90, 2)
     );
 }
 
@@ -1841,7 +1884,7 @@ fn apply_local_brewing_stand_quick_move_routes_player_items_to_brewing_slots() {
     });
     let mut items =
         vec![ProtocolItemStackSummary::empty(); BREWING_STAND_TOTAL_SLOT_COUNT as usize];
-    items[BREWING_STAND_PLAYER_MAIN_START as usize] = item_stack(42, 3);
+    items[BREWING_STAND_PLAYER_MAIN_START as usize] = item_stack(42, 5);
     items[(BREWING_STAND_PLAYER_MAIN_START + 1) as usize] = item_stack(43, 2);
     items[(BREWING_STAND_PLAYER_MAIN_START + 2) as usize] = item_stack(44, 5);
     items[BREWING_STAND_HOTBAR_START as usize] = item_stack(45, 4);
@@ -1863,6 +1906,14 @@ fn apply_local_brewing_stand_quick_move_routes_player_items_to_brewing_slots() {
         potion_to_bottle_slot.changed_slots,
         BTreeMap::from([
             (BREWING_STAND_BOTTLE_SLOT_START, hashed_item_stack(42, 1)),
+            (
+                BREWING_STAND_BOTTLE_SLOT_START + 1,
+                hashed_item_stack(42, 1)
+            ),
+            (
+                BREWING_STAND_BOTTLE_SLOT_START + 2,
+                hashed_item_stack(42, 1)
+            ),
             (BREWING_STAND_PLAYER_MAIN_START, hashed_item_stack(42, 2)),
         ])
     );

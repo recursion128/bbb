@@ -375,7 +375,7 @@ fn apply_local_merchant_result_pickup_places_result_on_cursor_and_keeps_payable_
 }
 
 #[test]
-fn apply_local_merchant_result_secondary_pickup_requires_server_authority() {
+fn apply_local_merchant_result_secondary_pickup_predicts_full_take() {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -384,7 +384,7 @@ fn apply_local_merchant_result_secondary_pickup_requires_server_authority() {
     });
     let mut items = vec![ProtocolItemStackSummary::empty(); MERCHANT_TOTAL_SLOT_COUNT as usize];
     items[MERCHANT_PAYMENT_SLOT_1 as usize] = item_stack(42, 3);
-    items[MERCHANT_RESULT_SLOT as usize] = item_stack(90, 1);
+    items[MERCHANT_RESULT_SLOT as usize] = item_stack(90, 2);
     store.apply_container_set_content(ProtocolContainerSetContent {
         container_id: 7,
         state_id: 16,
@@ -395,7 +395,7 @@ fn apply_local_merchant_result_secondary_pickup_requires_server_authority() {
         container_id: 7,
         offers: vec![ProtocolMerchantOffer {
             buy_a: item_cost(42, 3),
-            sell: item_stack(90, 1),
+            sell: item_stack(90, 2),
             buy_b: None,
             is_out_of_stock: false,
             uses: 1,
@@ -411,16 +411,29 @@ fn apply_local_merchant_result_secondary_pickup_requires_server_authority() {
         can_restock: false,
     }));
 
-    assert_eq!(
-        store.apply_local_container_click_slot(ContainerClickSlotRequest {
+    let pickup = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
             slot_num: MERCHANT_RESULT_SLOT,
             button_num: 1,
             input: ProtocolContainerInput::Pickup,
-        }),
-        Err(ContainerClickBuildError::UnsupportedLocalClickInput(
-            ProtocolContainerInput::Pickup
-        ))
+        })
+        .unwrap();
+    assert_eq!(
+        pickup.changed_slots,
+        BTreeMap::from([
+            (MERCHANT_PAYMENT_SLOT_1, ProtocolHashedStack::Empty),
+            (MERCHANT_RESULT_SLOT, ProtocolHashedStack::Empty),
+        ])
     );
+    assert_eq!(pickup.carried_item, hashed_item_stack(90, 2));
+    assert_eq!(store.inventory().cursor_item, item_stack(90, 2));
+    let offers = store
+        .inventory()
+        .open_container
+        .as_ref()
+        .and_then(|container| container.merchant_offers.as_ref())
+        .unwrap();
+    assert_eq!(offers.offers[0].uses, 2);
 }
 
 #[test]

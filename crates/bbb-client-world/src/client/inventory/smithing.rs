@@ -143,50 +143,59 @@ pub(super) fn apply_smithing_menu_quick_move_to_slots(
     true
 }
 
+/// Vanilla `SmithingMenu.onTake` (`SmithingMenu.java:71-78`).
 pub(super) fn apply_smithing_result_to_slots(
     slots: &mut [ContainerSlot],
     destination: ResultTakeDestination<'_>,
-) -> bool {
-    if !destination.may_take() {
-        return false;
-    }
+) -> ResultTakeOutcome {
     let Some(source_index) = slots
         .iter()
         .position(|slot| slot.slot == SMITHING_RESULT_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(template_index) = slots
         .iter()
         .position(|slot| slot.slot == SMITHING_TEMPLATE_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(base_index) = slots
         .iter()
         .position(|slot| slot.slot == SMITHING_BASE_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     let Some(additional_index) = slots
         .iter()
         .position(|slot| slot.slot == SMITHING_ADDITIONAL_SLOT)
     else {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     };
     if item_stack_is_empty(&slots[source_index].item)
         || item_stack_is_empty(&slots[template_index].item)
         || item_stack_is_empty(&slots[base_index].item)
         || item_stack_is_empty(&slots[additional_index].item)
-        || slots[template_index].item.count != 1
-        || slots[base_index].item.count != 1
-        || slots[additional_index].item.count != 1
     {
-        return false;
+        return ResultTakeOutcome::Unsupported;
     }
 
-    let inputs = [template_index, base_index, additional_index];
-    destination.take(slots, source_index, &inputs)
+    let consumptions = [
+        ResultTakeInputConsume::Decrement(template_index, 1),
+        ResultTakeInputConsume::Decrement(base_index, 1),
+        ResultTakeInputConsume::Decrement(additional_index, 1),
+    ];
+    destination.take_with_result_update(
+        slots,
+        source_index,
+        &consumptions,
+        ResultTakeRemoval::FullStack,
+        |updated| {
+            !item_stack_is_empty(&updated[template_index].item)
+                && !item_stack_is_empty(&updated[base_index].item)
+                && !item_stack_is_empty(&updated[additional_index].item)
+        },
+    )
 }
 
 fn smithing_recipe_property_sets_available(

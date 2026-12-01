@@ -412,13 +412,13 @@ fn container_packets_reject_out_of_range_slots_and_data_ids() {
 #[test]
 fn container_content_only_updates_the_matching_active_menu() {
     let mut store = WorldStore::new();
-    store.apply_set_cursor_item(ProtocolSetCursorItem {
-        item: item_stack(10, 1),
-    });
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
         menu_type_id: VANILLA_MENU_TYPE_GENERIC_9X3_ID,
         title: bbb_protocol::RichTextComponent::plain("Chest"),
+    });
+    store.apply_set_cursor_item(ProtocolSetCursorItem {
+        item: item_stack(10, 1),
     });
 
     assert!(
@@ -435,6 +435,56 @@ fn container_content_only_updates_the_matching_active_menu() {
     assert!(container.slots.is_empty());
     assert_eq!(store.inventory().cursor_item, item_stack(10, 1));
 
+    // A player-inventory refresh (container 0) while another menu is open updates
+    // `inventory_menu` without clobbering the open container's cursor or active drag.
+    let mut chest_items = vec![ProtocolItemStackSummary::empty(); 63];
+    chest_items[0] = ProtocolItemStackSummary::empty();
+    chest_items[1] = ProtocolItemStackSummary::empty();
+    assert!(
+        store.apply_container_set_content(ProtocolContainerSetContent {
+            container_id: 7,
+            state_id: 4,
+            items: chest_items,
+            carried_item: item_stack(10, 4),
+        })
+    );
+    let start_drag = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: -999,
+            button_num: 0,
+            input: ProtocolContainerInput::QuickCraft,
+        })
+        .unwrap();
+    assert_eq!(start_drag.carried_item, hashed_item_stack(10, 4));
+    let _ = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: 0,
+            button_num: 1,
+            input: ProtocolContainerInput::QuickCraft,
+        })
+        .unwrap();
+    assert!(
+        store.apply_container_set_content(ProtocolContainerSetContent {
+            container_id: 0,
+            state_id: 9,
+            items: vec![ProtocolItemStackSummary::empty(); 46],
+            carried_item: ProtocolItemStackSummary::empty(),
+        })
+    );
+    assert_eq!(store.inventory().cursor_item, item_stack(10, 4));
+    let end_drag = store
+        .apply_local_container_click_slot(ContainerClickSlotRequest {
+            slot_num: -999,
+            button_num: 2,
+            input: ProtocolContainerInput::QuickCraft,
+        })
+        .unwrap();
+    assert_eq!(
+        end_drag.changed_slots,
+        BTreeMap::from([(0, hashed_item_stack(10, 4))])
+    );
+    assert_eq!(end_drag.carried_item, ProtocolHashedStack::Empty);
+
     assert!(
         store.apply_container_set_content(ProtocolContainerSetContent {
             container_id: 7,
@@ -448,7 +498,7 @@ fn container_content_only_updates_the_matching_active_menu() {
     assert_eq!(container.state_id, 5);
     assert_eq!(container.slots[0].item, item_stack(21, 2));
     assert_eq!(store.inventory().cursor_item, item_stack(31, 3));
-    assert_eq!(store.counters().container_content_updates_received, 2);
+    assert_eq!(store.counters().container_content_updates_received, 4);
 }
 
 #[test]
