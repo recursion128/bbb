@@ -55,7 +55,7 @@ impl SoundCatalog {
         namespace: &str,
         namespace_assets_dir: impl AsRef<Path>,
     ) -> Result<Self> {
-        ResourceLocation::parse(&format!("{namespace}:_"))?;
+        ResourceLocation::new(namespace, "_")?;
         let namespace_assets_dir = namespace_assets_dir.as_ref();
         let path = namespace_assets_dir.join("sounds.json");
         let raw = read_standalone_json(&path, "sound catalog")?;
@@ -152,7 +152,7 @@ impl SoundCatalog {
         bytes: &[u8],
         stack: Option<&PackResourceStack>,
     ) -> Result<()> {
-        ResourceLocation::parse(&format!("{namespace}:_"))?;
+        ResourceLocation::new(namespace, "_")?;
         let raw: BTreeMap<String, RawSoundEventDefinition> = serde_json::from_slice(bytes)?;
         self.merge_raw(namespace, namespace_assets_dir, raw, stack, None, None)
     }
@@ -166,7 +166,7 @@ impl SoundCatalog {
         mut lazy_virtual_entries: Option<&mut Vec<(PathBuf, ZipEntrySource)>>,
         mut materialize_budget: Option<&mut SoundMaterializeBudget>,
     ) -> Result<()> {
-        ResourceLocation::parse(&format!("{namespace}:_"))?;
+        ResourceLocation::new(namespace, "_")?;
         let mut retained_event_count = self.events.len();
         let mut retained_entry_count = self.sound_entry_count()?;
         for (event_path, event) in raw {

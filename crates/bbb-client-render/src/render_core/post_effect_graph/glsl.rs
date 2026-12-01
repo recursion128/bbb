@@ -302,7 +302,13 @@ fn validate_uniform_blocks(
         let expected = expected.get(name).with_context(|| {
             format!("{stage} shader declares unsupported uniform block {name:?}")
         })?;
-        if !expected.starts_with(fields) {
+        // Vanilla `UniformValue` packs fields in layout order and treats `name` as metadata.
+        let is_prefix = expected.len() >= fields.len()
+            && expected
+                .iter()
+                .zip(fields.iter())
+                .all(|(expected, declared)| expected.field_type == declared.field_type);
+        if !is_prefix {
             bail!(
                 "{stage} shader uniform block {name:?} fields {fields:?} are not a std140 prefix of configured fields {expected:?}"
             );
@@ -927,6 +933,48 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("not a std140 prefix"), "{error}");
+
+        let unnamed_pass = PostEffectPass {
+            vertex_shader: "demo:v".to_string(),
+            fragment_shader: "demo:f".to_string(),
+            inputs: Vec::new(),
+            output: "minecraft:main".to_string(),
+            uniforms: BTreeMap::from([(
+                "Config".to_string(),
+                vec![PostEffectUniform {
+                    name: String::new(),
+                    value: PostEffectUniformValue::Float(1.0),
+                }],
+            )]),
+        };
+        adapt_pass_shaders(
+            &unnamed_pass,
+            "#version 450\nvoid main(){gl_Position=vec4(0.0);}\n",
+            "#version 450\nlayout(std140) uniform Config { float Amount; };\nout vec4 color;\nvoid main(){color=vec4(Amount);}\n",
+            &bindings,
+        )
+        .expect("unnamed UniformValue entry should match std140 field type");
+
+        let renamed_pass = PostEffectPass {
+            vertex_shader: "demo:v".to_string(),
+            fragment_shader: "demo:f".to_string(),
+            inputs: Vec::new(),
+            output: "minecraft:main".to_string(),
+            uniforms: BTreeMap::from([(
+                "Config".to_string(),
+                vec![PostEffectUniform {
+                    name: "MetadataLabel".to_string(),
+                    value: PostEffectUniformValue::Float(1.0),
+                }],
+            )]),
+        };
+        adapt_pass_shaders(
+            &renamed_pass,
+            "#version 450\nvoid main(){gl_Position=vec4(0.0);}\n",
+            "#version 450\nlayout(std140) uniform Config { float Amount; };\nout vec4 color;\nvoid main(){color=vec4(Amount);}\n",
+            &bindings,
+        )
+        .expect("UniformValue name should be treated as metadata when type and order match");
     }
 
     #[test]

@@ -633,7 +633,7 @@ fn sprite_frame_metadata(
         );
     }
     let animation = sprite_animation(path, animation, frame_count)?;
-    Ok((width, height, Some(animation)))
+    Ok((width, height, animation))
 }
 
 fn read_pack_resource_sprite_metadata(
@@ -709,7 +709,7 @@ fn sprite_animation(
     path: &Path,
     metadata: RawAnimationMetadata,
     frame_count: u32,
-) -> Result<SpriteAnimation> {
+) -> Result<Option<SpriteAnimation>> {
     let default_frame_time =
         positive_dimension(metadata.frametime.unwrap_or(1), "animation frametime", path)?;
     let frames = match metadata.frames {
@@ -721,10 +721,14 @@ fn sprite_animation(
                     frames.len()
                 );
             }
-            frames
+            let mut resolved = frames
                 .into_iter()
                 .map(|frame| frame.into_frame(default_frame_time, path))
-                .collect::<Result<Vec<_>>>()?
+                .collect::<Result<Vec<_>>>()?;
+            // Matches Vanilla `SpriteContents.createAnimatedTexture`: discard out-of-range
+            // frame entries and keep the remaining valid schedule.
+            resolved.retain(|frame| frame.index < frame_count);
+            resolved
         }
         None => (0..frame_count)
             .map(|index| SpriteAnimationFrame {
@@ -733,28 +737,17 @@ fn sprite_animation(
             })
             .collect(),
     };
-    if frames.is_empty() {
-        bail!(
-            "animation in {} must contain at least one frame",
-            path.display()
-        );
+    // Matches Vanilla `SpriteContents.createAnimatedTexture`: an empty or single-entry
+    // schedule keeps the calculated frame size and produces a static first-frame sprite.
+    if frames.len() <= 1 {
+        return Ok(None);
     }
-    for frame in &frames {
-        if frame.index >= frame_count {
-            bail!(
-                "animation frame {} in {} exceeds frame count {}",
-                frame.index,
-                path.display(),
-                frame_count
-            );
-        }
-    }
-    Ok(SpriteAnimation {
+    Ok(Some(SpriteAnimation {
         frame_count,
         default_frame_time,
         interpolate: metadata.interpolate.unwrap_or(false),
         frames,
-    })
+    }))
 }
 
 fn copy_first_frame_rgba(
@@ -1587,12 +1580,38 @@ mod tests {
     }
 
     #[test]
-    fn sprite_source_rejects_out_of_range_animation_frame() {
-        let dir = unique_temp_dir("animation-invalid-frame");
-        let path = dir.join("bad.png");
+    fn sprite_source_discards_out_of_range_animation_frames_like_vanilla() {
+        let dir = unique_temp_dir("animation-out-of-range-frame");
+        let path = dir.join("partial.png");
         write_test_png(&path, 4, 8);
         write_json(
-            &dir.join("bad.png.mcmeta"),
+            &dir.join("partial.png.mcmeta"),
+            r#"{
+              "animation": {
+                "height": 4,
+                "frames": [0, 1, 2]
+              }
+            }"#,
+        );
+
+        let source = SpriteSource::from_png_file("minecraft:partial", &path).unwrap();
+        assert_eq!((source.width, source.height), (4, 4));
+        assert_eq!(
+            source.animation,
+            Some(SpriteAnimation {
+                frame_count: 2,
+                default_frame_time: 1,
+                interpolate: false,
+                frames: vec![
+                    SpriteAnimationFrame { index: 0, time: 1 },
+                    SpriteAnimationFrame { index: 1, time: 1 },
+                ],
+            })
+        );
+
+        // When filtering leaves fewer than two valid frames, Vanilla treats the sprite as static.
+        write_json(
+            &dir.join("partial.png.mcmeta"),
             r#"{
               "animation": {
                 "height": 4,
@@ -1600,30 +1619,44 @@ mod tests {
               }
             }"#,
         );
-
-        let err = SpriteSource::from_png_file("minecraft:bad", &path).unwrap_err();
-        assert!(err.to_string().contains("exceeds frame count"));
+        let static_source = SpriteSource::from_png_file("minecraft:partial", &path).unwrap();
+        assert_eq!((static_source.width, static_source.height), (4, 4));
+        assert_eq!(static_source.animation, None);
 
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn sprite_source_rejects_empty_animation_frames() {
+    fn sprite_source_treats_empty_animation_frames_as_static_first_frame() {
         let dir = unique_temp_dir("animation-empty-frames");
-        let path = dir.join("bad.png");
-        write_test_png(&path, 4, 8);
+        let path = dir.join("static.png");
+        write_test_rgba_png(
+            &path,
+            2,
+            4,
+            &[
+                10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255, 1, 1, 1,
+                255, 2, 2, 2, 255, 3, 3, 3, 255, 4, 4, 4, 255,
+            ],
+        );
         write_json(
-            &dir.join("bad.png.mcmeta"),
+            &dir.join("static.png.mcmeta"),
             r#"{
               "animation": {
-                "height": 4,
+                "height": 2,
                 "frames": []
               }
             }"#,
         );
 
-        let err = SpriteSource::from_png_file("minecraft:bad", &path).unwrap_err();
-        assert!(err.to_string().contains("must contain at least one frame"));
+        let image = SpriteImage::from_png_file("minecraft:static", &path).unwrap();
+        assert_eq!((image.width, image.height), (2, 2));
+        assert_eq!(image.animation, None);
+        assert!(image.animation_frames_rgba.is_empty());
+        assert_eq!(
+            image.rgba,
+            vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]
+        );
 
         std::fs::remove_dir_all(dir).unwrap();
     }

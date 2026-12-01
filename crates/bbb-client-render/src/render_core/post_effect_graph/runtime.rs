@@ -346,9 +346,7 @@ fn resources_have_vanilla_26_1_transparency(resources: &PostEffectResourceProjec
         )
         || !matches!(
             blit.uniforms.get("BlitConfig").map(Vec::as_slice),
-            Some([uniform])
-                if uniform.name == "ColorModulate"
-                    && uniform.value == PostEffectUniformValue::Vec4([1.0; 4])
+            Some([uniform]) if uniform.value == PostEffectUniformValue::Vec4([1.0; 4])
         )
         || blit.uniforms.len() != 1
     {

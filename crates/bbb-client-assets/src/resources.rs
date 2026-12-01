@@ -34,7 +34,12 @@ pub struct ResourceLocation {
 
 impl ResourceLocation {
     pub fn parse(value: &str) -> Result<Self> {
-        let (namespace, path) = value.split_once(':').unwrap_or(("minecraft", value));
+        // Matches Vanilla `Identifier.bySeparator`: a leading colon defaults to `minecraft`.
+        let (namespace, path) = match value.split_once(':') {
+            Some(("", path)) => ("minecraft", path),
+            Some((namespace, path)) => (namespace, path),
+            None => ("minecraft", value),
+        };
         Self::new(namespace, path)
     }
 
@@ -1547,8 +1552,15 @@ mod tests {
             ResourceLocation::parse("block/stone").unwrap().id(),
             "minecraft:block/stone"
         );
+        assert_eq!(
+            ResourceLocation::parse(":item/stick").unwrap().id(),
+            "minecraft:item/stick"
+        );
         assert!(ResourceLocation::parse("minecraft:block/stone").is_ok());
         assert!(ResourceLocation::parse("example:path.with-dash_1").is_ok());
+        assert!(ResourceLocation::parse(":").is_err());
+        assert!(ResourceLocation::parse("::item/stick").is_err());
+        assert!(ResourceLocation::new("", "item/stick").is_err());
         assert!(ResourceLocation::parse("minecraft:Block/Stone").is_err());
         assert!(ResourceLocation::parse("bad namespace:block").is_err());
         assert!(ResourceLocation::parse("..:block").is_err());

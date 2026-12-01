@@ -504,6 +504,14 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn clear_cloud_texture(&mut self) {
+        self.pack.cloud_texture = None;
+        self.pack.cloud_mesh_key = None;
+        if let Some(old) = self.pack.clouds.take() {
+            crate::frame_buffers::retire_gpu_buffer(&self.queue, old.face_buffer);
+        }
+    }
+
     pub fn upload_weather_textures(&mut self, images: &[WeatherTextureImage]) -> Result<()> {
         for image in images {
             let texture = create_weather_texture_gpu(
@@ -646,9 +654,16 @@ impl Renderer {
     }
 
     pub(super) fn rebuild_cloud_geometry(&mut self) {
+        let Some(cloud_texture) = self.pack.cloud_texture.as_ref() else {
+            self.pack.cloud_mesh_key = None;
+            if let Some(old) = self.pack.clouds.take() {
+                crate::frame_buffers::retire_gpu_buffer(&self.queue, old.face_buffer);
+            }
+            return;
+        };
         self.pack.cloud_mesh_key = cloud_mesh_key(
             self.cloud_environment,
-            self.pack.cloud_texture.as_ref(),
+            Some(cloud_texture),
             self.cloud_frame,
             self.cloud_shape,
         );
@@ -656,7 +671,7 @@ impl Renderer {
             &self.device,
             &mut self.cloud_quad_indices,
             self.cloud_environment,
-            self.pack.cloud_texture.as_ref(),
+            Some(cloud_texture),
             self.cloud_frame,
             self.cloud_shape,
         );

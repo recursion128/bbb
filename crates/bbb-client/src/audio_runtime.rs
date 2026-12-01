@@ -184,7 +184,7 @@ impl NativeAudioRuntime {
         directional_audio: bool,
         volume_settings: AudioVolumeSettings,
     ) -> Result<Self> {
-        let catalog = load_required_native_sound_catalog(roots)?;
+        let catalog = load_native_sound_catalog(roots)?;
         let registry = SoundEventRegistry::vanilla_26_1();
         let jukebox_registry = JukeboxSongRegistry::vanilla_26_1();
         let openal_library = materialize_verified_openal_library(&roots.vanilla_root)
@@ -228,7 +228,7 @@ impl NativeAudioRuntime {
         directional_audio: bool,
         volume_settings: AudioVolumeSettings,
     ) -> Result<Self> {
-        let catalog = load_required_native_sound_catalog(roots)?;
+        let catalog = load_native_sound_catalog(roots)?;
         let registry = SoundEventRegistry::vanilla_26_1();
         let jukebox_registry = JukeboxSongRegistry::vanilla_26_1();
         let playback =
@@ -353,7 +353,7 @@ impl NativeAudioRuntime {
     }
 
     pub(crate) fn prepare_reload(roots: &PackRoots) -> Result<NativeAudioReload> {
-        let catalog = load_required_native_sound_catalog(roots)?;
+        let catalog = load_native_sound_catalog(roots)?;
         let preloads = audio_preload_requests(&catalog);
         Ok(NativeAudioReload { catalog, preloads })
     }
@@ -489,9 +489,11 @@ fn audio_preload_requests(catalog: &SoundCatalog) -> Vec<AudioPreloadRequest> {
         .collect()
 }
 
-fn load_required_native_sound_catalog(roots: &PackRoots) -> Result<SoundCatalog> {
+// Matches Vanilla `SoundManager.prepare`/`apply`: an intentionally silent pack that filters
+// out `sounds.json` produces an empty catalog and clears the previous generation's sounds.
+fn load_native_sound_catalog(roots: &PackRoots) -> Result<SoundCatalog> {
     roots
-        .load_required_sound_catalog()
+        .load_sound_catalog()
         .context("load native sound catalog")
 }
 
@@ -1116,16 +1118,29 @@ mod tests {
     }
 
     #[test]
-    fn native_audio_catalog_loader_errors_before_kira_when_catalog_is_empty() {
+    fn native_audio_reload_allows_intentionally_silent_resource_pack() {
         let root = unique_temp_dir("native-audio-empty-catalog");
-        std::fs::create_dir_all(root.join("sources").join("26.1"))
-            .expect("test source root should exist");
-        let roots = PackRoots::from_root(&root).unwrap();
+        let base_assets = root.join("sources").join("26.1").join("assets/minecraft");
+        std::fs::create_dir_all(&base_assets).expect("test source root should exist");
+        std::fs::write(
+            base_assets.join("sounds.json"),
+            r#"{"ui.button.click":{"sounds":["random/click"]}}"#,
+        )
+        .unwrap();
+        let filter_pack = root.join("silent-pack");
+        std::fs::create_dir_all(&filter_pack).unwrap();
+        std::fs::write(
+            filter_pack.join("pack.mcmeta"),
+            r#"{"filter":{"block":[{"namespace":"minecraft","path":"sounds\\.json"}]}}"#,
+        )
+        .unwrap();
+        let roots = PackRoots::from_root(&root)
+            .unwrap()
+            .with_resource_pack_dirs([filter_pack]);
 
-        let err = load_required_native_sound_catalog(&roots).unwrap_err();
-        let message = format!("{err:#}");
-        assert!(message.contains("load native sound catalog"));
-        assert!(message.contains("required sound catalog is empty"));
+        let reload = NativeAudioRuntime::prepare_reload(&roots).unwrap();
+        assert!(reload.catalog.is_empty());
+        assert!(reload.preloads.is_empty());
 
         std::fs::remove_dir_all(root).unwrap();
     }

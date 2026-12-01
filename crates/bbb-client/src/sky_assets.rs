@@ -129,9 +129,17 @@ fn try_load_cloud_texture(
     renderer: &mut bbb_client_render::Renderer,
     roots: &PackRoots,
 ) -> Result<()> {
-    let image = load_cloud_image(roots)?;
-    renderer.upload_cloud_texture(&image)?;
-    tracing::info!("loaded vanilla cloud texture");
+    match load_cloud_image(roots)? {
+        Some(image) => {
+            renderer.upload_cloud_texture(&image)?;
+            tracing::info!("loaded vanilla cloud texture");
+        }
+        None => {
+            // Matches Vanilla `CloudRenderer.prepare`/`apply`: absent cloud map clears clouds.
+            renderer.clear_cloud_texture();
+            tracing::info!("cleared cloud texture because minecraft:{CLOUD_TEXTURE} is absent");
+        }
+    }
     Ok(())
 }
 
@@ -173,22 +181,22 @@ fn load_end_sky_image(roots: &PackRoots) -> Result<SpriteImage> {
     )
 }
 
-fn load_cloud_image(roots: &PackRoots) -> Result<CloudTextureImage> {
+fn load_cloud_image(roots: &PackRoots) -> Result<Option<CloudTextureImage>> {
     let location = ResourceLocation::parse(CLOUD_TEXTURE)?;
     let resources = roots.resource_stack();
-    let resource = resources
-        .get_resource(&location)
-        .with_context(|| format!("missing cloud texture minecraft:{CLOUD_TEXTURE}"))?;
+    let Some(resource) = resources.get_resource(&location) else {
+        return Ok(None);
+    };
     let image = SpriteImage::from_pack_resource(
         "minecraft:textures/environment/clouds",
         &resource,
         &resources,
     )?;
-    Ok(CloudTextureImage {
+    Ok(Some(CloudTextureImage {
         width: image.width,
         height: image.height,
         rgba: image.rgba,
-    })
+    }))
 }
 
 fn load_weather_images(roots: &PackRoots) -> Result<Vec<WeatherTextureImage>> {
@@ -332,10 +340,23 @@ mod tests {
         write_png(&texture_path, 4, 2);
         let roots = PackRoots::from_paths(temp.clone(), sources, temp.join("unused-assets"));
 
-        let image = load_cloud_image(&roots).unwrap();
+        let image = load_cloud_image(&roots)
+            .unwrap()
+            .expect("cloud texture should load when present");
 
         assert_eq!((image.width, image.height), (4, 2));
         assert_eq!(image.rgba.len(), 4 * 2 * 4);
+
+        let filter_pack = temp.join("filter-pack");
+        std::fs::create_dir_all(&filter_pack).unwrap();
+        std::fs::write(
+            filter_pack.join("pack.mcmeta"),
+            r#"{"filter":{"block":[{"namespace":"minecraft","path":"textures/environment/clouds\\.png"}]}}"#,
+        )
+        .unwrap();
+        let filtered_roots = roots.with_resource_pack_dirs([filter_pack]);
+        assert!(load_cloud_image(&filtered_roots).unwrap().is_none());
+
         std::fs::remove_dir_all(temp).unwrap();
     }
 

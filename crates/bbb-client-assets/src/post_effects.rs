@@ -389,7 +389,8 @@ fn decode_input(value: Value) -> Result<PostEffectInput> {
 
 #[derive(Debug, Deserialize)]
 struct RawUniform {
-    name: String,
+    // Vanilla `UniformValue.CODEC` dispatches solely on `type` and `value` and ignores
+    // any optional `name` metadata (including missing or `null` values).
     #[serde(rename = "type")]
     kind: String,
     value: Value,
@@ -428,7 +429,7 @@ impl RawUniform {
             kind => bail!("unsupported post-effect uniform type {kind:?}"),
         };
         Ok(PostEffectUniform {
-            name: self.name,
+            name: String::new(),
             value,
         })
     }
@@ -929,6 +930,29 @@ mod tests {
             values[5].value,
             PostEffectUniformValue::Vec4([1.0, 2.0, 3.0, 4.0])
         );
+
+        let unnamed = decode_fixture_graph(json!({
+            "passes": [{
+                "vertex_shader": "demo:v",
+                "fragment_shader": "demo:f",
+                "output": "minecraft:main",
+                "uniforms": {
+                    "BlurConfig": [
+                        {"type": "vec2", "value": [1.0, 0.0]},
+                        {"name": null, "type": "float", "value": 2.0}
+                    ]
+                }
+            }]
+        }))
+        .unwrap();
+        let blur_values = &unnamed.passes[0].uniforms["BlurConfig"];
+        assert_eq!(blur_values[0].name, "");
+        assert_eq!(
+            blur_values[0].value,
+            PostEffectUniformValue::Vec2([1.0, 0.0])
+        );
+        assert_eq!(blur_values[1].name, "");
+        assert_eq!(blur_values[1].value, PostEffectUniformValue::Float(2.0));
         assert!(matches!(
             &graph.passes[0].inputs[0],
             PostEffectInput::Target {

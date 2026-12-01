@@ -594,6 +594,38 @@ fn item_model_catalog_rejects_invalid_model_tints() {
 }
 
 #[test]
+fn item_model_catalog_decodes_rgb_float_array_tints_and_leading_colon_models() {
+    let definition = ClientItemDefinition::from_json_bytes(
+        br#"{
+          "model": {
+            "type": "minecraft:model",
+            "model": ":item/stick",
+            "tints": [
+              { "type": "minecraft:constant", "value": [1.0, 0.0, 0.0] },
+              { "type": "minecraft:dye", "default": [0.0, 0.5, 1.0] }
+            ]
+          }
+        }"#,
+    )
+    .unwrap();
+    let ItemModelDefinition::Model { model, tints, .. } = definition.model else {
+        panic!("expected model item definition");
+    };
+    assert_eq!(model, "minecraft:item/stick");
+    assert_eq!(
+        tints,
+        vec![
+            ItemTintSource::Constant {
+                value: 0xffff_0000_u32 as i32,
+            },
+            ItemTintSource::Dye {
+                default_color: 0xff00_7fff_u32 as i32,
+            },
+        ]
+    );
+}
+
+#[test]
 fn item_model_catalog_preserves_model_transformations() {
     let definition = ClientItemDefinition::from_json_bytes(
         br#"{

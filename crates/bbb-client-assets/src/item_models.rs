@@ -1240,7 +1240,25 @@ fn optional_u32(object: &Json, field: &str, default: u32) -> Result<u32> {
 }
 
 fn required_color(object: &Json, field: &str) -> Result<i32> {
-    i32_value(required_value(object, field)?, field)
+    let value = required_value(object, field)?;
+    // Matches Vanilla `ExtraCodecs.RGB_COLOR_CODEC`: packed int or `[r, g, b]` float triplet.
+    if let Some(array) = value.as_array() {
+        if array.len() != 3 {
+            bail!(
+                "item model field {field:?} must be an integer or 3-element RGB array, got {} elements",
+                array.len()
+            );
+        }
+        let red = float_color_channel(finite_f32(&array[0], field)?);
+        let green = float_color_channel(finite_f32(&array[1], field)?);
+        let blue = float_color_channel(finite_f32(&array[2], field)?);
+        return Ok(((0xff_u32 << 24) | (red << 16) | (green << 8) | blue) as i32);
+    }
+    i32_value(value, field)
+}
+
+fn float_color_channel(value: f32) -> u32 {
+    ((value * 255.0).floor() as i32 as u32) & 0xff
 }
 
 fn finite_f32(value: &Json, field: &str) -> Result<f32> {

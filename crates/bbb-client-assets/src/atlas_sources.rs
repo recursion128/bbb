@@ -35,10 +35,8 @@ pub(crate) fn load_atlas_texture_entries_with_budget(
     budget: &mut PngDecodeBudget,
 ) -> Result<Vec<AtlasTextureEntry>> {
     let atlas_location = atlas_definition_location(atlas_name)?;
+    // Vanilla `SpriteSourceList.load`/`list` allows an empty definition stack and still inserts `missingno`.
     let atlas_resources = stack.get_resource_stack(&atlas_location);
-    if atlas_resources.is_empty() {
-        bail!("missing atlas {atlas_name}");
-    }
     let mut loader = AtlasTextureLoader {
         stack,
         budget,
@@ -265,23 +263,58 @@ impl<'a> AtlasTextureLoader<'a> {
             MAX_ATLAS_ENTRIES as u64,
             "atlas paletted_permutations outputs",
         )?;
-        let key = self.required_raw_texture_image(palette_key)?;
-        let key_indices = palette_indices(&key);
-        let mut palettes = Vec::with_capacity(permutations.len());
-        for (suffix, palette) in permutations {
+        for suffix in permutations.keys() {
             if suffix.len() > MAX_RESOURCE_PATH_BYTES {
                 return Err(self.stack.reject_resource_data(format!(
                     "atlas paletted_permutations suffix length {} exceeds {MAX_RESOURCE_PATH_BYTES} byte limit",
                     suffix.len()
                 )));
             }
-            palettes.push((suffix.as_str(), self.required_raw_texture_image(palette)?));
+        }
+        // Vanilla `PalettedPermutations.run` registers a `PalettedSpriteSupplier` for every
+        // `(texture, permutation)` whose base PNG exists, replacing any earlier entry under that
+        // sprite ID; if `palette_key` or that permutation's palette PNG is absent, the supplier
+        // returns null and omits the sprite instead of leaving the earlier entry exposed.
+        let key = self.optional_raw_texture_image(palette_key)?;
+        let key_indices = key.as_deref().map(palette_indices);
+        let mut palettes = Vec::with_capacity(permutations.len());
+        let mut missing_suffixes = Vec::new();
+        for (suffix, palette) in permutations {
+            if key.is_some() {
+                if let Some(palette_image) = self.optional_raw_texture_image(palette)? {
+                    palettes.push((suffix.as_str(), palette_image));
+                    continue;
+                }
+            }
+            missing_suffixes.push(suffix.as_str());
         }
 
         for texture in textures {
-            let base = self.required_raw_texture_image(texture)?;
-            let outputs =
-                apply_palette_permutations(&base, &key, &key_indices, &palettes, self.budget)?;
+            if palettes.is_empty() {
+                if self.texture_resource(texture)?.is_some() {
+                    for suffix in &missing_suffixes {
+                        let permutation = texture.with_suffix(&format!("{separator}{suffix}"))?;
+                        entries.shift_remove(&permutation);
+                    }
+                }
+                continue;
+            }
+            let Some(base) = self.optional_raw_texture_image(texture)? else {
+                continue;
+            };
+            for suffix in &missing_suffixes {
+                let permutation = texture.with_suffix(&format!("{separator}{suffix}"))?;
+                entries.shift_remove(&permutation);
+            }
+            let outputs = apply_palette_permutations(
+                &base,
+                key.as_ref().expect("key loaded when palettes are present"),
+                key_indices
+                    .as_ref()
+                    .expect("key indices loaded when palettes are present"),
+                &palettes,
+                self.budget,
+            )?;
             for ((suffix, _), rgba) in palettes.iter().zip(outputs) {
                 let permutation = texture.with_suffix(&format!("{separator}{suffix}"))?;
                 self.admit_entry(entries, &permutation)?;
@@ -305,7 +338,10 @@ impl<'a> AtlasTextureLoader<'a> {
             MAX_ATLAS_ENTRIES as u64,
             "atlas unstitch regions",
         )?;
-        let pack_resource = self.required_texture_resource(resource)?;
+        // Vanilla `Unstitcher.run` logs and skips a missing source PNG instead of failing reload.
+        let Some(pack_resource) = self.texture_resource(resource)? else {
+            return Ok(());
+        };
         let (source_width, source_height, rgba) =
             read_raw_png(&pack_resource, self.stack, self.budget)?;
         for region in regions {
@@ -326,29 +362,26 @@ impl<'a> AtlasTextureLoader<'a> {
         Ok(())
     }
 
-    fn required_texture_resource(&self, location: &ResourceLocation) -> Result<PackResource> {
-        self.texture_resource(location)?
-            .ok_or_else(|| anyhow::anyhow!("missing atlas texture {}", location.id()))
-    }
-
     fn texture_resource(&self, location: &ResourceLocation) -> Result<Option<PackResource>> {
         let resource = texture_resource_location(location)?;
         Ok(self.stack.get_resource(&resource))
     }
 
-    fn required_raw_texture_image(
+    fn optional_raw_texture_image(
         &mut self,
         location: &ResourceLocation,
-    ) -> Result<Arc<SpriteImage>> {
+    ) -> Result<Option<Arc<SpriteImage>>> {
         if let Some(cached) = self.raw_texture_cache.get(location) {
-            return Ok(Arc::clone(cached));
+            return Ok(Some(Arc::clone(cached)));
         }
-        let resource = self.required_texture_resource(location)?;
+        let Some(resource) = self.texture_resource(location)? else {
+            return Ok(None);
+        };
         let (width, height, rgba) = read_raw_png(&resource, self.stack, self.budget)?;
         let image = Arc::new(SpriteImage::new(location.id(), width, height, rgba)?);
         self.raw_texture_cache
             .insert(location.clone(), Arc::clone(&image));
-        Ok(image)
+        Ok(Some(image))
     }
 }
 
@@ -2081,6 +2114,148 @@ mod tests {
                 .derived_logical_bytes
                 >= 3 * super::ATLAS_ENTRY_LOGICAL_BYTES
         );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn filtered_empty_atlas_definition_produces_missingno_entry() {
+        let root = unique_temp_dir("atlas-filtered-empty");
+        let assets = root
+            .join("sources")
+            .join(MC_VERSION)
+            .join("assets/minecraft");
+        write_json(
+            &assets.join("atlases/particles.json"),
+            r#"{"sources":[{"type":"minecraft:directory","source":"particle","prefix":"particle/"}]}"#,
+        );
+        let filter_pack = root.join("filter-pack");
+        write_json(
+            &filter_pack.join("pack.mcmeta"),
+            r#"{"filter":{"block":[{"namespace":"minecraft","path":"atlases/particles\\.json"}]}}"#,
+        );
+
+        let roots = PackRoots::from_root(&root)
+            .unwrap()
+            .with_resource_pack_dirs([filter_pack.clone()]);
+        let entries = load_atlas_texture_entries(&roots, "particles").unwrap();
+        let ids: Vec<&str> = entries.iter().map(entry_id).collect();
+        assert_eq!(ids, vec!["minecraft:missingno"]);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn paletted_permutations_and_unstitch_skip_missing_source_pngs() {
+        let root = unique_temp_dir("atlas-missing-source-png");
+        let assets = root
+            .join("sources")
+            .join(MC_VERSION)
+            .join("assets/minecraft");
+        std::fs::create_dir_all(assets.join("textures/trims")).unwrap();
+        std::fs::create_dir_all(assets.join("textures/palettes")).unwrap();
+        std::fs::create_dir_all(assets.join("textures/block")).unwrap();
+        write_rgba_png(
+            &assets.join("textures/trims/present.png"),
+            1,
+            1,
+            &[10, 20, 30, 255],
+        );
+        write_rgba_png(
+            &assets.join("textures/trims/filtered_out.png"),
+            1,
+            1,
+            &[10, 20, 30, 255],
+        );
+        write_rgba_png(
+            &assets.join("textures/palettes/key.png"),
+            1,
+            1,
+            &[10, 20, 30, 255],
+        );
+        write_rgba_png(
+            &assets.join("textures/palettes/gold.png"),
+            1,
+            1,
+            &[250, 210, 40, 255],
+        );
+        write_rgba_png(
+            &assets.join("textures/block/unstitch_filtered.png"),
+            2,
+            2,
+            &[255; 16],
+        );
+        write_json(
+            &assets.join("atlases/items.json"),
+            r#"{
+              "sources": [
+                {
+                  "type": "minecraft:paletted_permutations",
+                  "textures": ["minecraft:trims/filtered_out", "minecraft:trims/present"],
+                  "palette_key": "minecraft:palettes/key",
+                  "permutations": {
+                    "gold": "minecraft:palettes/gold",
+                    "missing_palette": "minecraft:palettes/absent"
+                  }
+                },
+                {
+                  "type": "minecraft:unstitch",
+                  "resource": "minecraft:block/unstitch_filtered",
+                  "regions": [
+                    { "sprite": "minecraft:block/cut", "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }
+                  ]
+                }
+              ]
+            }"#,
+        );
+        let filter_pack = root.join("filter-pack");
+        write_json(
+            &filter_pack.join("pack.mcmeta"),
+            r#"{
+              "filter": {
+                "block": [
+                  { "namespace": "minecraft", "path": "textures/trims/filtered_out\\.png" },
+                  { "namespace": "minecraft", "path": "textures/block/unstitch_filtered\\.png" }
+                ]
+              }
+            }"#,
+        );
+
+        let roots = PackRoots::from_root(&root)
+            .unwrap()
+            .with_resource_pack_dirs([filter_pack.clone()]);
+        let entries = load_atlas_texture_entries(&roots, "items").unwrap();
+        let ids: Vec<&str> = entries.iter().map(entry_id).collect();
+        assert_eq!(
+            ids,
+            vec!["minecraft:missingno", "minecraft:trims/present_gold"]
+        );
+
+        // When a later `paletted_permutations` source has a valid base texture PNG but its
+        // replacement palette (or key) is missing, Vanilla registers and then omits the sprite,
+        // removing any earlier entry under that sprite ID rather than exposing the stale sprite.
+        let replace_pack = root.join("replace-pack");
+        write_json(
+            &replace_pack.join("assets/minecraft/atlases/items.json"),
+            r#"{
+              "sources": [
+                {
+                  "type": "minecraft:paletted_permutations",
+                  "textures": ["minecraft:trims/present"],
+                  "palette_key": "minecraft:trims/palette_key",
+                  "permutations": {
+                    "gold": "minecraft:trims/missing_gold_palette"
+                  }
+                }
+              ]
+            }"#,
+        );
+        let replace_roots = PackRoots::from_root(&root)
+            .unwrap()
+            .with_resource_pack_dirs([filter_pack, replace_pack]);
+        let replaced_entries = load_atlas_texture_entries(&replace_roots, "items").unwrap();
+        let replaced_ids: Vec<&str> = replaced_entries.iter().map(entry_id).collect();
+        assert_eq!(replaced_ids, vec!["minecraft:missingno"]);
 
         std::fs::remove_dir_all(root).unwrap();
     }

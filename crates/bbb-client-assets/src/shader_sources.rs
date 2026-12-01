@@ -317,19 +317,34 @@ fn resolve_shader_import(
         bail!("invalid shader import path {import:?}");
     }
     if relative {
-        if import.split('/').any(|component| component == "..") {
-            bail!("shader import path traversal is not allowed: {import:?}");
-        }
+        // Matches Vanilla `ShaderManager.createPreprocessor` + `FileUtil.normalizeResourcePath`:
+        // normalize relative segments within the pack's `shaders/` root and reject escapes.
         let parent = source
             .path()
             .rsplit_once('/')
             .map_or("", |(parent, _)| parent);
-        let path = if parent.is_empty() {
-            import.to_string()
-        } else {
-            format!("{parent}/{import}")
-        };
-        ResourceLocation::new(source.namespace().to_string(), path)
+        let mut segments: Vec<&str> = parent
+            .split('/')
+            .filter(|component| !component.is_empty())
+            .collect();
+        if import.ends_with('/') {
+            bail!("invalid shader import path {import:?}");
+        }
+        for component in import.split('/') {
+            match component {
+                "" | "." => {}
+                ".." => {
+                    if segments.pop().is_none() {
+                        bail!("shader import path traversal escapes shader root: {import:?}");
+                    }
+                }
+                segment => segments.push(segment),
+            }
+        }
+        if segments.first().copied() != Some("shaders") || segments.len() < 2 {
+            bail!("shader import path traversal escapes shader root: {import:?}");
+        }
+        ResourceLocation::new(source.namespace().to_string(), segments.join("/"))
     } else {
         let import = ResourceLocation::parse(import)?;
         ResourceLocation::new(
@@ -570,10 +585,48 @@ mod tests {
     }
 
     #[test]
+    fn shader_catalog_normalizes_relative_imports_within_shaders_root() {
+        let root = unique_temp_dir("shader-relative-import");
+        let vanilla = root.join("vanilla");
+        write_text(
+            &asset(&vanilla, "minecraft", "shaders/include/fog.glsl"),
+            "float fog_factor() { return 1.0; }\n",
+        );
+        write_text(
+            &asset(&vanilla, "minecraft", "shaders/core/terrain.fsh"),
+            "#version 330\n#moj_import \"../include/fog.glsl\"\nvoid main() {}\n",
+        );
+        write_text(
+            &asset(&vanilla, "minecraft", "shaders/core/double_slash.fsh"),
+            "#version 330\n#moj_import \"../include//fog.glsl\"\nvoid main() {}\n",
+        );
+
+        let catalog = ShaderSourceCatalog::load(&fixture_roots(&root, &vanilla, [])).unwrap();
+        assert!(
+            catalog.load_failures().is_empty(),
+            "{:?}",
+            catalog.load_failures()
+        );
+        for id in ["minecraft:core/terrain", "minecraft:core/double_slash"] {
+            let fragment = catalog
+                .source_by_id(id, ShaderStage::Fragment)
+                .expect("relative parent import within shaders/ should resolve");
+            assert!(fragment.source.contains("fog_factor"), "{id}");
+            assert_eq!(fragment.imports.len(), 1, "{id}");
+            assert_eq!(
+                fragment.imports[0].resource_id,
+                "minecraft:shaders/include/fog.glsl"
+            );
+        }
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn shader_catalog_defers_missing_and_escaping_imports_per_entry() {
         for (label, import, expected) in [
             ("missing", "<demo:missing.glsl>", "missing shader import"),
-            ("traversal", "\"../escape.glsl\"", "path traversal"),
+            ("traversal", "\"../../escape.glsl\"", "path traversal"),
             (
                 "backslash",
                 "\"bad\\\\path.glsl\"",
