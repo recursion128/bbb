@@ -289,40 +289,6 @@ impl ServerWorld {
         }
     }
 
-    /// `Creaking.tick`'s binding check (`Creaking.java:243-256`): a
-    /// heart-bound creaking whose heart no longer names it as protector
-    /// dies. Vanilla runs it at the head of that entity's tick; this runs
-    /// once for the level before the tick loop.
-    pub(super) fn enforce_creaking_heart_bindings(&mut self, dimension: &LevelId) {
-        let mut bound = Vec::new();
-        for entity in self.level_by_id(dimension).entities.bodies() {
-            if let Some(home_pos) = entity.creaking_home_pos() {
-                bound.push((entity.id(), entity.uuid(), home_pos));
-            }
-        }
-        for (entity_id, uuid, home_pos) in bound {
-            let protected = self
-                .level_by_id(dimension)
-                .chunks
-                .block_entities()
-                .get(home_pos)
-                .and_then(BlockEntity::creaking_heart)
-                .and_then(|heart| heart.protector_uuid())
-                .is_some_and(|protector| protector == uuid);
-            if protected {
-                continue;
-            }
-            if let Some(entity) = self
-                .level_mut_by_id(dimension)
-                .entities
-                .get_mut(entity_id)
-                .and_then(crate::entity::Entity::living_mut)
-            {
-                entity.set_health(0.0);
-            }
-        }
-    }
-
     /// `CreakingHeartBlockEntity.clearCreakingInfo` (`:152-155`) on the release
     /// arm, which keeps the heart itself.
     fn clear_creaking_protector_binding(&mut self, dimension: &LevelId, pos: BlockPos) {

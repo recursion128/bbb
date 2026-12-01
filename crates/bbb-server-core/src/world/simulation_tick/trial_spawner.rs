@@ -747,7 +747,7 @@ impl ServerWorld {
         else {
             return true;
         };
-        !entity.is_alive()
+        !entity.is_alive_with_health()
             || block_distance_sqr(entity.block_position(), pos) > MAX_MOB_TRACKING_DISTANCE_SQR
     }
 

@@ -106,7 +106,6 @@ impl ServerWorld {
             let aabb = snapshot.move_by_position_and_progress(pos, bounds);
             union(piston_movement_area(aabb, movement, delta_progress), aabb)
         });
-        let mut players = self.nearby_players_by_key(dimension);
         let mut leftover = PendingEntitySpawns::default();
         let mut cursor = PistonBodyCursor {
             references: Vec::new(),
@@ -114,17 +113,72 @@ impl ServerWorld {
             phase: PistonBodyPhase::Collided,
             pending: None,
         };
-        let block_interaction_policy = self.block_interaction_policy(dimension);
+        let mut players: Option<Vec<NearbyPlayer>> = None;
+        let mut block_interaction_policy: Option<
+            crate::world::block_interaction::BlockInteractionPolicy,
+        > = None;
         let result = (|| {
             if let Some(bounds) = query {
                 cursor.references = self.capture_piston_bodies(dimension, pos, bounds, false)?;
             }
+            if cursor.references.is_empty() {
+                cursor.references = match piston_sticky_bounds(pos, snapshot)? {
+                    Some(bounds) => self.capture_piston_bodies(dimension, pos, bounds, true)?,
+                    None => Vec::new(),
+                };
+                if cursor.references.is_empty() {
+                    return Some(());
+                }
+                cursor.phase = PistonBodyPhase::Stuck;
+            }
             loop {
+                if cursor.pending.is_none() {
+                    match cursor.references.get(cursor.index).copied() {
+                        None => match cursor.phase {
+                            PistonBodyPhase::Stuck => break,
+                            PistonBodyPhase::Collided | PistonBodyPhase::Retraction => {
+                                cursor.references = match piston_sticky_bounds(pos, snapshot)? {
+                                    Some(bounds) => {
+                                        self.capture_piston_bodies(dimension, pos, bounds, true)?
+                                    }
+                                    None => Vec::new(),
+                                };
+                                cursor.index = 0;
+                                cursor.phase = PistonBodyPhase::Stuck;
+                                continue;
+                            }
+                        },
+                        Some(PistonBodyReference::Session(reference)) => {
+                            self.flush_level_events(dimension, events);
+                            self.apply_level_entity_lifecycle_by_key(dimension, events);
+                            cursor.advance_session(
+                                self,
+                                reference,
+                                pos,
+                                (snapshot, &shape, delta_progress),
+                                events,
+                            )?;
+                            players = None;
+                            continue;
+                        }
+                        Some(PistonBodyReference::Stored(_)) => {}
+                    }
+                }
+                if players.is_none() {
+                    players = Some(self.nearby_players_by_key(dimension));
+                }
+                if block_interaction_policy.is_none() {
+                    block_interaction_policy = Some(self.block_interaction_policy(dimension));
+                }
+                let policy = block_interaction_policy
+                    .as_ref()
+                    .expect("materialized block interaction policy");
+                let players_slice = players.as_deref().expect("materialized player snapshot");
                 let outcome = self.with_stored_entity_level(
                     dimension,
-                    &block_interaction_policy,
+                    policy,
                     None,
-                    &players,
+                    players_slice,
                     &mut leftover,
                     |entities, level, _| {
                         cursor.advance(entities, level, pos, snapshot, &shape, delta_progress)
@@ -152,7 +206,7 @@ impl ServerWorld {
                         )?;
                         pending.complete_hurt(succeeded);
                         self.run_entity_commands(dimension, events)?;
-                        players = self.nearby_players_by_key(dimension);
+                        players = None;
                     }
                     PistonBodyOutcome::Session(reference) => {
                         self.flush_level_events(dimension, events);
@@ -164,7 +218,7 @@ impl ServerWorld {
                             (snapshot, &shape, delta_progress),
                             events,
                         )?;
-                        players = self.nearby_players_by_key(dimension);
+                        players = None;
                     }
                     PistonBodyOutcome::StuckQuery => {
                         cursor.references = match piston_sticky_bounds(pos, snapshot)? {
@@ -181,7 +235,11 @@ impl ServerWorld {
             }
             Some(())
         })();
-        let applied = self.apply_pending_spawns_checked(dimension, leftover);
+        let applied = if leftover.has_pending() {
+            self.apply_pending_spawns_checked(dimension, leftover)
+        } else {
+            Some(())
+        };
         result.is_some() && applied.is_some()
     }
 

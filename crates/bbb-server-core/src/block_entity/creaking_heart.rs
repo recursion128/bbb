@@ -1,8 +1,8 @@
 //! `CreakingHeartBlockEntity` (`CreakingHeartBlockEntity.java`).
 //!
-//! The protector UUID round-trips and the analog half of `serverTick` runs off
-//! it. The countdown half below it (`:98-133`), which spawns and releases the
-//! protector, has no owner here.
+//! Owns the protector UUID, analog signal, and the `serverTick` countdown
+//! (`:98-133`) that emits protector spawn and release actions consumed by
+//! [`crate::world::simulation_tick::creaking_heart`].
 
 use crate::random::GameRandom;
 use bbb_protocol::packets::{BlockPos, Vec3d};

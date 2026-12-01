@@ -926,7 +926,7 @@ fn detector_search_box(pos: BlockPos) -> Aabb {
 /// [`crate::redstone::state_only_analog_output`]'s; this is the powered half,
 /// which needs the minecarts standing on the rail.
 pub(crate) fn detector_analog_output(
-    level: &LevelCtx<'_, '_>,
+    level: &mut LevelCtx<'_, '_>,
     pos: BlockPos,
     block_state_id: i32,
 ) -> i32 {

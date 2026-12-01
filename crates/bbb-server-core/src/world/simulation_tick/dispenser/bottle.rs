@@ -9,7 +9,7 @@ use bbb_server_types::Result as CoreResult;
 use super::bucket::single_item;
 use super::{BlockSource, Dispensed, DISPENSE_SOUND};
 use crate::block_behavior::beehive::{
-    honey_level, is_beehive, reset_honey_state, MAX_HONEY_LEVELS,
+    honey_level, is_beehive, reset_honey_state, BEEHIVES_TAG, MAX_HONEY_LEVELS,
 };
 use crate::block_behavior::default_block_state_id;
 use crate::fluid::SET_BLOCK_UPDATE_ALL;
@@ -28,8 +28,12 @@ pub(super) fn fill(
     mut stack: RuntimeItemStack,
 ) -> CoreResult<Dispensed> {
     let target = source.target();
-    let state = world.with_level(source.level, |level| level.block_state(target));
-    let filled = if is_beehive(state) && honey_level(state) >= MAX_HONEY_LEVELS {
+    // `DispenseItemBehavior.java:333-334`: requires `#minecraft:beehives` and `BeehiveBlock`.
+    let (state, in_beehives_tag) = world.with_level(source.level, |level| {
+        let state = level.block_state(target);
+        (state, level.block_state_in_tag(state, BEEHIVES_TAG))
+    });
+    let filled = if in_beehives_tag && is_beehive(state) && honey_level(state) >= MAX_HONEY_LEVELS {
         if let Some(reset) = reset_honey_state(state) {
             world.set_block(source.level, target, reset, SET_BLOCK_UPDATE_ALL);
             world.release_beehive_occupants(

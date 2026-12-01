@@ -83,18 +83,30 @@ pub(super) fn minecart(
     let (center, step) = (source.center(), source.step());
     let front = source.target();
     let below = bbb_server_types::directions::relative(front, Direction::Down);
-    let (front_state, below_state) = world.with_level(source.level, |level| {
-        (level.block_state(front), level.block_state(below))
-    });
-    let slope =
-        |state| string_property(state, "shape").is_some_and(|shape| shape.starts_with("ascending"));
-    let y_offset = if is_rail(front_state) {
+    // `MinecartDispenseItemBehavior.execute` (`MinecartDispenseItemBehavior.java:36-57,71-73`):
+    // admit placement by live `#minecraft:rails` and consult `BaseRailBlock` only for slope.
+    let (front_state, front_is_rail_tag, below_state, below_is_rail_tag) =
+        world.with_level(source.level, |level| {
+            let front_state = level.block_state(front);
+            let below_state = level.block_state(below);
+            (
+                front_state,
+                level.block_state_in_tag(front_state, "minecraft:rails"),
+                below_state,
+                level.block_state_in_tag(below_state, "minecraft:rails"),
+            )
+        });
+    let slope = |state| {
+        is_rail(state)
+            && string_property(state, "shape").is_some_and(|shape| shape.starts_with("ascending"))
+    };
+    let y_offset = if front_is_rail_tag {
         if slope(front_state) {
             0.6
         } else {
             0.1
         }
-    } else if block_state_is_air(front_state) && is_rail(below_state) {
+    } else if block_state_is_air(front_state) && below_is_rail_tag {
         if source.facing != Direction::Down && slope(below_state) {
             -0.4
         } else {

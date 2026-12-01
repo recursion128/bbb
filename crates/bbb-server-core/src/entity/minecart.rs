@@ -1997,15 +1997,17 @@ fn apply_tnt_explosion_decision(
         EntityData::TntMinecart(data) => data.clone(),
         _ => return,
     };
-    let indirect =
+    let causing =
         ignition_source.and_then(crate::entity::TntMinecartIgnitionSource::into_causing_entity);
     let direct = crate::entity::damage::explosion_source_entity(entity);
     let radius = data.explosion_radius(speed_squared, store.random().next_double());
     store.queue_command(crate::entity::EntityCommand::Explosion(PendingExplosion {
         source: Some(ExplosionSource {
             direct,
-            indirect: indirect.clone(),
-            causing: indirect,
+            // `Explosion.getIndirectSourceEntity` (`Explosion.java:17-24`) returns
+            // null for minecarts, while the custom damage source still keeps `causing`.
+            indirect: None,
+            causing,
             in_water: entity.was_touching_water(),
             wind_charge: false,
         }),

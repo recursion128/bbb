@@ -52,13 +52,26 @@ pub(super) fn count_in_box(
     stored + online
 }
 
+pub(super) struct DetectorRailMinecartLookup {
+    pub(super) command_block_success_count: Option<i32>,
+    pub(super) container_entity_id: Option<i32>,
+    pub(super) container_has_pending_loot: bool,
+    pub(super) container_signal: Option<Option<i32>>,
+}
+
 /// `DetectorRailBlock.getAnalogOutputSignal`'s two queries
-/// (`DetectorRailBlock.java:147-155`), answered spatially from `bodies`.
-pub(super) fn detector_rail_minecarts(
+/// (`DetectorRailBlock.java:147-155`), answered spatially from `bodies` while
+/// identifying whether the selected container minecart still holds deferred loot.
+pub(super) fn detector_rail_minecarts_lookup(
     bodies: EntityBodyReadView<'_>,
     area: Aabb,
-) -> DetectorRailMinecarts {
-    let mut found = DetectorRailMinecarts::default();
+) -> DetectorRailMinecartLookup {
+    let mut found = DetectorRailMinecartLookup {
+        command_block_success_count: None,
+        container_entity_id: None,
+        container_has_pending_loot: false,
+        container_signal: None,
+    };
     for id in bodies.store().all_box_section_ids(area) {
         let Some(entity) = bodies.get(id) else {
             continue;
@@ -75,19 +88,55 @@ pub(super) fn detector_rail_minecarts(
                 found.command_block_success_count = Some(minecart.success_count());
             }
             EntityData::ChestMinecart(minecart) | EntityData::HopperMinecart(minecart)
-                if found.container_signal.is_none() =>
+                if found.container_entity_id.is_none() =>
             {
                 // `getRedstoneSignalFromContainer` over a minecart
                 // `EntitySelector.CONTAINER_ENTITY_SELECTOR` keeps (`:152-154`).
-                found.container_signal = Some(container_minecart_signal(minecart));
+                found.container_entity_id = Some(id);
+                if minecart.loot_table_id().is_some() {
+                    found.container_has_pending_loot = true;
+                } else {
+                    found.container_signal = Some(container_minecart_signal(minecart));
+                }
             }
             _ => {}
         }
-        if found.command_block_success_count.is_some() && found.container_signal.is_some() {
+        if found.command_block_success_count.is_some() && found.container_entity_id.is_some() {
             break;
         }
     }
     found
+}
+
+pub(super) fn container_minecart_signal_by_id(
+    bodies: EntityBodyReadView<'_>,
+    entity_id: i32,
+) -> Option<Option<i32>> {
+    match bodies.get(entity_id)?.data() {
+        EntityData::ChestMinecart(minecart) | EntityData::HopperMinecart(minecart) => {
+            Some(container_minecart_signal(minecart))
+        }
+        _ => None,
+    }
+}
+
+/// `DetectorRailBlock.getAnalogOutputSignal`'s two queries
+/// (`DetectorRailBlock.java:147-155`), answered spatially from `bodies`.
+#[cfg(test)]
+pub(super) fn detector_rail_minecarts(
+    bodies: EntityBodyReadView<'_>,
+    area: Aabb,
+) -> DetectorRailMinecarts {
+    let lookup = detector_rail_minecarts_lookup(bodies, area);
+    let container_signal = lookup.container_signal.or_else(|| {
+        lookup
+            .container_entity_id
+            .and_then(|id| container_minecart_signal_by_id(bodies, id))
+    });
+    DetectorRailMinecarts {
+        command_block_success_count: lookup.command_block_success_count,
+        container_signal,
+    }
 }
 
 /// `ComparatorBlock.getItemFrame` (`ComparatorBlock.java:104-114`) and

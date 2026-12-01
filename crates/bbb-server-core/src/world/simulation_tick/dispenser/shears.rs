@@ -7,7 +7,8 @@ use bbb_server_types::Result as CoreResult;
 use super::equipment::block_area;
 use super::{BlockSource, Dispensed};
 use crate::block_behavior::beehive::{
-    honey_level, is_beehive, reset_honey_state, HARVEST_LOOT_TABLE, MAX_HONEY_LEVELS, SHEAR_SOUND,
+    honey_level, is_beehive, reset_honey_state, BEEHIVES_TAG, HARVEST_LOOT_TABLE, MAX_HONEY_LEVELS,
+    SHEAR_SOUND,
 };
 use crate::entity::block_drops::loot_tool_for_runtime_stack;
 use crate::entity::leash::shear_off_all_leash_connections;
@@ -34,11 +35,14 @@ pub(super) fn dispense(
     Ok(Dispensed::optional(stack, success))
 }
 
-/// `tryShearBeehive`.
+/// `tryShearBeehive` (`ShearsDispenseItemBehavior.java:34-48`).
 fn shear_beehive(world: &mut ServerWorld, source: &BlockSource, tool: &RuntimeItemStack) -> bool {
     let target = source.target();
-    let state = world.with_level(source.level, |level| level.block_state(target));
-    if !is_beehive(state) || honey_level(state) < MAX_HONEY_LEVELS {
+    let (state, in_beehives_tag) = world.with_level(source.level, |level| {
+        let state = level.block_state(target);
+        (state, level.block_state_in_tag(state, BEEHIVES_TAG))
+    });
+    if !in_beehives_tag || !is_beehive(state) || honey_level(state) < MAX_HONEY_LEVELS {
         return false;
     }
     let tool = loot_tool_for_runtime_stack(tool, &world.datapack_tables.enchantment_registry);
@@ -118,7 +122,29 @@ fn shear_entity(world: &mut ServerWorld, source: &BlockSource, tool: &RuntimeIte
         enchantment_registry: &enchantment_registry,
     };
     let mut sheared = false;
-    for id in store.ids_in_box_sections(area) {
+    // `ShearsDispenseItemBehavior.tryShearEntity` (`ShearsDispenseItemBehavior.java:50-64`):
+    // include connected non-spectator players so dispensers can cut leads they hold.
+    let candidate_ids = crate::entity::store::EntityBodyReadView::new(store, None, None)
+        .ids_in_box_sections_with_players(area);
+    for id in candidate_ids {
+        if let Some(player) = store.player(id) {
+            if player.avatar_removed
+                || player.game_type == bbb_protocol::game_types::GameType::Spectator
+            {
+                continue;
+            }
+            let Ok(bounds) = player.bounding_box() else {
+                continue;
+            };
+            if !bounds.intersects(area) {
+                continue;
+            }
+            let position = player.position();
+            if shear_off_all_leash_connections(store, id, bounds.center(), position) {
+                return true;
+            }
+            continue;
+        }
         let Some(entity) = store.get(id) else {
             continue;
         };

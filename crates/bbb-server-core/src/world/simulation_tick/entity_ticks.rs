@@ -58,9 +58,6 @@ impl ServerWorld {
             .filter(|player| !player.avatar_removed)
             .map(Self::nearby_player_facts)
             .collect::<Vec<_>>();
-        self.enforce_creaking_heart_bindings(dimension);
-        // `Creaking.tick`'s binding check runs at the head of each creaking's
-        // own tick; the level walks its bound protectors once, before the loop.
         // The entity list is snapshotted before the loop, so an entity a tick
         // spawns (a chain-reaction TNT) is not walked until the next tick.
         let block_interaction_policy = self.block_interaction_policy(dimension);
@@ -88,6 +85,29 @@ impl ServerWorld {
                             })
                         {
                             return EntityTickBatchStep::CheckEnderPearl(idx);
+                        }
+                        // `Creaking.tick` (`Creaking.java:243-253`): check the bound
+                        // heart at the head of each creaking's own tick.
+                        if let Some((uuid, home_pos)) = entities.get(id).and_then(|entity| {
+                            entity
+                                .creaking_home_pos()
+                                .map(|home_pos| (entity.uuid(), home_pos))
+                        }) {
+                            let protected = level
+                                .chunks()
+                                .block_entities()
+                                .get(home_pos)
+                                .and_then(BlockEntity::creaking_heart)
+                                .and_then(|heart| heart.protector_uuid())
+                                .is_some_and(|protector| protector == uuid);
+                            if !protected {
+                                if let Some(living) = entities
+                                    .get_mut(id)
+                                    .and_then(crate::entity::Entity::living_mut)
+                                {
+                                    living.set_health(0.0);
+                                }
+                            }
                         }
                         level.reset_entity_tick_scratch();
                         super::ground_navigation::drain_ground_navigation_updates(entities, level);

@@ -1,9 +1,6 @@
 //! `PrimedTnt` (`net/minecraft/world/entity/item/PrimedTnt.java`): the block a
-//! lit fuse becomes, which falls, counts down and queues an explosion.
-//!
-//! Damage immunity and the portal path are transcribed; the fluid interaction
-//! `PrimedTnt.tick` runs (`:114`) has no owner in this crate (see
-//! [`crate`]'s module documentation) and is the one omission.
+//! lit fuse becomes, which falls, updates fluid interaction, counts down, and
+//! queues an explosion.
 
 use crate::random::GameRandom;
 use crate::world::simulation_level::LevelCtx;
@@ -229,9 +226,11 @@ pub(crate) fn tick(
         // `:108-112`: discard, then explode server-side.
         entity.discard();
         queue_explosion(entity, store, level);
-    } else if crate::entity::environment::update_fluid_interaction_in_level(entity, store, level)
-        .is_none()
-    {
+    } else if {
+        // `:114`: `updateFluidInteraction()` on the non-expiring fuse branch.
+        crate::entity::environment::update_fluid_interaction_in_level(entity, store, level)
+            .is_none()
+    } {
         return false;
     }
     // `PrimedTnt.tick` overrides `Entity.tick` outright and never calls

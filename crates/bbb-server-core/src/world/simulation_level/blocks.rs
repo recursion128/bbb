@@ -935,12 +935,51 @@ impl LevelCtx<'_, '_> {
     }
 
     pub(crate) fn detector_rail_minecarts(
-        &self,
+        &mut self,
         area: Aabb,
     ) -> crate::block_behavior::level::DetectorRailMinecarts {
-        self.occupancy_bodies()
-            .map(|bodies| occupancy::detector_rail_minecarts(bodies, area))
-            .unwrap_or_default()
+        let Some(bodies) = self.occupancy_bodies() else {
+            return Default::default();
+        };
+        let lookup = occupancy::detector_rail_minecarts_lookup(bodies, area);
+        if lookup.command_block_success_count.is_some() {
+            return crate::block_behavior::level::DetectorRailMinecarts {
+                command_block_success_count: lookup.command_block_success_count,
+                container_signal: None,
+            };
+        }
+        // `ContainerEntity.getChestVehicleItem` (`ContainerEntity.java:137-140`)
+        // unpacks pending loot before `getRedstoneSignalFromContainer` reads slots.
+        if lookup.container_has_pending_loot {
+            if let Some(entity_id) = lookup.container_entity_id {
+                if let Some(context) = self.structure_entities.take() {
+                    let ancestors = context.ancestors.or(self.detached_entities);
+                    if let Some(mut entity) = context.store.detach(entity_id) {
+                        let _ = self.unpack_actual_vehicle_container(
+                            &mut entity,
+                            crate::entity::level::EntityBlockContext {
+                                store: Some(&mut *context.store),
+                                current: context.current,
+                                ancestors,
+                            },
+                        );
+                        context.store.attach(entity);
+                    }
+                    self.structure_entities = Some(context);
+                }
+                let container_signal = self
+                    .occupancy_bodies()
+                    .and_then(|bodies| occupancy::container_minecart_signal_by_id(bodies, entity_id));
+                return crate::block_behavior::level::DetectorRailMinecarts {
+                    command_block_success_count: None,
+                    container_signal,
+                };
+            }
+        }
+        crate::block_behavior::level::DetectorRailMinecarts {
+            command_block_success_count: None,
+            container_signal: lookup.container_signal,
+        }
     }
 
     pub(crate) fn comparator_item_frame_output(

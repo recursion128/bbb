@@ -16,6 +16,8 @@ use bbb_server_types::directions::opposite;
 
 const FACING: &str = "facing";
 const HONEY_LEVEL: &str = "honey_level";
+/// `BlockTags.BEEHIVES`.
+pub const BEEHIVES_TAG: &str = "minecraft:beehives";
 /// `BeehiveBlock.MAX_HONEY_LEVELS` (`BeehiveBlock.java:67`).
 pub const MAX_HONEY_LEVELS: i32 = 5;
 /// `BuiltInLootTables.HARVEST_BEEHIVE` (`BuiltInLootTables.java:107`).
