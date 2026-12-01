@@ -816,6 +816,14 @@ define_startup_args! {
         action = ArgAction::Set
     )]
     pub(crate) client_chat_links_prompt: bool,
+    /// Automatically display command suggestions while typing in chat or command editors.
+    #[arg(
+        long = "auto-suggestions",
+        help_heading = "Chat & Multiplayer Safety",
+        default_value_t = true,
+        action = ArgAction::Set
+    )]
+    pub(crate) client_auto_suggestions: bool,
     /// Bitmask of enabled player model skin customization layers (`0..=255`).
     #[arg(
         long = "skin-parts",
@@ -1382,6 +1390,7 @@ impl Args {
             client_chat_colors: true,
             client_chat_links: true,
             client_chat_links_prompt: true,
+            client_auto_suggestions: true,
             client_skin_parts: 0x7f,
             client_main_hand: ClientMainHandArg::Right,
             client_text_filtering: false,

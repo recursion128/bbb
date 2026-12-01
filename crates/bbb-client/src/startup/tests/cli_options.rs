@@ -771,10 +771,14 @@ fn args_accept_vanilla_chat_link_toggles() {
         "false",
         "--chat-links-prompt",
         "false",
+        "--auto-suggestions",
+        "false",
     ])
     .unwrap();
+    assert!(default_args.client_auto_suggestions);
     assert!(!disabled.client_chat_links);
     assert!(!disabled.client_chat_links_prompt);
+    assert!(!disabled.client_auto_suggestions);
 }
 
 #[test]

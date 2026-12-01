@@ -199,6 +199,11 @@ pub(super) fn bind_stored_client_options(
         "chatLinksPrompt",
         client_chat_links_prompt
     );
+    flag!(
+        "client_auto_suggestions",
+        "autoSuggestions",
+        client_auto_suggestions
+    );
     parsed!(
         "client_main_hand",
         "mainHand",

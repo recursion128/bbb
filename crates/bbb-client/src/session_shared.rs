@@ -507,6 +507,7 @@ pub(crate) fn build_configured_input_state(
 ) -> ClientInputState {
     let mut input = ClientInputState::new(focused);
     input.set_dialog_link_options(args.client_chat_links, args.client_chat_links_prompt);
+    input.set_auto_suggestions(args.client_auto_suggestions);
     input.set_save_chat_drafts(args.client_save_chat_drafts);
     input.load_command_history_from_game_dir(&args.game_dir);
     input.set_client_text_filtering_enabled(args.client_text_filtering);

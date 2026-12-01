@@ -449,6 +449,7 @@ pub(crate) struct ClientInputState {
     dialog_screen_revision: u64,
     dialog_chat_links_disabled: bool,
     dialog_chat_links_prompt_disabled: bool,
+    auto_suggestions_disabled: bool,
     dialog_open_url_requests: Vec<bbb_protocol::JavaString>,
     /// `RecipeBookComponent.checkSearchStringUpdate` requests the fixed
     /// `en_pt` language when the search text lowercases to `excitedze`.
@@ -710,6 +711,10 @@ struct ChatSuggestionListState {
     current: usize,
     offset: usize,
     tab_cycles: bool,
+    /// True once `use_selected_chat_suggestion` wrote a candidate into the edit buffer
+    /// (`CommandSuggestions.java:671` `keepSuggestions`), so subsequent arrow selection
+    /// (`tab_cycles = false`) and frame syncs keep the active popup open until an edit or Escape.
+    applied: bool,
     rect: Option<CommandSuggestionRect>,
 }
 
@@ -1435,6 +1440,14 @@ impl ClientInputState {
         self.save_chat_drafts = enabled;
     }
 
+    pub(crate) fn set_auto_suggestions(&mut self, enabled: bool) {
+        self.auto_suggestions_disabled = !enabled;
+    }
+
+    pub(crate) fn auto_suggestions_enabled(&self) -> bool {
+        !self.auto_suggestions_disabled
+    }
+
     /// Vanilla `CommandHistory` (`CommandHistory.java:21-30`) + `ChatComponent`
     /// constructor (`ChatComponent.java:74-77`): load persisted slash commands
     /// from `<gameDir>/command_history.txt` (or `localStorage` on Web) and seed
@@ -1953,10 +1966,11 @@ impl ClientInputState {
         measurer: &impl CommandSuggestionTextMeasurer,
         surface_size: PhysicalSize<u32>,
     ) {
+        let auto_suggestions = self.auto_suggestions_enabled();
         let Some(entry) = self.screen.chat_entry_mut() else {
             return;
         };
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, auto_suggestions);
         update_chat_suggestion_list_rect(entry, measurer, surface_size);
     }
 
@@ -1967,8 +1981,9 @@ impl ClientInputState {
         measurer: &impl CommandSuggestionTextMeasurer,
         surface_size: PhysicalSize<u32>,
     ) -> Option<CommandSuggestionHudState> {
+        let auto_suggestions = self.auto_suggestions_enabled();
         let entry = self.screen.chat_entry_mut()?;
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, auto_suggestions);
         update_chat_suggestion_list_rect(entry, measurer, surface_size);
         let syntax = entry.command_completion.as_ref().unwrap().syntax.clone();
         Some(chat_suggestion_hud_state(entry, syntax))
@@ -1980,6 +1995,7 @@ impl ClientInputState {
         measurer: &impl CommandSuggestionTextMeasurer,
         surface_size: PhysicalSize<u32>,
     ) -> Option<CommandSuggestionHudState> {
+        let auto_suggestions = self.auto_suggestions_enabled();
         let entry = self.screen.chat_entry()?;
         let revision = world.command_completion_revision();
         if let Some(cached) = entry.command_completion.as_ref().filter(|cached| {
@@ -1997,7 +2013,7 @@ impl ClientInputState {
             ));
         }
         let mut temp = entry.clone();
-        sync_chat_suggestion_list(&mut temp, world);
+        sync_chat_suggestion_list(&mut temp, world, auto_suggestions);
         update_chat_suggestion_list_rect(&mut temp, measurer, surface_size);
         let syntax = temp.command_completion.as_ref().unwrap().syntax.clone();
         Some(chat_suggestion_hud_state(&temp, syntax))
@@ -2075,10 +2091,11 @@ impl ClientInputState {
         world: &WorldStore,
         cursor_position: Option<PhysicalPosition<f64>>,
     ) -> bool {
+        let auto_suggestions = self.auto_suggestions_enabled();
         let Some(entry) = self.screen.chat_entry_mut() else {
             return false;
         };
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, auto_suggestions);
         let previous = entry.mouse_position;
         entry.mouse_position = cursor_position.and_then(physical_position_floor_i32);
         if previous == entry.mouse_position {
@@ -2110,10 +2127,11 @@ impl ClientInputState {
         measurer: &impl CommandSuggestionTextMeasurer,
     ) -> bool {
         let layout = self.chat_input_layout(measurer);
+        let auto_suggestions = self.auto_suggestions_enabled();
         let Some(entry) = self.screen.chat_entry_mut() else {
             return false;
         };
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, auto_suggestions);
         entry.mouse_position = cursor_position.and_then(physical_position_floor_i32);
         if !matches!((button, state), (MouseButton::Left, ElementState::Pressed)) {
             return false;

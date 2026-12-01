@@ -376,9 +376,10 @@ pub(super) fn handle_chat_entry_key(
         return;
     }
     let layout = input.chat_input_layout(measurer);
+    let auto_suggestions = input.auto_suggestions_enabled();
 
     if let Some(entry) = input.screen.chat_entry_mut() {
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, auto_suggestions);
     }
     if handle_chat_edit_key(
         input,
@@ -440,12 +441,39 @@ pub(super) fn handle_chat_entry_key(
                 }
             }
             let shift_down = input.shift_down();
+            let auto_suggestions = input.auto_suggestions_enabled();
             let revealed_list = input
                 .screen
                 .chat_entry_mut()
                 .is_some_and(|entry| show_hidden_chat_suggestion_list(entry, world));
             if revealed_list {
                 return;
+            }
+            if !auto_suggestions {
+                let opened_manually = input.screen.chat_entry_mut().is_some_and(|entry| {
+                    if entry.suggestion_list.is_some()
+                        || (!entry.commands_only() && !entry.starts_with_slash())
+                    {
+                        return false;
+                    }
+                    // Vanilla `CommandSuggestions.keyPressed` (`CommandSuggestions.java:132-144`,
+                    // `CommandSuggestions.java:154-171`): when `autoSuggestions` is false, the
+                    // first explicit Tab opens the popup (`showSuggestions(true)`) without yet
+                    // replacing the input buffer.
+                    if let Some(cached) = entry.command_completion.as_mut() {
+                        cached.suggestions_synced = false;
+                    }
+                    sync_chat_suggestion_list(entry, world, true);
+                    if entry.suggestion_list.is_some() {
+                        update_chat_suggestion_narration(entry);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if opened_manually {
+                    return;
+                }
             }
             let used_list = input.screen.chat_entry_mut().is_some_and(|entry| {
                 let Some(tab_cycles) = entry.suggestion_list.as_ref().map(|list| list.tab_cycles)
@@ -631,7 +659,7 @@ pub(super) fn apply_latest_chat_suggestion(
         return;
     };
     if entry.commands_only() || entry.starts_with_slash() {
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, true);
         use_selected_chat_suggestion(entry, layout);
         return;
     }
@@ -693,7 +721,11 @@ fn refresh_chat_command_completion<'a>(
     cache
 }
 
-pub(super) fn sync_chat_suggestion_list(entry: &mut ChatEntryState, world: &WorldStore) {
+pub(super) fn sync_chat_suggestion_list(
+    entry: &mut ChatEntryState,
+    world: &WorldStore,
+    show_popup: bool,
+) {
     if refresh_chat_command_completion(entry, world).suggestions_synced {
         return;
     }
@@ -709,8 +741,21 @@ pub(super) fn sync_chat_suggestion_list(entry: &mut ChatEntryState, world: &Worl
     if entry
         .suggestion_list
         .as_ref()
-        .is_some_and(|list| list.tab_cycles)
+        .is_some_and(|list| list.tab_cycles || list.applied)
     {
+        if let Some(cached) = entry.command_completion.as_mut() {
+            cached.suggestions_synced = true;
+        }
+        return;
+    }
+    // Vanilla `CommandSuggestions.updateUsageInfo` (`CommandSuggestions.java:361-364`):
+    // only auto-open the popup when `options.autoSuggestions` is enabled (or on an
+    // explicit manual Tab request).
+    if !show_popup {
+        entry.suggestion_list = None;
+        if let Some(cached) = entry.command_completion.as_mut() {
+            cached.suggestions_synced = true;
+        }
         return;
     }
     let Some(cached) = entry.command_completion.as_mut() else {
@@ -842,6 +887,7 @@ fn install_chat_suggestion_list(
         current: 0,
         offset: 0,
         tab_cycles: false,
+        applied: false,
         rect: None,
     });
 }
@@ -857,7 +903,7 @@ pub(super) fn show_hidden_chat_suggestion_list(
         cached.suggestions_synced = false;
     }
     if entry.commands_only() || entry.starts_with_slash() {
-        sync_chat_suggestion_list(entry, world);
+        sync_chat_suggestion_list(entry, world, true);
     } else {
         populate_plain_chat_suggestion_list(entry, world);
     }
@@ -971,6 +1017,7 @@ pub(super) fn use_selected_chat_suggestion(
     }
     if let Some(list) = entry.suggestion_list.as_mut() {
         list.tab_cycles = true;
+        list.applied = true;
     }
 }
 
@@ -1866,5 +1913,163 @@ mod sync_suggestion_tests {
             .expect("read-only HUD projection");
         assert_eq!(hud.entries.len(), 2);
         assert!(hud.rect.width > 0 && hud.rect.height > 0);
+    }
+
+    #[test]
+    fn auto_suggestions_false_suppresses_popup_and_preserves_history_until_tab() {
+        let mut world = WorldStore::new();
+        assert!(world.apply_commands(Commands {
+            root_index: 0,
+            nodes: vec![
+                CommandNode::root().with_children(vec![1, 2]),
+                CommandNode::literal("hello").executes(),
+                CommandNode::literal("help").executes(),
+            ],
+        }));
+        let mut input = ClientInputState::new(true);
+        input.set_auto_suggestions(false);
+        input.recent_chat.push_back("/previous".encode_utf16().collect());
+        let mut counters = NetCounters::default();
+        let commands = None;
+        open_chat_entry_with_measurer(
+            &mut input,
+            &mut world,
+            &mut counters,
+            &commands,
+            ChatMethod::Command,
+            false,
+            &FallbackTextMeasurer,
+        );
+        let layout = input.chat_input_layout(&FallbackTextMeasurer);
+        insert_chat_entry_text(input.screen.chat_entry_mut().unwrap(), "h", &layout);
+        if let Some(entry) = input.screen.chat_entry_mut() {
+            entry.suggestion_cursor = entry.edit.cursor();
+        }
+        let surface = PhysicalSize::new(640, 360);
+        input.sync_command_suggestions(&world, &FallbackTextMeasurer, surface);
+        assert!(
+            input.screen.chat_entry().unwrap().suggestion_list.is_none(),
+            "autoSuggestions:false must not auto-open the popup while typing"
+        );
+        let hud = input
+            .command_suggestion_hud_state_ref(&world, &FallbackTextMeasurer, surface)
+            .expect("syntax HUD projection remains available");
+        assert!(hud.entries.is_empty());
+
+        // ArrowUp recalls chat history rather than cycling a hidden popup.
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::ArrowUp,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "/previous");
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::ArrowDown,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "/h");
+
+        // Explicit Tab opens the popup without replacing text yet; subsequent sync preserves it.
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::Tab,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "/h");
+        assert_eq!(
+            input
+                .screen
+                .chat_entry()
+                .unwrap()
+                .suggestion_list
+                .as_ref()
+                .map(|list| list.sorted_indices.len()),
+            Some(2)
+        );
+        input.sync_command_suggestions(&world, &FallbackTextMeasurer, surface);
+        let hud = input
+            .command_suggestion_hud_state_ref(&world, &FallbackTextMeasurer, surface)
+            .expect("manually opened suggestion HUD");
+        assert_eq!(hud.entries.len(), 2);
+
+        // Second Tab applies the first match; pressing ArrowDown selects "/help"
+        // and clears `tab_cycles`, yet subsequent frame syncs must keep the popup open.
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::Tab,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "/hello");
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::ArrowDown,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        input.sync_command_suggestions(&world, &FallbackTextMeasurer, surface);
+        let hud = input
+            .command_suggestion_hud_state_ref(&world, &FallbackTextMeasurer, surface)
+            .expect("popup remains open after Tab+ArrowDown");
+        assert_eq!(hud.entries.len(), 2);
+        assert_eq!(
+            input
+                .screen
+                .chat_entry()
+                .unwrap()
+                .suggestion_list
+                .as_ref()
+                .map(|list| list.current),
+            Some(1)
+        );
+
+        // Next Tab applies the arrow-selected "/help"; Escape hides the popup without closing chat.
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::Tab,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        assert_eq!(input.screen.chat_entry().unwrap().edit.text(), "/help");
+        handle_chat_entry_key(
+            &mut input,
+            &mut counters,
+            &mut world,
+            &commands,
+            KeyCode::Escape,
+            true,
+            None,
+            &FallbackTextMeasurer,
+        );
+        assert!(input.screen.chat_entry().is_some());
+        assert!(input.screen.chat_entry().unwrap().suggestion_list.is_none());
     }
 }
