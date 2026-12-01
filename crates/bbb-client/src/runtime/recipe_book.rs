@@ -572,7 +572,6 @@ fn scaled_recipe_book_button_child_position(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn hud_recipe_book_overlay_layers(
     world: &WorldStore,
     item_runtime: Option<&NativeItemRuntime>,

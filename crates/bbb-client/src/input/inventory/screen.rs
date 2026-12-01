@@ -18,11 +18,50 @@ use super::{
 use crate::control::NetCounters;
 use bbb_client_clock::Instant;
 use bbb_client_net::NetCommand;
-use bbb_client_render::item_model::NativeItemRuntime;
+use bbb_client_render::{item_model::NativeItemRuntime, HudAsciiGlyph, HudFontGlyphMap};
 use bbb_client_world::WorldStore;
 use bbb_protocol::packets::ItemStackSummary;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
-use winit::dpi::PhysicalPosition;
+use winit::{dpi::PhysicalPosition, event::MouseButton};
+
+/// Shared handle to the renderer's active HUD font glyph map for `EditBox` hit testing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CachedInventoryGlyphs(Option<Arc<HudFontGlyphMap>>);
+
+impl PartialEq for CachedInventoryGlyphs {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl CachedInventoryGlyphs {
+    pub(crate) fn sync(&mut self, glyphs: &Arc<HudFontGlyphMap>) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, glyphs))
+        {
+            return;
+        }
+        self.0 = Some(Arc::clone(glyphs));
+    }
+
+    pub(crate) fn glyphs(&self) -> &HudFontGlyphMap {
+        self.0.as_deref().unwrap_or_else(|| {
+            static FALLBACK: OnceLock<HudFontGlyphMap> = OnceLock::new();
+            FALLBACK.get_or_init(|| {
+                let mut glyphs = HudFontGlyphMap::new();
+                glyphs.set_missing_glyph(HudAsciiGlyph::empty(6.0));
+                glyphs
+            })
+        })
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ContainerInputState {
@@ -34,6 +73,7 @@ pub(crate) struct ContainerInputState {
     pub(in crate::input) inventory_skip_next_release: bool,
     pub(in crate::input) inventory_last_quick_moved: Option<ItemStackSummary>,
     pub(in crate::input) inventory_quick_craft_button_num: Option<i8>,
+    pub(in crate::input) inventory_quick_craft_mouse_button: Option<MouseButton>,
     pub(in crate::input) inventory_quick_craft_slots: Vec<i16>,
     pub(in crate::input) stonecutter_recipe_scroll_row: i32,
     pub(in crate::input) stonecutter_recipe_scroll_input_item_id: Option<i32>,
@@ -50,9 +90,16 @@ pub(crate) struct ContainerInputState {
     pub(in crate::input) anvil_rename:
         text_field::BoundedTextField<{ super::ANVIL_RENAME_MAX_LENGTH }>,
     pub(in crate::input) anvil_rename_hover_name: String,
+    /// Last rename wire string sent for the active anvil menu (`AnvilMenu.itemName`),
+    /// retained across slot-0 clears so inserting a new item resets stale server names.
+    pub(in crate::input) anvil_last_sent_rename: Option<String>,
+    pub(in crate::input) anvil_rename_dragging: bool,
+    pub(in crate::input) anvil_rename_last_click_at: Option<Instant>,
     pub(in crate::input) recipe_book_search:
         text_field::BoundedTextField<{ super::RECIPE_BOOK_SEARCH_MAX_LENGTH }>,
     pub(crate) recipe_book_search_focused: bool,
+    pub(in crate::input) recipe_book_search_dragging: bool,
+    pub(in crate::input) recipe_book_search_last_click_at: Option<Instant>,
     pub(in crate::input) recipe_book_search_suppress_open_key_commit: bool,
     pub(in crate::input) recipe_book_presentation: super::RecipeBookPresentationState,
     pub(in crate::input) recipe_book_overlay: Option<RecipeBookOverlayHudState>,
@@ -65,6 +112,7 @@ pub(crate) struct ContainerInputState {
     /// (`RecipeBookComponent.java:443-445`).
     pub(in crate::input) recipe_book_last_selected_recipe: Option<(i32, i32)>,
     pub(in crate::input) last_surface_size: Option<winit::dpi::PhysicalSize<u32>>,
+    pub(in crate::input) text_glyphs: CachedInventoryGlyphs,
     pub(in crate::input) merchant_trade_scrolling: bool,
     pub(in crate::input) merchant_focused_trade_row: Option<i32>,
 }
@@ -207,6 +255,7 @@ impl ContainerInputState {
         self.inventory_skip_next_release = false;
         self.inventory_last_quick_moved = None;
         self.inventory_quick_craft_button_num = None;
+        self.inventory_quick_craft_mouse_button = None;
         self.inventory_quick_craft_slots.clear();
         self.loom_pattern_scrolling = false;
         self.merchant_trade_scrolling = false;
@@ -215,7 +264,12 @@ impl ContainerInputState {
         self.anvil_rename_input = None;
         self.anvil_rename.set_text("", None);
         self.anvil_rename_hover_name.clear();
+        self.anvil_last_sent_rename = None;
+        self.anvil_rename_dragging = false;
+        self.anvil_rename_last_click_at = None;
         self.recipe_book_search_focused = false;
+        self.recipe_book_search_dragging = false;
+        self.recipe_book_search_last_click_at = None;
         self.recipe_book_search_suppress_open_key_commit = false;
         self.recipe_book_overlay = None;
         self.recipe_book_overlay_recipe_ids.clear();
@@ -224,6 +278,25 @@ impl ContainerInputState {
 }
 
 impl ClientInputState {
+    pub(crate) fn sync_inventory_text_glyphs(&mut self, glyphs: &Arc<HudFontGlyphMap>) {
+        for screen in self.screen.iter_mut() {
+            match screen {
+                Screen::Container(state) => state.text_glyphs.sync(glyphs),
+                Screen::Creative(state) => state.sync_text_glyphs(glyphs),
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn sync_anvil_rename(
+        &mut self,
+        world: &WorldStore,
+        counters: &mut NetCounters,
+        net_commands: &Option<mpsc::Sender<NetCommand>>,
+        item_runtime: Option<&NativeItemRuntime>,
+    ) {
+        super::anvil::sync_anvil_rename_and_queue(self, world, counters, net_commands, item_runtime);
+    }
     pub(crate) fn inventory_hovered_slot(&self) -> Option<i16> {
         self.screen
             .container()

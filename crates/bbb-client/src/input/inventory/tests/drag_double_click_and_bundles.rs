@@ -1857,6 +1857,21 @@ fn shift_inventory_outside_click_queues_pickup_not_quick_move() {
         Some(PhysicalPosition::new(551.0, 277.0)),
         PhysicalSize::new(1280, 720),
     ));
+    // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:350-379`):
+    // pressing outside while carrying arms quick-craft instead of dropping immediately.
+    assert_eq!(counters.container_click_commands_queued, 0);
+    assert!(rx.try_recv().is_err());
+
+    assert!(handle_inventory_mouse_input(
+        &mut input,
+        &mut world,
+        &mut counters,
+        &commands,
+        MouseButton::Left,
+        ElementState::Released,
+        Some(PhysicalPosition::new(551.0, 277.0)),
+        PhysicalSize::new(1280, 720),
+    ));
 
     assert_eq!(counters.container_click_commands_queued, 1);
     assert_eq!(

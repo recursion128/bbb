@@ -2,6 +2,7 @@ use bbb_client_clock::Instant;
 use std::time::Duration;
 
 use crate::control::NetCounters;
+use crate::options::key_bindings::BoundInput;
 use bbb_client_net::NetCommand;
 use bbb_client_world::{
     ContainerClickBuildError, ContainerClickSlotRequest, MountEquipmentSlotVisibility,
@@ -21,8 +22,8 @@ use bbb_protocol::menu_types::{
     VANILLA_MENU_TYPE_STONECUTTER_ID,
 };
 use bbb_protocol::packets::{
-    ContainerInput, ContainerSlotStateChanged, ItemStackSummary, PlaceRecipeCommand,
-    RecipeBookChangeSettingsCommand, RecipeBookType, RenameItem, SelectTradeCommand, SetBeacon,
+    ContainerInput, ContainerSlotStateChanged, ItemStackSummary, RecipeBookType,
+    SelectTradeCommand, SetBeacon,
 };
 use tokio::sync::mpsc;
 use winit::{
@@ -33,39 +34,45 @@ use winit::{
 
 use super::{
     bundle::{
-        handle_bundle_slot_click, handle_bundle_slot_hover_end, handle_bundle_slot_mouse_scroll,
+        apply_bundle_slot_click_with_permit, bundle_slot_click_needs_unselect,
+        handle_bundle_slot_hover_end, handle_bundle_slot_mouse_scroll,
     },
     commands::{
-        hotbar_slot_for_key, queue_container_button_click_command, queue_container_click_command,
+        hotbar_slot_for_key, hotbar_slot_for_mouse, queue_container_button_click_command,
         queue_container_close_command, queue_container_slot_state_click_commands_atomically,
-        queue_place_recipe_command, queue_recipe_book_change_settings_command,
-        queue_recipe_book_seen_recipe_command, queue_rename_item_command,
-        queue_select_trade_command, queue_set_beacon_command,
+        queue_recipe_book_seen_recipe_command, queue_select_trade_command,
+        queue_set_beacon_command, reserve_net_command_permits,
+        send_reserved_container_click_command,
     },
-    text_field, AnvilRenameInputSignature, ClientInputState, DebugClipboard,
-    RecipeBookOverlayHudState,
+    ClientInputState, DebugClipboard,
 };
-use crate::item_models::tooltip::{tooltip_lines_for_stack_with_context, NativeItemTooltipOptions};
 use crate::recipe_book_ui::{
-    clamped_recipe_book_page, crafting_recipe_book_collections,
-    crafting_recipe_book_visible_tab_indices, furnace_recipe_book_collections,
-    furnace_recipe_book_visible_tab_indices, recipe_book_overlay_entry_position,
-    recipe_book_overlay_origin, recipe_book_page_count, recipe_book_slot_select_index,
+    clamped_recipe_book_page, crafting_recipe_book_collections, furnace_recipe_book_collections,
+    recipe_book_overlay_entry_position, recipe_book_page_count, recipe_book_slot_select_index,
     RecipeBookCraftingGrid, RecipeBookFurnaceFamily, RecipeBookUiCollection,
     RECIPE_BOOK_ITEMS_PER_PAGE, RECIPE_BOOK_OVERLAY_BUTTON_DRAW_SIZE,
 };
 use bbb_client_render::item_model::NativeItemRuntime;
 
+mod anvil;
 pub(super) mod creative;
 mod layout;
 mod menu_screens_26_1;
 mod menu_widgets;
+mod recipe_book;
 mod recipe_book_lifecycle;
 mod screen;
+use anvil::*;
 use menu_widgets::*;
+use recipe_book::*;
 use screen::{
     sync_beacon_effect_selection, sync_loom_pattern_scroll, sync_loom_pattern_state,
     sync_stonecutter_recipe_scroll,
+};
+pub(crate) use anvil::{anvil_rename_entry_consumes_key, anvil_screen_is_open};
+pub(crate) use recipe_book::{
+    maybe_close_narrow_recipe_book, recipe_book_search_entry_consumes_key,
+    recipe_book_search_is_active, recipe_book_visible_tab_indices,
 };
 pub(crate) use screen::{
     sync_beacon_effect_selection_state, sync_loom_pattern_state_for_hud,
@@ -104,22 +111,6 @@ pub(crate) use layout::{
 pub(crate) use recipe_book_lifecycle::{
     sync_recipe_book_presentation, RecipeBookPresentationHudState, RecipeBookPresentationState,
 };
-
-pub(crate) fn recipe_book_visible_tab_indices(
-    world: &WorldStore,
-    background: InventoryScreenBackground,
-) -> Vec<usize> {
-    let Some(tab_count) = recipe_book_tab_count_for_background(background) else {
-        return Vec::new();
-    };
-    if let Some(grid) = recipe_book_crafting_grid_for_background(background) {
-        return crafting_recipe_book_visible_tab_indices(world, grid, tab_count);
-    }
-    if let Some(family) = recipe_book_furnace_family_for_background(background) {
-        return furnace_recipe_book_visible_tab_indices(world, family, tab_count);
-    }
-    (0..tab_count).collect()
-}
 
 const INVENTORY_SCREEN_WIDTH: i32 = 176;
 const INVENTORY_SCREEN_HEIGHT: i32 = 166;
@@ -295,6 +286,11 @@ pub(crate) fn handle_inventory_cursor_moved(
     input.inventory_cursor_position =
         inventory_screen_cursor_position(world, cursor_position, surface_size);
 
+    if update_recipe_book_search_drag(input, world, cursor_position, surface_size)
+        || update_anvil_rename_drag(input, world, cursor_position, surface_size)
+    {
+        return true;
+    }
     if input.container_mut().merchant_trade_scrolling
         && update_merchant_trade_scroll_from_cursor(input, world, cursor_position, surface_size)
     {
@@ -379,31 +375,31 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
             visible_item_count,
         );
         input.inventory_cursor_position = input.screen.creative_mut().unwrap().cursor_position();
-        let button_num = match button {
-            MouseButton::Left => 0,
-            MouseButton::Right => 1,
-            MouseButton::Middle => 2,
-            _ => return true,
-        };
+        let shift_down = input.shift_down();
+        let bindings = input.key_bindings().clone();
         match (button, state) {
             (MouseButton::Left, ElementState::Pressed) => {
                 input
                     .screen
                     .creative_mut()
                     .unwrap()
-                    .handle_primary_press(&snapshot, visible_item_count);
+                    .handle_primary_press_with_shift(&snapshot, visible_item_count, shift_down);
             }
             (MouseButton::Left, ElementState::Released) => {
-                let shift_down = input.shift_down();
-                input.screen.creative_mut().unwrap().handle_action_release(
-                    world,
-                    counters,
-                    net_commands,
-                    item_runtime,
-                    &snapshot,
-                    button_num,
-                    shift_down,
-                );
+                input
+                    .screen
+                    .creative_mut()
+                    .unwrap()
+                    .handle_mouse_action_release(
+                        world,
+                        counters,
+                        net_commands,
+                        item_runtime,
+                        &snapshot,
+                        &bindings,
+                        button,
+                        shift_down,
+                    );
                 input
                     .screen
                     .creative_mut()
@@ -411,30 +407,38 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
                     .handle_primary_release(&snapshot);
             }
             (_, ElementState::Released) => {
-                let shift_down = input.shift_down();
-                input.screen.creative_mut().unwrap().handle_action_release(
+                input
+                    .screen
+                    .creative_mut()
+                    .unwrap()
+                    .handle_mouse_action_release(
+                        world,
+                        counters,
+                        net_commands,
+                        item_runtime,
+                        &snapshot,
+                        &bindings,
+                        button,
+                        shift_down,
+                    );
+            }
+            _ => {}
+        }
+        if state == ElementState::Pressed {
+            input
+                .screen
+                .creative_mut()
+                .unwrap()
+                .handle_mouse_action_press(
                     world,
                     counters,
                     net_commands,
                     item_runtime,
                     &snapshot,
-                    button_num,
+                    &bindings,
+                    button,
                     shift_down,
                 );
-            }
-            _ => {}
-        }
-        if state == ElementState::Pressed {
-            let shift_down = input.shift_down();
-            input.screen.creative_mut().unwrap().handle_action_press(
-                world,
-                counters,
-                net_commands,
-                item_runtime,
-                &snapshot,
-                button_num,
-                shift_down,
-            );
         }
         input.refresh_creative_visible_items(world, item_runtime);
         return true;
@@ -448,15 +452,19 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
     input.container_mut().last_surface_size = Some(surface_size);
     input.inventory_cursor_position =
         inventory_screen_cursor_position(world, cursor_position, surface_size);
-    let button_num = match button {
-        MouseButton::Left => 0,
-        MouseButton::Right => 1,
-        MouseButton::Middle => 2,
-        _ => return true,
-    };
+    let instabuild = world
+        .local_player()
+        .abilities
+        .is_some_and(|abilities| abilities.instabuild);
+    // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:312-401`):
+    // resolve `key.pickItem`, `key.swapOffhand`, and `key.hotbar.1..9` against `BoundInput::Mouse`.
+    let cloning =
+        input.key_bindings().input("key.pickItem") == BoundInput::Mouse(button) && instabuild;
+    let is_primary_or_secondary = matches!(button, MouseButton::Left | MouseButton::Right);
+    let button_num = mouse_button_wire_num(button);
 
     if layout.background == InventoryScreenBackground::Lectern {
-        if matches!(state, ElementState::Pressed) && button_num == 0 {
+        if matches!(state, ElementState::Pressed) && button == MouseButton::Left {
             maybe_queue_lectern_button_click(
                 world,
                 counters,
@@ -473,8 +481,18 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
     }
 
     if matches!(state, ElementState::Released) {
+        if button == MouseButton::Left {
+            end_recipe_book_search_drag(input);
+            end_anvil_rename_drag(input);
+        }
         if narrow_recipe_book_consumes_container_click(world, surface_size) {
             local_inventory_clear_quick_craft(input);
+            return true;
+        }
+        if !is_primary_or_secondary
+            && !cloning
+            && input.container().inventory_quick_craft_mouse_button != Some(button)
+        {
             return true;
         }
         return handle_inventory_mouse_released(
@@ -482,40 +500,12 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
             world,
             counters,
             net_commands,
+            button,
             button_num,
+            cloning,
             cursor_position,
             surface_size,
         );
-    }
-    if button_num == 2 {
-        let instabuild = world
-            .local_player()
-            .abilities
-            .is_some_and(|abilities| abilities.instabuild);
-        if !instabuild {
-            return true;
-        }
-        if inventory_cursor_is_empty(world) {
-            if maybe_queue_inventory_clone_click(
-                input,
-                world,
-                counters,
-                net_commands,
-                cursor_position,
-                surface_size,
-            ) {
-                input.container_mut().inventory_skip_next_release = true;
-            }
-            return true;
-        }
-        let click_target = inventory_screen_click_target(world, cursor_position, surface_size);
-        reset_container_click_state(input, false);
-        if matches!(click_target, Some(InventoryClickTarget::Slot(_))) {
-            // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:369-378`):
-            // middle-clicking while carrying an item in Creative starts `QUICKCRAFT_TYPE_CLONE`.
-            input.container_mut().inventory_quick_craft_button_num = Some(2);
-        }
-        return true;
     }
     if maybe_handle_recipe_book_overlay_click(
         input,
@@ -533,18 +523,18 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_focus_recipe_book_search(input, world, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
         input.container_mut().inventory_last_click_button_num = None;
         input.container_mut().inventory_last_click_at = None;
-        input.container_mut().recipe_book_overlay = None;
-        input.container_mut().recipe_book_overlay_recipe_ids.clear();
+        clear_recipe_book_overlay(input);
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0 && maybe_select_recipe_book_tab(input, world, cursor_position, surface_size)
+    if button == MouseButton::Left
+        && maybe_select_recipe_book_tab(input, world, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
         input.container_mut().inventory_last_click_button_num = None;
@@ -552,7 +542,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_turn_recipe_book_page(input, world, item_runtime, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
@@ -561,7 +551,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_queue_recipe_book_recipe_click(
             input,
             world,
@@ -578,7 +568,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 1
+    if button == MouseButton::Right
         && maybe_open_recipe_book_overlay(input, world, item_runtime, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
@@ -587,7 +577,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_queue_recipe_book_filter_click(
             world,
             counters,
@@ -599,8 +589,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         input.container_mut().inventory_last_click_slot = None;
         input.container_mut().inventory_last_click_button_num = None;
         input.container_mut().inventory_last_click_at = None;
-        input.container_mut().recipe_book_overlay = None;
-        input.container_mut().recipe_book_overlay_recipe_ids.clear();
+        clear_recipe_book_overlay(input);
         local_inventory_clear_quick_craft(input);
         return true;
     }
@@ -608,16 +597,24 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         input.container_mut().inventory_last_click_slot = None;
         input.container_mut().inventory_last_click_button_num = None;
         input.container_mut().inventory_last_click_at = None;
-        input.container_mut().recipe_book_overlay = None;
-        input.container_mut().recipe_book_overlay_recipe_ids.clear();
-        input.container_mut().recipe_book_search_focused = false;
-        input
-            .container_mut()
-            .recipe_book_search_suppress_open_key_commit = false;
+        clear_recipe_book_overlay(input);
+        let container = input.container_mut();
+        container.recipe_book_search_focused = false;
+        container.recipe_book_search_dragging = false;
+        container.recipe_book_search_suppress_open_key_commit = false;
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
+        && maybe_click_anvil_rename(input, world, item_runtime, cursor_position, surface_size)
+    {
+        input.container_mut().inventory_last_click_slot = None;
+        input.container_mut().inventory_last_click_button_num = None;
+        input.container_mut().inventory_last_click_at = None;
+        local_inventory_clear_quick_craft(input);
+        return true;
+    }
+    if button == MouseButton::Left
         && maybe_queue_recipe_book_toggle_click(
             input,
             world,
@@ -633,7 +630,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_queue_beacon_button_click(
             input,
             world,
@@ -649,7 +646,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_queue_merchant_trade_click(
             input,
             world,
@@ -665,7 +662,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_queue_enchantment_button_click(
             world,
             counters,
@@ -711,7 +708,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_start_loom_pattern_scroll_drag(input, world, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
@@ -720,7 +717,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_start_stonecutter_recipe_scroll_drag(input, world, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
@@ -729,7 +726,7 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         local_inventory_clear_quick_craft(input);
         return true;
     }
-    if button_num == 0
+    if button == MouseButton::Left
         && maybe_start_merchant_trade_scroll_drag(input, world, cursor_position, surface_size)
     {
         input.container_mut().inventory_last_click_slot = None;
@@ -739,10 +736,32 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
         return true;
     }
 
+    if !is_primary_or_secondary && !cloning {
+        // Vanilla `AbstractContainerScreen.checkHotbarMouseClicked`
+        // (`AbstractContainerScreen.java:321-323`, `AbstractContainerScreen.java:388-401`):
+        // non-primary/secondary mouse buttons trigger bound offhand/hotbar swaps.
+        if let Some(swap_button_num) = local_inventory_swap_mouse_button_num(input, button) {
+            if let Some(slot_num) =
+                inventory_screen_hovered_slot(world, cursor_position, surface_size)
+                    .or(input.container().inventory_hovered_slot)
+            {
+                handle_inventory_swap_slot(
+                    input,
+                    world,
+                    counters,
+                    net_commands,
+                    slot_num,
+                    swap_button_num,
+                );
+            }
+        }
+        return true;
+    }
+
     let click_target = inventory_screen_click_target(world, cursor_position, surface_size);
     let now = bbb_client_clock::now();
     let double_click = match click_target {
-        Some(InventoryClickTarget::Slot(slot)) => {
+        Some(InventoryClickTarget::Slot(slot)) if is_primary_or_secondary => {
             let is_double_click = local_inventory_is_double_click(input, slot, button_num, now);
             input.container_mut().inventory_last_click_slot = Some(slot);
             input.container_mut().inventory_last_click_button_num = Some(button_num);
@@ -759,10 +778,32 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
     input.container_mut().inventory_double_click = double_click;
     input.container_mut().inventory_skip_next_release = false;
     local_inventory_clear_quick_craft(input);
+
+    let quick_craft_type = match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        _ => 2,
+    };
     let (slot_num, click_input) = match click_target {
         Some(InventoryClickTarget::Slot(slot)) => {
             if !inventory_cursor_is_empty(world) {
-                input.container_mut().inventory_quick_craft_button_num = Some(button_num);
+                // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:369-378`):
+                // carrying a stack arms quick-craft (Left=0, Right=1, PickItem=2).
+                input.container_mut().inventory_quick_craft_button_num = Some(quick_craft_type);
+                input.container_mut().inventory_quick_craft_mouse_button = Some(button);
+                return true;
+            } else if cloning {
+                if maybe_queue_inventory_clone_click(
+                    input,
+                    world,
+                    counters,
+                    net_commands,
+                    button_num,
+                    cursor_position,
+                    surface_size,
+                ) {
+                    input.container_mut().inventory_skip_next_release = true;
+                }
                 return true;
             } else if input.shift_down() {
                 input.container_mut().inventory_last_quick_moved =
@@ -778,7 +819,12 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
             if inventory_cursor_is_empty(world) {
                 return true;
             }
-            (-999, ContainerInput::Pickup)
+            // Vanilla `AbstractContainerScreen.mouseClicked` (`AbstractContainerScreen.java:350-379`):
+            // pressing outside while carrying arms quick-craft so dragging into slots distributes
+            // instead of dropping; releasing outside without visiting slots still drops.
+            input.container_mut().inventory_quick_craft_button_num = Some(quick_craft_type);
+            input.container_mut().inventory_quick_craft_mouse_button = Some(button);
+            return true;
         }
         Some(InventoryClickTarget::EmptyPanel) | None => return true,
     };
@@ -792,404 +838,6 @@ pub(crate) fn handle_inventory_mouse_input_with_item_runtime(
     if !maybe_apply_and_queue_crafter_slot_state_changed(world, counters, net_commands, request) {
         local_inventory_apply_and_queue_click(world, counters, net_commands, request);
     }
-    true
-}
-
-fn narrow_recipe_book_consumes_container_click(
-    world: &WorldStore,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    inventory_screen_layout_for_surface(world, surface_size)
-        .and_then(|layout| layout.recipe_book)
-        .is_some_and(|recipe_book| recipe_book.narrow)
-}
-
-fn maybe_queue_recipe_book_filter_click(
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some(book_type) =
-        recipe_book_filter_button_at_position(world, cursor_position, surface_size)
-    else {
-        return false;
-    };
-    let mut settings = recipe_book_type_settings(world, book_type);
-    settings.filtering = !settings.filtering;
-    world.set_local_recipe_book_type_settings(book_type, settings);
-    queue_recipe_book_change_settings_command(
-        counters,
-        net_commands,
-        RecipeBookChangeSettingsCommand {
-            book_type,
-            open: settings.open,
-            filtering: settings.filtering,
-        },
-    );
-    true
-}
-
-fn maybe_focus_recipe_book_search(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    if !recipe_book_search_box_is_open(world) {
-        input.container_mut().recipe_book_search_focused = false;
-        input
-            .container_mut()
-            .recipe_book_search_suppress_open_key_commit = false;
-        return false;
-    }
-    if !recipe_book_search_box_at_position(world, cursor_position, surface_size) {
-        input.container_mut().recipe_book_search_focused = false;
-        input
-            .container_mut()
-            .recipe_book_search_suppress_open_key_commit = false;
-        return false;
-    }
-
-    input.container_mut().recipe_book_search_focused = true;
-    input.container_mut().recipe_book_search.focus();
-    clear_recipe_book_overlay(input);
-    let end = input.container_mut().recipe_book_search.value().len();
-    input
-        .container_mut()
-        .recipe_book_search
-        .move_cursor(end, false, None);
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
-    true
-}
-
-fn clear_recipe_book_overlay(input: &mut ClientInputState) {
-    let container = input.container_mut();
-    container.recipe_book_overlay = None;
-    container.recipe_book_overlay_recipe_ids.clear();
-}
-
-fn maybe_select_recipe_book_tab(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some((book_type, index)) =
-        recipe_book_tab_at_position(world, cursor_position, surface_size)
-    else {
-        return false;
-    };
-    set_recipe_book_selected_tab_index(input, book_type, index);
-    clear_recipe_book_overlay(input);
-    input.container_mut().recipe_book_search_focused = false;
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
-    true
-}
-
-fn maybe_turn_recipe_book_page(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    item_runtime: Option<&NativeItemRuntime>,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some((book_type, turn, page_count)) = recipe_book_page_button_at_position(
-        input,
-        world,
-        item_runtime,
-        cursor_position,
-        surface_size,
-    ) else {
-        return false;
-    };
-    let current_page =
-        selected_recipe_book_page_index(input, book_type).min(page_count.saturating_sub(1));
-    let next_page = match turn {
-        RecipeBookPageTurn::Previous => current_page.saturating_sub(1),
-        RecipeBookPageTurn::Next => (current_page + 1).min(page_count.saturating_sub(1)),
-    };
-    set_recipe_book_page_index(input, book_type, next_page);
-    clear_recipe_book_overlay(input);
-    input.container_mut().recipe_book_search_focused = false;
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn maybe_handle_recipe_book_overlay_click(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    item_runtime: Option<&NativeItemRuntime>,
-    button_num: i8,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    if input.container_mut().recipe_book_overlay.is_none() {
-        return false;
-    }
-    // Vanilla `RecipeBookPage.mouseClicked` (`RecipeBookPage.java:164-173`) and
-    // `RecipeBookComponent.mouseClicked` (`RecipeBookComponent.java:333-348`):
-    // selecting a variant keeps the chooser open in wide layout; clicking
-    // outside or with a non-left button closes it.
-    if button_num == 0 {
-        if let Some((recipe_index, craftable)) = recipe_book_overlay_recipe_at_position(
-            input,
-            world,
-            item_runtime,
-            cursor_position,
-            surface_size,
-        ) {
-            maybe_queue_recipe_book_place_recipe(
-                input,
-                world,
-                counters,
-                net_commands,
-                recipe_index,
-                craftable,
-                surface_size,
-            );
-            input.container_mut().recipe_book_search_focused = false;
-            input
-                .container_mut()
-                .recipe_book_search_suppress_open_key_commit = false;
-            return true;
-        }
-    }
-    clear_recipe_book_overlay(input);
-    input.container_mut().recipe_book_search_focused = false;
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
-    true
-}
-
-fn maybe_open_recipe_book_overlay(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    item_runtime: Option<&NativeItemRuntime>,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some((book_type, page, visible_index, collection)) = recipe_book_collection_at_position(
-        input,
-        world,
-        item_runtime,
-        cursor_position,
-        surface_size,
-    ) else {
-        return false;
-    };
-    let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
-    let entries = collection
-        .overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0));
-    let entry_count = entries.len();
-    if entry_count <= 1 {
-        return false;
-    }
-    let recipe_ids: Vec<i32> = entries.iter().map(|entry| entry.recipe_index).collect();
-    let (button_x, button_y) = recipe_book_recipe_button_position(visible_index);
-    let (x, y) = recipe_book_overlay_origin(button_x, button_y, entry_count);
-    let tab_index = selected_recipe_book_tab_index(input, book_type);
-    let container = input.container_mut();
-    container.recipe_book_overlay = Some(RecipeBookOverlayHudState {
-        book_type,
-        tab_index,
-        page_index: page,
-        button_index: visible_index,
-        x,
-        y,
-    });
-    container.recipe_book_overlay_recipe_ids = recipe_ids;
-    container.recipe_book_search_focused = false;
-    container.recipe_book_search_suppress_open_key_commit = false;
-    true
-}
-
-fn maybe_queue_recipe_book_recipe_click(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    item_runtime: Option<&NativeItemRuntime>,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some((recipe_index, craftable)) = recipe_book_recipe_button_at_position(
-        input,
-        world,
-        item_runtime,
-        cursor_position,
-        surface_size,
-    ) else {
-        return false;
-    };
-    if !maybe_queue_recipe_book_place_recipe(
-        input,
-        world,
-        counters,
-        net_commands,
-        recipe_index,
-        craftable,
-        surface_size,
-    ) {
-        return false;
-    }
-    input.container_mut().recipe_book_search_focused = false;
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
-    true
-}
-
-fn maybe_queue_recipe_book_place_recipe(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    recipe_index: i32,
-    craftable: bool,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some(container_id) = world.open_container_id() else {
-        return false;
-    };
-    if !craftable
-        && input.container_mut().recipe_book_last_placed_recipe
-            == Some((container_id, recipe_index))
-    {
-        return false;
-    }
-    input.container_mut().recipe_book_last_placed_recipe = Some((container_id, recipe_index));
-    input.container_mut().recipe_book_last_selected_recipe = Some((container_id, recipe_index));
-    world.clear_ghost_recipe();
-    queue_place_recipe_command(
-        counters,
-        net_commands,
-        PlaceRecipeCommand {
-            container_id,
-            recipe_index,
-            use_max_items: input.shift_down(),
-        },
-    );
-    close_narrow_recipe_book_after_place(input, world, counters, net_commands, surface_size);
-    true
-}
-
-fn close_narrow_recipe_book_after_place(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    surface_size: PhysicalSize<u32>,
-) {
-    let Some(layout) = inventory_screen_layout_for_surface(world, surface_size) else {
-        return;
-    };
-    let Some(recipe_book) = layout.recipe_book else {
-        return;
-    };
-    if !recipe_book.narrow {
-        return;
-    }
-    let Some(book_type) = recipe_book_type_for_background(layout.background) else {
-        return;
-    };
-    close_recipe_book(input, world, counters, net_commands, book_type);
-}
-
-pub(crate) fn maybe_close_narrow_recipe_book(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some(layout) = inventory_screen_layout_for_surface(world, surface_size) else {
-        return false;
-    };
-    let Some(recipe_book) = layout.recipe_book else {
-        return false;
-    };
-    if !recipe_book.narrow {
-        return false;
-    }
-    let Some(book_type) = recipe_book_type_for_background(layout.background) else {
-        return false;
-    };
-    close_recipe_book(input, world, counters, net_commands, book_type);
-    true
-}
-
-fn close_recipe_book(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    book_type: RecipeBookType,
-) {
-    let mut settings = recipe_book_type_settings(world, book_type);
-    if !settings.open {
-        return;
-    }
-    settings.open = false;
-    clear_recipe_book_overlay(input);
-    input.container_mut().recipe_book_search_focused = false;
-    input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit = false;
-    world.set_local_recipe_book_type_settings(book_type, settings);
-    queue_recipe_book_change_settings_command(
-        counters,
-        net_commands,
-        RecipeBookChangeSettingsCommand {
-            book_type,
-            open: false,
-            filtering: settings.filtering,
-        },
-    );
-}
-
-fn maybe_queue_recipe_book_toggle_click(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    cursor_position: Option<PhysicalPosition<f64>>,
-    surface_size: PhysicalSize<u32>,
-) -> bool {
-    let Some(book_type) = recipe_book_button_at_position(world, cursor_position, surface_size)
-    else {
-        return false;
-    };
-    let mut settings = recipe_book_type_settings(world, book_type);
-    settings.open = !settings.open;
-    if !settings.open {
-        input.container_mut().recipe_book_search_focused = false;
-        input
-            .container_mut()
-            .recipe_book_search_suppress_open_key_commit = false;
-    }
-    clear_recipe_book_overlay(input);
-    world.set_local_recipe_book_type_settings(book_type, settings);
-    queue_recipe_book_change_settings_command(
-        counters,
-        net_commands,
-        RecipeBookChangeSettingsCommand {
-            book_type,
-            open: settings.open,
-            filtering: settings.filtering,
-        },
-    );
     true
 }
 
@@ -1351,12 +999,15 @@ fn maybe_queue_stonecutter_recipe_click(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_inventory_mouse_released(
     input: &mut ClientInputState,
     world: &mut WorldStore,
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
+    button: MouseButton,
     button_num: i8,
+    cloning: bool,
     cursor_position: Option<PhysicalPosition<f64>>,
     surface_size: PhysicalSize<u32>,
 ) -> bool {
@@ -1366,7 +1017,7 @@ fn handle_inventory_mouse_released(
     let click_target = inventory_screen_click_target(world, cursor_position, surface_size);
     // Vanilla `AbstractContainerScreen.mouseReleased` (`AbstractContainerScreen.java:458-476`):
     // handle Shift+Double-Click and `PickupAll` on mouse release before `skipNextRelease` or quick-craft.
-    if input.container().inventory_double_click && button_num == 0 {
+    if input.container().inventory_double_click && button == MouseButton::Left {
         if let Some(InventoryClickTarget::Slot(slot)) = click_target {
             if world.active_container_slot_can_take_for_pick_all(slot) {
                 if input.shift_down() {
@@ -1408,13 +1059,13 @@ fn handle_inventory_mouse_released(
                                 counters,
                                 net_commands,
                                 request,
+                            ) && !local_inventory_apply_and_queue_click(
+                                world,
+                                counters,
+                                net_commands,
+                                request,
                             ) {
-                                local_inventory_apply_and_queue_click(
-                                    world,
-                                    counters,
-                                    net_commands,
-                                    request,
-                                );
+                                break;
                             }
                         }
                     }
@@ -1437,7 +1088,11 @@ fn handle_inventory_mouse_released(
     input.container_mut().inventory_double_click = false;
 
     if let Some(quick_craft_button_num) = input.container().inventory_quick_craft_button_num {
-        if quick_craft_button_num != button_num {
+        let mismatched = match input.container().inventory_quick_craft_mouse_button {
+            Some(expected) => expected != button,
+            None => quick_craft_button_num != button_num,
+        };
+        if mismatched {
             local_inventory_clear_quick_craft(input);
             input.container_mut().inventory_skip_next_release = true;
             return true;
@@ -1455,21 +1110,23 @@ fn handle_inventory_mouse_released(
     };
     let quick_craft_slots = std::mem::take(&mut input.container_mut().inventory_quick_craft_slots);
     input.container_mut().inventory_quick_craft_button_num = None;
+    input.container_mut().inventory_quick_craft_mouse_button = None;
     if !quick_craft_slots.is_empty() {
-        for &slot_num in &quick_craft_slots {
-            clear_recipe_book_last_placed_if_crafting_slot(input, world, slot_num);
-        }
-        local_inventory_queue_quick_craft(
+        if local_inventory_queue_quick_craft(
             world,
             counters,
             net_commands,
             quick_craft_button_num,
-            quick_craft_slots,
-        );
+            &quick_craft_slots,
+        ) {
+            for &slot_num in &quick_craft_slots {
+                clear_recipe_book_last_placed_if_crafting_slot(input, world, slot_num);
+            }
+        }
         return true;
     }
 
-    if button_num == 2 {
+    if cloning {
         return true;
     }
     let Some((slot_num, click_input)) =
@@ -1521,36 +1178,60 @@ fn local_inventory_queue_quick_craft(
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
     button_num: i8,
-    slots: Vec<i16>,
-) {
+    slots: &[i16],
+) -> bool {
     let instabuild = world
         .local_player()
         .abilities
         .is_some_and(|abilities| abilities.instabuild);
     let valid_button = matches!(button_num, 0 | 1) || (button_num == 2 && instabuild);
     if !valid_button || inventory_cursor_is_empty(world) {
-        return;
+        return false;
     }
+    // Reserve capacity for the full `[start, slots..., finish]` batch before any
+    // local inventory prediction so outbound backpressure never admits a partial drag.
+    let Ok(mut permits) = reserve_net_command_permits(net_commands, slots.len() + 2) else {
+        return false;
+    };
     let start = ContainerClickSlotRequest {
         slot_num: -999,
         button_num: local_inventory_quick_craft_mask(0, button_num),
         input: ContainerInput::QuickCraft,
     };
-    local_inventory_apply_and_queue_click(world, counters, net_commands, start);
-    for slot_num in slots {
+    local_inventory_apply_and_send_with_permit(
+        world,
+        counters,
+        permits.as_mut().and_then(Iterator::next),
+        start,
+        false,
+    );
+    for &slot_num in slots {
         let add_slot = ContainerClickSlotRequest {
             slot_num,
             button_num: local_inventory_quick_craft_mask(1, button_num),
             input: ContainerInput::QuickCraft,
         };
-        local_inventory_apply_and_queue_click(world, counters, net_commands, add_slot);
+        local_inventory_apply_and_send_with_permit(
+            world,
+            counters,
+            permits.as_mut().and_then(Iterator::next),
+            add_slot,
+            false,
+        );
     }
     let finish = ContainerClickSlotRequest {
         slot_num: -999,
         button_num: local_inventory_quick_craft_mask(2, button_num),
         input: ContainerInput::QuickCraft,
     };
-    local_inventory_apply_and_queue_click(world, counters, net_commands, finish);
+    local_inventory_apply_and_send_with_permit(
+        world,
+        counters,
+        permits.as_mut().and_then(Iterator::next),
+        finish,
+        false,
+    );
+    true
 }
 
 fn local_inventory_quick_craft_mask(header: i8, quick_craft_type: i8) -> i8 {
@@ -1596,34 +1277,75 @@ fn local_inventory_apply_and_queue_click(
     net_commands: &Option<mpsc::Sender<NetCommand>>,
     request: ContainerClickSlotRequest,
 ) -> bool {
-    handle_bundle_slot_click(
+    local_inventory_apply_and_queue_click_checked(world, counters, net_commands, request, false)
+}
+
+fn local_inventory_apply_and_queue_click_checked(
+    world: &mut WorldStore,
+    counters: &mut NetCounters,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    request: ContainerClickSlotRequest,
+    skip_empty_changes_on_local: bool,
+) -> bool {
+    let needs_bundle_unselect =
+        bundle_slot_click_needs_unselect(world, i32::from(request.slot_num), request.input);
+    let Ok(mut permits) =
+        reserve_net_command_permits(net_commands, 1 + usize::from(needs_bundle_unselect))
+    else {
+        return false;
+    };
+    if needs_bundle_unselect {
+        apply_bundle_slot_click_with_permit(
+            world,
+            counters,
+            permits.as_mut().and_then(Iterator::next),
+            i32::from(request.slot_num),
+            request.input,
+        );
+    }
+    local_inventory_apply_and_send_with_permit(
         world,
         counters,
-        net_commands,
-        i32::from(request.slot_num),
-        request.input,
-    );
-    let click = {
-        match world.apply_local_container_click_slot(request) {
-            Ok(click) => click,
-            Err(ContainerClickBuildError::UnsupportedLocalClickInput(_))
-                if world.local_inventory_is_open() =>
+        permits.as_mut().and_then(Iterator::next),
+        request,
+        skip_empty_changes_on_local,
+    )
+}
+
+fn local_inventory_apply_and_send_with_permit(
+    world: &mut WorldStore,
+    counters: &mut NetCounters,
+    permit: Option<mpsc::Permit<'_, NetCommand>>,
+    request: ContainerClickSlotRequest,
+    skip_empty_changes_on_local: bool,
+) -> bool {
+    let click = match world.apply_local_container_click_slot(request) {
+        Ok(click) => {
+            if skip_empty_changes_on_local
+                && world.local_inventory_is_open()
+                && click.changed_slots.is_empty()
             {
-                let Ok(click) = world.build_container_click_slot(request) else {
-                    return false;
-                };
-                click
+                return false;
             }
-            Err(_) if !world.local_inventory_is_open() => {
-                let Ok(click) = world.build_container_click_slot(request) else {
-                    return false;
-                };
-                click
-            }
-            Err(_) => return false,
+            click
         }
+        Err(ContainerClickBuildError::UnsupportedLocalClickInput(_))
+            if world.local_inventory_is_open() =>
+        {
+            let Ok(click) = world.build_container_click_slot(request) else {
+                return false;
+            };
+            click
+        }
+        Err(_) if !world.local_inventory_is_open() => {
+            let Ok(click) = world.build_container_click_slot(request) else {
+                return false;
+            };
+            click
+        }
+        Err(_) => return false,
     };
-    queue_container_click_command(counters, net_commands, click);
+    send_reserved_container_click_command(counters, permit, click);
     true
 }
 
@@ -1632,6 +1354,7 @@ fn maybe_queue_inventory_clone_click(
     world: &mut WorldStore,
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
+    button_num: i8,
     cursor_position: Option<PhysicalPosition<f64>>,
     surface_size: PhysicalSize<u32>,
 ) -> bool {
@@ -1666,45 +1389,15 @@ fn maybe_queue_inventory_clone_click(
         net_commands,
         ContainerClickSlotRequest {
             slot_num,
-            button_num: 2,
+            button_num,
             input: ContainerInput::Clone,
         },
     )
 }
 
-fn reset_container_click_state(input: &mut ClientInputState, skip_next_release: bool) {
-    input.container_mut().inventory_last_click_slot = None;
-    input.container_mut().inventory_last_click_button_num = None;
-    input.container_mut().inventory_last_click_at = None;
-    input.container_mut().inventory_double_click = false;
-    input.container_mut().inventory_skip_next_release = skip_next_release;
-    local_inventory_clear_quick_craft(input);
-}
-
-fn clear_recipe_book_last_placed_if_crafting_slot(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    slot_num: i16,
-) {
-    let Some(background) = inventory_screen_layout(world).map(|layout| layout.background) else {
-        return;
-    };
-    let is_crafting_slot = match background {
-        InventoryScreenBackground::LocalInventory => (0..=4).contains(&slot_num),
-        InventoryScreenBackground::CraftingTable => (0..=9).contains(&slot_num),
-        InventoryScreenBackground::Furnace
-        | InventoryScreenBackground::BlastFurnace
-        | InventoryScreenBackground::Smoker => (0..=2).contains(&slot_num),
-        _ => false,
-    };
-    if is_crafting_slot {
-        input.container_mut().recipe_book_last_placed_recipe = None;
-        world.clear_ghost_recipe();
-    }
-}
-
 fn local_inventory_clear_quick_craft(input: &mut ClientInputState) {
     input.container_mut().inventory_quick_craft_button_num = None;
+    input.container_mut().inventory_quick_craft_mouse_button = None;
     input.container_mut().inventory_quick_craft_slots.clear();
 }
 
@@ -1782,18 +1475,6 @@ fn local_inventory_is_double_click(
             .is_some_and(|elapsed| elapsed < VANILLA_DOUBLE_CLICK_THRESHOLD)
 }
 
-pub(crate) fn anvil_rename_entry_consumes_key(world: &WorldStore, _code: KeyCode) -> bool {
-    anvil_rename_input_signature(world).is_some()
-}
-
-pub(crate) fn recipe_book_search_entry_consumes_key(
-    input: &ClientInputState,
-    world: &WorldStore,
-    _code: KeyCode,
-) -> bool {
-    recipe_book_search_is_active(input, world)
-}
-
 pub(crate) fn creative_inventory_search_entry_consumes_key(
     input: &ClientInputState,
     world: &WorldStore,
@@ -1844,21 +1525,7 @@ pub(crate) fn handle_inventory_text_input(
         return true;
     }
 
-    if !anvil_screen_is_open(world) {
-        return false;
-    }
-
-    sync_anvil_rename_input(input, world, item_runtime);
-    if input.container_mut().anvil_rename_input.is_none() {
-        return true;
-    }
-
-    let before = input.container_mut().anvil_rename.value().to_vec();
-    input.container_mut().anvil_rename.type_text(text, None);
-    if input.container_mut().anvil_rename.value() != before {
-        queue_anvil_rename(input, counters, net_commands);
-    }
-    true
+    handle_anvil_rename_text_input(input, world, counters, net_commands, item_runtime, text)
 }
 
 #[cfg(test)]
@@ -1897,6 +1564,7 @@ pub(crate) fn handle_inventory_key_input_with_clipboard(
         let control_down = input.control_down();
         let modifiers = input.text_field_modifiers();
         if input.binding_matches("key.drop", code)
+            || input.binding_matches("key.pickItem", code)
             || input.binding_matches("key.swapOffhand", code)
             || hotbar_slot_for_key(input.key_bindings(), code).is_some()
         {
@@ -1960,7 +1628,37 @@ pub(crate) fn handle_inventory_key_input_with_clipboard(
     }
 
     if let Some(button_num) = local_inventory_swap_button_num(input, code) {
-        handle_inventory_swap_key(input, world, counters, net_commands, button_num);
+        if let Some(slot_num) = input.container().inventory_hovered_slot {
+            handle_inventory_swap_slot(input, world, counters, net_commands, slot_num, button_num);
+        }
+        return true;
+    }
+
+    // Vanilla `AbstractContainerScreen.keyPressed` (`AbstractContainerScreen.java:603-609`):
+    // keyboard `key.pickItem` and `key.drop` both require an occupied hovered slot.
+    if input.binding_matches("key.pickItem", code) {
+        let instabuild = world
+            .local_player()
+            .abilities
+            .is_some_and(|abilities| abilities.instabuild);
+        if let Some(slot_num) = input.container().inventory_hovered_slot {
+            if instabuild
+                && inventory_cursor_is_empty(world)
+                && inventory_slot_has_item(world, slot_num)
+            {
+                clear_recipe_book_last_placed_if_crafting_slot(input, world, slot_num);
+                local_inventory_apply_and_queue_click(
+                    world,
+                    counters,
+                    net_commands,
+                    ContainerClickSlotRequest {
+                        slot_num,
+                        button_num: 0,
+                        input: ContainerInput::Clone,
+                    },
+                );
+            }
+        }
         return true;
     }
 
@@ -1980,372 +1678,19 @@ pub(crate) fn handle_inventory_key_input_with_clipboard(
         input: ContainerInput::Throw,
     };
     clear_recipe_book_last_placed_if_crafting_slot(input, world, slot_num);
-    if world.local_inventory_is_open() {
-        let click = match world.apply_local_container_click_slot(request) {
-            Ok(click) => {
-                if click.changed_slots.is_empty() {
-                    return true;
-                }
-                click
-            }
-            Err(bbb_client_world::ContainerClickBuildError::UnsupportedLocalClickInput(_)) => {
-                let Ok(click) = world.build_container_click_slot(request) else {
-                    return true;
-                };
-                click
-            }
-            Err(_) => return true,
-        };
-        queue_container_click_command(counters, net_commands, click);
-        return true;
-    }
-    local_inventory_apply_and_queue_click(world, counters, net_commands, request);
+    local_inventory_apply_and_queue_click_checked(world, counters, net_commands, request, true);
     true
 }
 
-fn handle_recipe_book_search_text_input(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    text: &str,
-) -> bool {
-    if !recipe_book_search_is_active(input, world) {
-        return false;
+fn mouse_button_wire_num(button: MouseButton) -> i8 {
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 3,
+        MouseButton::Forward => 4,
+        MouseButton::Other(code) => i8::try_from(code).unwrap_or(0),
     }
-    if input
-        .container_mut()
-        .recipe_book_search_suppress_open_key_commit
-    {
-        input
-            .container_mut()
-            .recipe_book_search_suppress_open_key_commit = false;
-        let matches_open = match input.key_bindings().input("key.chat") {
-            crate::options::key_bindings::BoundInput::Key(code) => {
-                crate::input::key_code_matches_opening_text(code, text)
-            }
-            _ => matches!(text, "t" | "T"),
-        };
-        if matches_open {
-            return true;
-        }
-    }
-    if !text.chars().any(text_field::is_allowed_chat_character) {
-        return false;
-    }
-    input
-        .container_mut()
-        .recipe_book_search
-        .type_text(text, None);
-    clear_recipe_book_overlay(input);
-    maybe_request_recipe_book_language(input);
-    true
-}
-
-fn handle_recipe_book_key_input(
-    input: &mut ClientInputState,
-    world: &mut WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    code: KeyCode,
-    clipboard: &mut Option<&mut dyn DebugClipboard>,
-) -> bool {
-    if !recipe_book_search_box_is_open(world) {
-        input.container_mut().recipe_book_search_focused = false;
-        input
-            .container_mut()
-            .recipe_book_search_suppress_open_key_commit = false;
-        return false;
-    }
-
-    if !input.container_mut().recipe_book_search_focused {
-        if input.binding_matches("key.chat", code) {
-            input.container_mut().recipe_book_search_focused = true;
-            input.container_mut().recipe_book_search.focus();
-            let end = input.container_mut().recipe_book_search.value().len();
-            input
-                .container_mut()
-                .recipe_book_search
-                .move_cursor(end, false, None);
-            input
-                .container_mut()
-                .recipe_book_search_suppress_open_key_commit = true;
-            return true;
-        }
-        // Vanilla `RecipeBookComponent.keyPressed` (`RecipeBookComponent.java:427-449`):
-        // Space / Enter / NumpadEnter repeats the last selected recipe with the
-        // current Shift modifier controlling maximum placement.
-        if matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter) {
-            if let (Some((selected_container_id, recipe_index)), Some(open_container_id)) = (
-                input.container().recipe_book_last_selected_recipe,
-                world.open_container_id(),
-            ) {
-                if selected_container_id == open_container_id {
-                    let Some(background) =
-                        inventory_screen_layout(world).map(|layout| layout.background)
-                    else {
-                        return false;
-                    };
-                    if let Some(craftable) = crate::recipe_book_ui::recipe_book_recipe_is_craftable(
-                        world,
-                        recipe_book_crafting_grid_for_background(background),
-                        recipe_book_furnace_family_for_background(background),
-                        recipe_index,
-                    ) {
-                        let surface_size = input
-                            .container()
-                            .last_surface_size
-                            .unwrap_or(PhysicalSize::new(800, 600));
-                        let _ = maybe_queue_recipe_book_place_recipe(
-                            input,
-                            world,
-                            counters,
-                            net_commands,
-                            recipe_index,
-                            craftable,
-                            surface_size,
-                        );
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    if code == KeyCode::Escape {
-        return false;
-    }
-    let modifiers = input.text_field_modifiers();
-    let search_box_handled = input
-        .container_mut()
-        .recipe_book_search
-        .key(code, modifiers, clipboard, None)
-        .is_some();
-    if search_box_handled {
-        clear_recipe_book_overlay(input);
-        maybe_request_recipe_book_language(input);
-    }
-    // `RecipeBookComponent.keyPressed` consumes every non-Escape key while
-    // its visible search box is focused, but calls `checkSearchStringUpdate`
-    // only when `EditBox.keyPressed` returned true.
-    true
-}
-
-/// `RecipeBookComponent.checkSearchStringUpdate` lowercases with
-/// `Locale.ROOT` and compares with the fixed `excitedze` token after both
-/// `keyPressed` and `charTyped`. The language owner decides whether `en_pt`
-/// exists and whether it is already selected.
-fn maybe_request_recipe_book_language(input: &mut ClientInputState) {
-    if input
-        .container_mut()
-        .recipe_book_search
-        .text()
-        .eq_ignore_ascii_case("excitedze")
-    {
-        input.recipe_book_language_requests = input.recipe_book_language_requests.saturating_add(1);
-    }
-}
-
-fn handle_anvil_rename_key_input(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-    item_runtime: Option<&NativeItemRuntime>,
-    code: KeyCode,
-    clipboard: &mut Option<&mut dyn DebugClipboard>,
-) -> bool {
-    if !anvil_screen_is_open(world) {
-        return false;
-    }
-    sync_anvil_rename_input(input, world, item_runtime);
-    // AnvilScreen.slotChanged: the name box is editable only with an input item.
-    if input.container_mut().anvil_rename_input.is_none() {
-        return false;
-    }
-    let modifiers = input.text_field_modifiers();
-    let before = input.container_mut().anvil_rename.value().to_vec();
-    if input
-        .container_mut()
-        .anvil_rename
-        .key(code, modifiers, clipboard, None)
-        .is_none()
-    {
-        return false;
-    }
-    if input.container_mut().anvil_rename.value() != before {
-        queue_anvil_rename(input, counters, net_commands);
-    }
-    true
-}
-
-pub(crate) fn recipe_book_search_is_active(input: &ClientInputState, world: &WorldStore) -> bool {
-    input
-        .screen
-        .container()
-        .is_some_and(|state| state.recipe_book_search_focused)
-        && recipe_book_search_box_is_open(world)
-}
-
-fn set_recipe_book_selected_tab_index(
-    input: &mut ClientInputState,
-    book_type: RecipeBookType,
-    index: usize,
-) {
-    if selected_recipe_book_tab_index(input, book_type) != index {
-        set_recipe_book_page_index(input, book_type, 0);
-    }
-    match book_type {
-        RecipeBookType::Crafting => input.recipe_book_crafting_tab_index = index,
-        RecipeBookType::Furnace => input.recipe_book_furnace_tab_index = index,
-        RecipeBookType::BlastFurnace => input.recipe_book_blast_furnace_tab_index = index,
-        RecipeBookType::Smoker => input.recipe_book_smoker_tab_index = index,
-    }
-}
-
-fn selected_recipe_book_tab_index(input: &ClientInputState, book_type: RecipeBookType) -> usize {
-    match book_type {
-        RecipeBookType::Crafting => input.recipe_book_crafting_tab_index,
-        RecipeBookType::Furnace => input.recipe_book_furnace_tab_index,
-        RecipeBookType::BlastFurnace => input.recipe_book_blast_furnace_tab_index,
-        RecipeBookType::Smoker => input.recipe_book_smoker_tab_index,
-    }
-}
-
-fn selected_recipe_book_page_index(input: &ClientInputState, book_type: RecipeBookType) -> usize {
-    match book_type {
-        RecipeBookType::Crafting => input.recipe_book_crafting_page,
-        RecipeBookType::Furnace => input.recipe_book_furnace_page,
-        RecipeBookType::BlastFurnace => input.recipe_book_blast_furnace_page,
-        RecipeBookType::Smoker => input.recipe_book_smoker_page,
-    }
-}
-
-fn set_recipe_book_page_index(
-    input: &mut ClientInputState,
-    book_type: RecipeBookType,
-    page: usize,
-) {
-    match book_type {
-        RecipeBookType::Crafting => input.recipe_book_crafting_page = page,
-        RecipeBookType::Furnace => input.recipe_book_furnace_page = page,
-        RecipeBookType::BlastFurnace => input.recipe_book_blast_furnace_page = page,
-        RecipeBookType::Smoker => input.recipe_book_smoker_page = page,
-    }
-}
-
-fn recipe_book_search_box_is_open(world: &WorldStore) -> bool {
-    let Some(layout) = inventory_screen_layout(world) else {
-        return false;
-    };
-    recipe_book_type_for_background(layout.background).is_some()
-        && recipe_book_main_gui_offset(world, layout.background) != 0
-}
-
-fn sync_anvil_rename_input(
-    input: &mut ClientInputState,
-    world: &WorldStore,
-    item_runtime: Option<&NativeItemRuntime>,
-) {
-    let next = anvil_rename_input_signature(world);
-    if input.container_mut().anvil_rename_input != next {
-        input.container_mut().anvil_rename_input = next;
-        input.container_mut().anvil_rename_hover_name =
-            anvil_initial_rename_text(world, item_runtime);
-        let state = input.container_mut();
-        state
-            .anvil_rename
-            .set_text(&state.anvil_rename_hover_name, None);
-    }
-}
-
-fn anvil_initial_rename_text(
-    world: &WorldStore,
-    item_runtime: Option<&NativeItemRuntime>,
-) -> String {
-    let Some(input) = anvil_input_slot_item(world) else {
-        return String::new();
-    };
-    let effective = world.effective_item_stack(input);
-    item_runtime
-        .and_then(|runtime| {
-            tooltip_lines_for_stack_with_context(
-                runtime,
-                effective.as_ref(),
-                NativeItemTooltipOptions {
-                    item_profiles: Some(world.item_profiles()),
-                    ..NativeItemTooltipOptions::default()
-                },
-            )
-        })
-        .and_then(|lines| lines.into_iter().next())
-        .map(|line| line.text)
-        .or_else(|| anvil_component_hover_name(effective.as_ref()))
-        .unwrap_or_default()
-}
-
-fn anvil_component_hover_name(stack: &ItemStackSummary) -> Option<String> {
-    if let Some(name) = &stack.component_patch.custom_name {
-        return Some(name.clone());
-    }
-    if let Some(title) = stack
-        .component_patch
-        .written_book
-        .as_ref()
-        .map(|book| &book.title)
-        .filter(|title| !title.is_minecraft_blank())
-    {
-        return Some(title.to_display_string());
-    }
-    stack.component_patch.item_name.clone()
-}
-
-pub(crate) fn anvil_screen_is_open(world: &WorldStore) -> bool {
-    world
-        .inventory()
-        .open_container
-        .as_ref()
-        .is_some_and(|container| container.menu_type_id == Some(VANILLA_MENU_TYPE_ANVIL_ID))
-}
-
-fn anvil_rename_input_signature(world: &WorldStore) -> Option<AnvilRenameInputSignature> {
-    let container = world.inventory().open_container.as_ref()?;
-    if container.menu_type_id != Some(VANILLA_MENU_TYPE_ANVIL_ID) {
-        return None;
-    }
-    let item = world.inventory().container_slot(container, 0)?.item;
-    if item_stack_is_empty(item) {
-        return None;
-    }
-    Some(AnvilRenameInputSignature { item: item.clone() })
-}
-
-fn anvil_input_slot_item(world: &WorldStore) -> Option<&ItemStackSummary> {
-    let container = world.inventory().open_container.as_ref()?;
-    if container.menu_type_id != Some(VANILLA_MENU_TYPE_ANVIL_ID) {
-        return None;
-    }
-    let item = world.inventory().container_slot(container, 0)?.item;
-    (!item_stack_is_empty(item)).then_some(item)
-}
-
-fn queue_anvil_rename(
-    input: &ClientInputState,
-    counters: &mut NetCounters,
-    net_commands: &Option<mpsc::Sender<NetCommand>>,
-) {
-    let name = anvil_rename_wire_name(input);
-    queue_rename_item_command(counters, net_commands, RenameItem { name });
-}
-
-fn anvil_rename_wire_name(input: &ClientInputState) -> String {
-    if let Some(signature) = &input.container().anvil_rename_input {
-        if signature.item.component_patch.custom_name.is_none()
-            && input.container().anvil_rename.text() == input.container().anvil_rename_hover_name
-        {
-            return String::new();
-        }
-    }
-    input.container().anvil_rename.text()
 }
 
 fn local_inventory_swap_button_num(input: &ClientInputState, code: KeyCode) -> Option<i8> {
@@ -2355,6 +1700,17 @@ fn local_inventory_swap_button_num(input: &ClientInputState, code: KeyCode) -> O
     hotbar_slot_for_key(input.key_bindings(), code).map(|slot| slot as i8)
 }
 
+fn local_inventory_swap_mouse_button_num(
+    input: &ClientInputState,
+    button: MouseButton,
+) -> Option<i8> {
+    if input.key_bindings().input("key.swapOffhand") == BoundInput::Mouse(button) {
+        return Some(40);
+    }
+    hotbar_slot_for_mouse(input.key_bindings(), button).map(|slot| slot as i8)
+}
+
+#[cfg(test)]
 fn handle_inventory_swap_key(
     input: &mut ClientInputState,
     world: &mut WorldStore,
@@ -2362,12 +1718,22 @@ fn handle_inventory_swap_key(
     net_commands: &Option<mpsc::Sender<NetCommand>>,
     button_num: i8,
 ) {
+    if let Some(slot_num) = input.container().inventory_hovered_slot {
+        handle_inventory_swap_slot(input, world, counters, net_commands, slot_num, button_num);
+    }
+}
+
+fn handle_inventory_swap_slot(
+    input: &mut ClientInputState,
+    world: &mut WorldStore,
+    counters: &mut NetCounters,
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    slot_num: i16,
+    button_num: i8,
+) {
     if !inventory_cursor_is_empty(world) {
         return;
     }
-    let Some(slot_num) = input.container().inventory_hovered_slot else {
-        return;
-    };
     let request = ContainerClickSlotRequest {
         slot_num,
         button_num,
@@ -2377,33 +1743,7 @@ fn handle_inventory_swap_key(
     if maybe_apply_and_queue_crafter_slot_state_changed(world, counters, net_commands, request) {
         return;
     }
-    if world.local_inventory_is_open() {
-        handle_bundle_slot_click(
-            world,
-            counters,
-            net_commands,
-            i32::from(slot_num),
-            ContainerInput::Swap,
-        );
-        let click = match world.apply_local_container_click_slot(request) {
-            Ok(click) => {
-                if click.changed_slots.is_empty() {
-                    return;
-                }
-                click
-            }
-            Err(bbb_client_world::ContainerClickBuildError::UnsupportedLocalClickInput(_)) => {
-                let Ok(click) = world.build_container_click_slot(request) else {
-                    return;
-                };
-                click
-            }
-            Err(_) => return,
-        };
-        queue_container_click_command(counters, net_commands, click);
-        return;
-    }
-    local_inventory_apply_and_queue_click(world, counters, net_commands, request);
+    local_inventory_apply_and_queue_click_checked(world, counters, net_commands, request, true);
 }
 
 pub(crate) fn handle_inventory_mouse_wheel(

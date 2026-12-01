@@ -271,6 +271,7 @@ pub(crate) fn advance_simulation(
     input.sync_social_interactions_screen(world);
     input.sync_sign_editor(world, net_counters, net_commands);
     input.sync_book_screen(world);
+    input.sync_anvil_rename(world, net_counters, net_commands, item_runtime.as_ref());
     if let Some(screen) = input.game_rules_screen_mut() {
         sync_game_rules_screen_projection(
             screen,

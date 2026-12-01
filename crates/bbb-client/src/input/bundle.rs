@@ -7,7 +7,10 @@ use bbb_protocol::packets::{ContainerInput, DataComponentPatchSummary, ItemStack
 use tokio::sync::mpsc;
 use winit::event::MouseScrollDelta;
 
-use super::{commands::queue_select_bundle_item_command, ClientInputState};
+use super::{
+    commands::{reserve_net_command_permits, send_reserved_select_bundle_item_command},
+    ClientInputState,
+};
 
 const BUNDLES_ITEM_TAG: &str = "minecraft:bundles";
 
@@ -18,10 +21,21 @@ pub(crate) fn select_bundle_item(
     slot_id: i32,
     selected_item_index: i32,
 ) -> bool {
+    if selected_item_index < -1 {
+        return false;
+    }
+    let Ok(mut permits) = reserve_net_command_permits(net_commands, 1) else {
+        return false;
+    };
     if !world.apply_local_select_bundle_item(slot_id, selected_item_index) {
         return false;
     }
-    queue_select_bundle_item_command(counters, net_commands, slot_id, selected_item_index);
+    send_reserved_select_bundle_item_command(
+        counters,
+        permits.as_mut().and_then(Iterator::next),
+        slot_id,
+        selected_item_index,
+    );
     true
 }
 
@@ -57,6 +71,36 @@ pub(crate) fn handle_bundle_slot_hover_end(
     select_bundle_item(counters, world, net_commands, slot_id, -1)
 }
 
+pub(crate) fn bundle_slot_click_needs_unselect(
+    world: &WorldStore,
+    slot_id: i32,
+    input: ContainerInput,
+) -> bool {
+    matches!(input, ContainerInput::QuickMove | ContainerInput::Swap)
+        && bundle_slot_matches_tag(world, slot_id)
+}
+
+pub(crate) fn apply_bundle_slot_click_with_permit(
+    world: &mut WorldStore,
+    counters: &mut NetCounters,
+    permit: Option<mpsc::Permit<'_, NetCommand>>,
+    slot_id: i32,
+    input: ContainerInput,
+) -> bool {
+    if !matches!(input, ContainerInput::QuickMove | ContainerInput::Swap) {
+        return false;
+    }
+    if !bundle_slot_matches_tag(world, slot_id) {
+        return false;
+    }
+    if !world.apply_local_select_bundle_item(slot_id, -1) {
+        return false;
+    }
+    send_reserved_select_bundle_item_command(counters, permit, slot_id, -1);
+    true
+}
+
+#[cfg(test)]
 pub(crate) fn handle_bundle_slot_click(
     world: &mut WorldStore,
     counters: &mut NetCounters,

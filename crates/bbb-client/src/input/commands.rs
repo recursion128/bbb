@@ -25,7 +25,7 @@ use bbb_protocol::packets::{
     Vec3d as ProtocolVec3d,
 };
 use tokio::sync::mpsc;
-use winit::keyboard::KeyCode;
+use winit::{event::MouseButton, keyboard::KeyCode};
 
 use crate::crosshair::{protocol_block_hit_result_from_crosshair_hit, CrosshairBlockHit};
 use crate::options::key_bindings::{BoundInput, KeyBindings};
@@ -264,12 +264,15 @@ pub(crate) fn queue_rename_item_command(
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
     command: RenameItem,
-) {
-    if let Some(tx) = net_commands {
-        if tx.try_send(NetCommand::RenameItem(command)).is_ok() {
-            counters.rename_item_commands_queued += 1;
-        }
+) -> bool {
+    let Some(tx) = net_commands else {
+        return true;
+    };
+    if tx.try_send(NetCommand::RenameItem(command)).is_ok() {
+        counters.rename_item_commands_queued += 1;
+        return true;
     }
+    false
 }
 
 pub(crate) fn queue_seen_advancements_command(
@@ -504,6 +507,7 @@ pub(crate) fn queue_teleport_to_entity_command(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn queue_select_bundle_item_command(
     counters: &mut NetCounters,
     net_commands: &Option<mpsc::Sender<NetCommand>>,
@@ -554,6 +558,13 @@ pub(super) fn hotbar_slot_for_key(bindings: &KeyBindings, code: KeyCode) -> Opti
     super::HOTBAR_BINDING_NAMES
         .iter()
         .position(|name| bindings.input(name) == BoundInput::Key(code))
+        .map(|slot| slot as u8)
+}
+
+pub(super) fn hotbar_slot_for_mouse(bindings: &KeyBindings, button: MouseButton) -> Option<u8> {
+    super::HOTBAR_BINDING_NAMES
+        .iter()
+        .position(|name| bindings.input(name) == BoundInput::Mouse(button))
         .map(|slot| slot as u8)
 }
 
@@ -718,6 +729,45 @@ pub(crate) fn queue_container_button_click_command(
         {
             counters.container_button_click_commands_queued += 1;
         }
+    }
+}
+
+pub(crate) fn reserve_net_command_permits(
+    net_commands: &Option<mpsc::Sender<NetCommand>>,
+    count: usize,
+) -> Result<Option<mpsc::PermitIterator<'_, NetCommand>>, ()> {
+    if count == 0 {
+        return Ok(None);
+    }
+    let Some(tx) = net_commands else {
+        return Ok(None);
+    };
+    tx.try_reserve_many(count).map(Some).map_err(|_| ())
+}
+
+pub(crate) fn send_reserved_select_bundle_item_command(
+    counters: &mut NetCounters,
+    permit: Option<mpsc::Permit<'_, NetCommand>>,
+    slot_id: i32,
+    selected_item_index: i32,
+) {
+    if let Some(permit) = permit {
+        permit.send(NetCommand::SelectBundleItem(SelectBundleItem {
+            slot_id,
+            selected_item_index,
+        }));
+        counters.select_bundle_item_commands_queued += 1;
+    }
+}
+
+pub(crate) fn send_reserved_container_click_command(
+    counters: &mut NetCounters,
+    permit: Option<mpsc::Permit<'_, NetCommand>>,
+    packet: ContainerClick,
+) {
+    if let Some(permit) = permit {
+        permit.send(NetCommand::ContainerClick(packet));
+        counters.container_click_commands_queued += 1;
     }
 }
 

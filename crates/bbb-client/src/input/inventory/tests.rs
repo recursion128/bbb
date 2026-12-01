@@ -458,6 +458,7 @@ fn open_container_slots(world: &WorldStore) -> Vec<bbb_client_world::ContainerSl
         .collect()
 }
 
+mod anvil_bindings_and_edit_boxes;
 mod drag_double_click_and_bundles;
 mod layouts_and_hit_tests;
 mod menu_buttons_and_recipe_book;

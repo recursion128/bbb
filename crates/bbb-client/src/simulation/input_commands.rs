@@ -1,7 +1,7 @@
 //! Canonical application of typed winit and control commands.
 
 use bbb_client_clock::Instant;
-use std::{cell::RefCell, time::Duration};
+use std::{cell::RefCell, sync::Arc, time::Duration};
 
 mod effects;
 mod keyboard_and_ime;
@@ -114,6 +114,7 @@ pub(crate) struct SimulationInputRuntime {
     recipe_book_language_target_available: bool,
     recipe_book_language_transitions: u64,
     text_measurements: HudFontGlyphMap,
+    text_measurements_shared: Arc<HudFontGlyphMap>,
     code_of_conduct_overlay: CodeOfConductOverlayState,
     /// Tracks whether `release_active_input` already ran for the active
     /// cursor-blocking screen so steady screen frames do not re-release input
@@ -403,6 +404,7 @@ impl SimulationInputRuntime {
             recipe_book_language_target_available: false,
             recipe_book_language_transitions: 0,
             text_measurements: HudFontGlyphMap::default(),
+            text_measurements_shared: Arc::new(HudFontGlyphMap::default()),
             code_of_conduct_overlay: CodeOfConductOverlayState::default(),
             screen_released_gameplay_input: false,
             net_disconnect_requested: false,
@@ -603,10 +605,25 @@ impl SimulationInputRuntime {
             context
                 .input
                 .set_chat_input_surface_size(self.gui_surface_size());
+            context
+                .input
+                .sync_inventory_text_glyphs(&self.text_measurements_shared);
+            context.input.sync_anvil_rename(
+                context.world,
+                context.net_counters,
+                context.net_commands,
+                context.item_runtime.as_ref(),
+            );
             let screen_was_open = context.input.current_screen().is_some()
                 || context.world.level_load().screen_is_up()
                 || self.code_of_conduct_overlay.is_visible(context.world);
             self.apply_command(command, context, &mut completion);
+            context.input.sync_anvil_rename(
+                context.world,
+                context.net_counters,
+                context.net_commands,
+                context.item_runtime.as_ref(),
+            );
             context.input.apply_pending_pause_screen_actions(
                 context.world,
                 context.net_counters,
@@ -942,7 +959,11 @@ impl SimulationInputRuntime {
                 self.apply_surface_resized(resized, context);
             }
             SimulationCommand::TextMeasurements(measurements) => {
+                self.text_measurements_shared = Arc::new(measurements.clone());
                 self.text_measurements = measurements;
+                context
+                    .input
+                    .sync_inventory_text_glyphs(&self.text_measurements_shared);
                 self.code_of_conduct_overlay.sync(
                     context.world,
                     self.gui_surface_size(),
