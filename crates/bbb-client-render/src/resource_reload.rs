@@ -20,6 +20,78 @@ pub(crate) struct RendererResourceReloadCheckpoint {
     counters: crate::RendererCounters,
 }
 
+type ValidationSlot = std::sync::Arc<std::sync::Mutex<Option<std::result::Result<(), String>>>>;
+
+#[cfg(target_arch = "wasm32")]
+type PendingWebGpuValidation =
+    std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<(), String>>>>;
+
+/// Candidate GPU resource generation staged off the active renderer state until GPU validation
+/// completes. While staged, `Renderer` keeps rendering with the last validated generation, and
+/// overlapping reloads cannot retire or corrupt the active working generation.
+pub struct StagedResourceReload<T> {
+    candidate: RendererResourceReloadCheckpoint,
+    baseline_atlas_reallocations: u64,
+    payload: T,
+    validation: ValidationSlot,
+    #[cfg(target_arch = "wasm32")]
+    pending_validation: Option<PendingWebGpuValidation>,
+}
+
+impl<T> StagedResourceReload<T> {
+    /// Returns `Some(Ok(()))` when GPU validation passed, `Some(Err(msg))` when GPU validation or
+    /// allocation failed, or `None` while asynchronous WebGPU error-scope validation is pending.
+    pub fn poll_validation(&self) -> Option<std::result::Result<(), String>> {
+        self.validation.lock().ok()?.clone()
+    }
+
+    pub fn payload(&self) -> &T {
+        &self.payload
+    }
+
+    pub fn map_payload<U>(self, map: impl FnOnce(T) -> U) -> StagedResourceReload<U> {
+        StagedResourceReload {
+            candidate: self.candidate,
+            baseline_atlas_reallocations: self.baseline_atlas_reallocations,
+            payload: map(self.payload),
+            validation: self.validation,
+            #[cfg(target_arch = "wasm32")]
+            pending_validation: self.pending_validation,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_validation(&mut self, on_resolved: impl FnOnce() + 'static) {
+        let Some(future) = self.pending_validation.take() else {
+            return;
+        };
+        let slot = std::sync::Arc::clone(&self.validation);
+        wasm_bindgen_futures::spawn_local(async move {
+            let status = future.await;
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(status);
+            }
+            on_resolved();
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn wait_validation_async(&mut self) -> Result<()> {
+        if let Some(future) = self.pending_validation.take() {
+            let status = future.await;
+            if let Ok(mut guard) = self.validation.lock() {
+                *guard = Some(status.clone());
+            }
+            return status.map_err(|msg| anyhow::anyhow!("{msg}"));
+        }
+        match self.poll_validation() {
+            Some(Ok(())) => Ok(()),
+            Some(Err(msg)) => Err(anyhow::anyhow!("{msg}")),
+            None => bail!("staged WebGPU resource reload validation did not start"),
+        }
+    }
+}
+
 impl Renderer {
     pub(crate) fn reload_core_shaders(
         &mut self,
@@ -89,13 +161,30 @@ impl Renderer {
     }
 
     /// Installs one CPU-prepared shader generation and any generation-matched
-    /// renderer resources in a single render-thread transaction.
+    /// renderer resources synchronously in a single render-thread transaction.
+    /// WebGPU callers must use `stage_shader_resource_reload` and await/poll
+    /// asynchronous WebGPU validation before committing.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn transactional_shader_resource_reload<T>(
         &mut self,
         resources: &PostEffectResourceProjection,
         allow_embedded_fallback: bool,
         apply: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
+        let staged =
+            self.stage_shader_resource_reload(resources, allow_embedded_fallback, apply)?;
+        self.commit_staged_resource_reload(staged)
+    }
+
+    /// Stages one CPU-prepared shader generation and generation-matched renderer
+    /// resources into a candidate generation without replacing the active
+    /// validated generation until `commit_staged_resource_reload` is called.
+    pub fn stage_shader_resource_reload<T>(
+        &mut self,
+        resources: &PostEffectResourceProjection,
+        allow_embedded_fallback: bool,
+        apply: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<StagedResourceReload<T>> {
         if resources.core_shader_sources().generation() != resources.generation() {
             bail!(
                 "core shader generation {} does not match post-effect generation {}",
@@ -103,7 +192,7 @@ impl Renderer {
                 resources.generation()
             );
         }
-        self.transactional_resource_reload(|renderer| {
+        self.stage_resource_reload(|renderer| {
             renderer
                 .reload_core_shaders(resources.core_shader_sources(), allow_embedded_fallback)
                 .context("compile core shader pipelines during resource reload")?;
@@ -114,29 +203,276 @@ impl Renderer {
         })
     }
 
-    /// Runs renderer-owned resource updates as one all-or-nothing transaction.
-    /// Crate-internal focused tests also use this to inject failures between
-    /// individual owners.
+    /// Commits a validated staged candidate generation onto the renderer,
+    /// reconciling any surface resize that happened while validation ran, and
+    /// retiring the replaced generation.
+    pub fn commit_staged_resource_reload<T>(
+        &mut self,
+        mut staged: StagedResourceReload<T>,
+    ) -> Result<T> {
+        match staged.poll_validation() {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                self.discard_staged_resource_reload(staged);
+                bail!("{error}");
+            }
+            None => {
+                self.discard_staged_resource_reload(staged);
+                bail!("cannot commit staged resource reload before GPU validation completes");
+            }
+        }
+        if let Some(Some(graphs)) = staged.candidate.post_effect_graphs.as_mut() {
+            if let Err(error) = graphs.reconcile_staged_surface_size(
+                &self.device,
+                &self.queue,
+                self.config.width,
+                self.config.height,
+            ) {
+                self.retire_reload_checkpoint(staged.candidate);
+                return Err(error)
+                    .context("reconcile staged post-effect graphs to current surface");
+            }
+        }
+        let previous_pack = std::mem::replace(&mut self.pack, staged.candidate.pack);
+        previous_pack.retire(&self.queue);
+        if let Some(pipelines) = staged.candidate.pipelines {
+            self.pipelines = pipelines;
+            self.pipelines
+                .hud_gui
+                .update_gui_extent(&self.queue, self.gui_projection_extent());
+        }
+        self.core_shader_generation = staged.candidate.core_shader_generation;
+        if let Some(post_effect_graphs) = staged.candidate.post_effect_graphs {
+            if let Some(previous_graphs) =
+                std::mem::replace(&mut self.post_effect_graphs, post_effect_graphs)
+            {
+                previous_graphs.retire(&self.queue);
+            }
+        }
+        self.rebuild_chat_lines();
+        self.mark_hud_dirty();
+        self.rebuild_first_person_player_arm_meshes();
+        self.refresh_entity_model_meshes();
+        self.sky.refresh_celestials(
+            &self.device,
+            &mut self.frame_uploads,
+            self.pack.celestial_atlas.as_ref(),
+        );
+        self.restore_cloud_uniform_after_resource_reload();
+        let atlas_reallocations_delta = staged
+            .candidate
+            .counters
+            .atlas_reallocations
+            .saturating_sub(staged.baseline_atlas_reallocations);
+        if atlas_reallocations_delta > 0 {
+            self.counters.atlas_pages = staged.candidate.counters.atlas_pages;
+            self.counters.atlas_width = staged.candidate.counters.atlas_width;
+            self.counters.atlas_height = staged.candidate.counters.atlas_height;
+            self.counters.atlas_reallocations = self
+                .counters
+                .atlas_reallocations
+                .saturating_add(atlas_reallocations_delta);
+        }
+        let crosshair = self
+            .pack
+            .gui_sprites
+            .get("hud/crosshair")
+            .map_or((0, 0), |sprite| (sprite.width, sprite.height));
+        self.counters.hud_crosshair_width = crosshair.0;
+        self.counters.hud_crosshair_height = crosshair.1;
+        self.counters.item_model_resident_bytes = 0;
+        self.counters.map_texture_resident_bytes = 0;
+        self.sync_panorama_resource_counters();
+        Ok(staged.payload)
+    }
+
+    /// Discards an uncommitted staged candidate generation and retires its GPU
+    /// objects while keeping the active validated generation untouched.
+    pub fn discard_staged_resource_reload<T>(
+        &mut self,
+        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
+        mut staged: StagedResourceReload<T>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(future) = staged.pending_validation.take() {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = future.await;
+            });
+        }
+        self.retire_reload_checkpoint(staged.candidate);
+    }
+
+    /// Runs renderer-owned resource updates as one synchronous all-or-nothing
+    /// transaction. Crate-internal focused tests also use this to inject
+    /// failures between individual owners.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn transactional_resource_reload<T>(
         &mut self,
         apply: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
+        let staged = self.stage_resource_reload(apply)?;
+        self.commit_staged_resource_reload(staged)
+    }
+
+    pub(crate) fn stage_resource_reload<T>(
+        &mut self,
+        apply: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<StagedResourceReload<T>> {
+        if let Ok(mut guard) = self.uncaptured_gpu_error.lock() {
+            *guard = None;
+        }
         self.begin_resource_reload()?;
-        match apply(self) {
-            Ok(value) => {
-                if let Some(checkpoint) = self.resource_reload_checkpoint.take() {
-                    checkpoint.pack.retire(&self.queue);
-                    if let Some(Some(previous_graphs)) = checkpoint.post_effect_graphs {
-                        previous_graphs.retire(&self.queue);
-                    }
+        let oom_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let apply_result = apply(self);
+        let validation_future = validation_scope.pop();
+        let oom_future = oom_scope.pop();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let scope_error = {
+            if let Err(poll_err) = self
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .context("wait for resource GPU validation")
+            {
+                Some(poll_err)
+            } else {
+                let validation = pollster::block_on(validation_future);
+                let oom = pollster::block_on(oom_future);
+                if let Some(error) = validation {
+                    Some(anyhow::anyhow!("resource GPU validation failed: {error}"))
+                } else {
+                    oom.map(|error| anyhow::anyhow!("resource GPU allocation failed: {error}"))
                 }
-                self.sync_panorama_resource_counters();
-                Ok(value)
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let scope_error: Option<anyhow::Error> = None;
+
+        let uncaptured_error = self
+            .uncaptured_gpu_error
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        let final_result = match (apply_result, scope_error, uncaptured_error) {
+            (Err(err), _, _) => Err(err),
+            (Ok(_), Some(gpu_error), _) => Err(gpu_error),
+            (Ok(_), None, Some(gpu_error)) => Err(anyhow::anyhow!(
+                "resource GPU validation failed during reload: {gpu_error}"
+            )),
+            (Ok(value), None, None) => Ok(value),
+        };
+        match final_result {
+            Ok(payload) => {
+                let baseline_atlas_reallocations = self
+                    .resource_reload_checkpoint
+                    .as_ref()
+                    .map_or(0, |checkpoint| checkpoint.counters.atlas_reallocations);
+                let candidate = self.detach_staged_reload();
+                #[cfg(not(target_arch = "wasm32"))]
+                let validation = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(()))));
+                #[cfg(target_arch = "wasm32")]
+                let validation = std::sync::Arc::new(std::sync::Mutex::new(None));
+                #[cfg(target_arch = "wasm32")]
+                let pending_validation: Option<PendingWebGpuValidation> =
+                    Some(Box::pin(async move {
+                        let validation = validation_future.await;
+                        let oom = oom_future.await;
+                        if let Some(err) = validation {
+                            Err(format!("WebGPU validation failed: {err}"))
+                        } else if let Some(err) = oom {
+                            Err(format!("WebGPU allocation failed: {err}"))
+                        } else {
+                            Ok(())
+                        }
+                    }));
+                Ok(StagedResourceReload {
+                    candidate,
+                    baseline_atlas_reallocations,
+                    payload,
+                    validation,
+                    #[cfg(target_arch = "wasm32")]
+                    pending_validation,
+                })
             }
             Err(error) => {
+                #[cfg(target_arch = "wasm32")]
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ = validation_future.await;
+                    let _ = oom_future.await;
+                });
                 self.rollback_resource_reload();
                 Err(error)
             }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_resource_reload_with_manual_validation_for_test<T>(
+        &mut self,
+        apply: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<(StagedResourceReload<T>, ValidationSlot)> {
+        let mut staged = self.stage_resource_reload(apply)?;
+        let handle = std::sync::Arc::new(std::sync::Mutex::new(None));
+        staged.validation = std::sync::Arc::clone(&handle);
+        Ok((staged, handle))
+    }
+
+    fn detach_staged_reload(&mut self) -> RendererResourceReloadCheckpoint {
+        let checkpoint = self
+            .resource_reload_checkpoint
+            .take()
+            .expect("staged reload detach without a checkpoint");
+        let candidate_pack = std::mem::replace(&mut self.pack, checkpoint.pack);
+        let candidate_chat_lines =
+            std::mem::replace(&mut self.hud_chat_lines, checkpoint.chat_lines);
+        let candidate_pipelines = checkpoint
+            .pipelines
+            .map(|previous| std::mem::replace(&mut self.pipelines, previous));
+        let candidate_core_shader_generation = std::mem::replace(
+            &mut self.core_shader_generation,
+            checkpoint.core_shader_generation,
+        );
+        let candidate_post_effect_graphs = checkpoint
+            .post_effect_graphs
+            .map(|previous| std::mem::replace(&mut self.post_effect_graphs, previous));
+        let candidate_counters = std::mem::replace(&mut self.counters, checkpoint.counters);
+        self.reconcile_active_surface_extents();
+        self.mark_hud_dirty();
+        self.sync_panorama_resource_counters();
+        self.sky.refresh_celestials(
+            &self.device,
+            &mut self.frame_uploads,
+            self.pack.celestial_atlas.as_ref(),
+        );
+        self.restore_cloud_uniform_after_resource_reload();
+        RendererResourceReloadCheckpoint {
+            pack: candidate_pack,
+            chat_lines: candidate_chat_lines,
+            pipelines: candidate_pipelines,
+            core_shader_generation: candidate_core_shader_generation,
+            post_effect_graphs: candidate_post_effect_graphs,
+            counters: candidate_counters,
+        }
+    }
+
+    fn reconcile_active_surface_extents(&mut self) {
+        self.pipelines
+            .hud_gui
+            .update_gui_extent(&self.queue, self.gui_projection_extent());
+        if let Some(graphs) = self.post_effect_graphs.as_mut() {
+            if let Ok(resize) =
+                graphs.prepare_resize(&self.device, self.config.width, self.config.height)
+            {
+                graphs.apply_resize_with_retire(&self.queue, resize);
+            }
+        }
+    }
+
+    fn retire_reload_checkpoint(&self, checkpoint: RendererResourceReloadCheckpoint) {
+        checkpoint.pack.retire(&self.queue);
+        if let Some(Some(previous_graphs)) = checkpoint.post_effect_graphs {
+            previous_graphs.retire(&self.queue);
         }
     }
 
@@ -173,6 +509,10 @@ impl Renderer {
             .resource_reload_checkpoint
             .take()
             .expect("resource reload rollback without a checkpoint");
+        self.restore_reload_checkpoint(checkpoint);
+    }
+
+    fn restore_reload_checkpoint(&mut self, checkpoint: RendererResourceReloadCheckpoint) {
         let aborted_pack = std::mem::replace(&mut self.pack, checkpoint.pack);
         aborted_pack.retire(&self.queue);
         self.hud_chat_lines = checkpoint.chat_lines;
@@ -188,6 +528,8 @@ impl Renderer {
             }
         }
         self.counters = checkpoint.counters;
+        self.reconcile_active_surface_extents();
+        self.mark_hud_dirty();
         self.sync_panorama_resource_counters();
         self.sky.refresh_celestials(
             &self.device,
@@ -726,6 +1068,147 @@ mod tests {
         assert!(
             marker[1] > 128 && marker[0] < 128 && marker[2] < 128,
             "rollback should restore the old green locator marker/style, got {marker:?}"
+        );
+    }
+
+    #[test]
+    fn staged_reload_keeps_validated_generation_active_across_pending_and_overlapping_failures() {
+        let Some(mut renderer) = Renderer::new_offscreen(32, 32) else {
+            return;
+        };
+        renderer
+            .add_test_gui_sprite("hud/crosshair", 4, 4, &[255, 0, 0, 255].repeat(16))
+            .expect("accepted red crosshair");
+        renderer
+            .upload_screen_effect_underwater_texture(1, 1, &[0, 0, 255, 255])
+            .expect("accepted blue underwater overlay");
+        renderer.set_screen_effect_quads(vec![crate::screen_effects::ScreenEffectQuad {
+            positions: [
+                [-1.0, -1.0, -0.5],
+                [1.0, -1.0, -0.5],
+                [1.0, 1.0, -0.5],
+                [-1.0, 1.0, -0.5],
+            ],
+            uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            color: [1.0; 4],
+            texture: crate::screen_effects::ScreenEffectTexture::Underwater,
+        }]);
+        let baseline = renderer.render_offscreen_frame().expect("baseline frame");
+        let accepted = baseline.pixel(16, 16);
+        let accepted_underwater = baseline.pixel(2, 2);
+        // Red crosshair inverted-blended over blue underwater yields strong red + low green.
+        assert!(
+            accepted[0] > 200 && accepted[1] < 64,
+            "expected crosshair over underwater baseline, got {accepted:?}"
+        );
+        assert!(
+            accepted_underwater[2] > 200
+                && accepted_underwater[0] < 64
+                && accepted_underwater[1] < 64,
+            "expected blue underwater baseline, got {accepted_underwater:?}"
+        );
+
+        // Stage candidate A (yellow underwater + green crosshair) while validation is still pending.
+        let (staged_a, validation_a) = renderer
+            .stage_resource_reload_with_manual_validation_for_test(|renderer| {
+                renderer.upload_screen_effect_underwater_texture(1, 1, &[255, 255, 0, 255])?;
+                renderer.add_test_gui_sprite("hud/crosshair", 4, 4, &[0, 255, 0, 255].repeat(16))
+            })
+            .expect("stage candidate A");
+        // Rendering while A is pending must still draw the last validated red generation.
+        let while_a_pending = renderer
+            .render_offscreen_frame()
+            .expect("frame while A pending");
+        assert_eq!(while_a_pending.pixel(16, 16), accepted);
+        assert_eq!(
+            while_a_pending.pixel(2, 2),
+            accepted_underwater,
+            "staged underwater texture must not leak before commit"
+        );
+
+        // Stage overlapping candidate B (green) while A is still pending.
+        let (staged_b, validation_b) = renderer
+            .stage_resource_reload_with_manual_validation_for_test(|renderer| {
+                renderer.upload_screen_effect_underwater_texture(1, 1, &[0, 255, 0, 255])?;
+                renderer.add_test_gui_sprite("hud/crosshair", 4, 4, &[0, 255, 0, 255].repeat(16))
+            })
+            .expect("stage candidate B");
+
+        // Both candidates fail GPU validation; neither may replace or retire generation 0.
+        *validation_a.lock().unwrap() = Some(Err("simulated WebGPU validation failure A".into()));
+        *validation_b.lock().unwrap() = Some(Err("simulated WebGPU validation failure B".into()));
+        renderer
+            .commit_staged_resource_reload(staged_a)
+            .expect_err("failed candidate A must not commit");
+        renderer
+            .commit_staged_resource_reload(staged_b)
+            .expect_err("failed candidate B must not commit");
+
+        let after_both_failed = renderer
+            .render_offscreen_frame()
+            .expect("frame after overlapping failures");
+        assert_eq!(
+            after_both_failed.pixel(16, 16),
+            accepted,
+            "overlapping failed staged reloads must preserve the last validated generation"
+        );
+        assert_eq!(
+            after_both_failed.pixel(2, 2),
+            accepted_underwater,
+            "rejected staged reloads must preserve the last validated underwater texture"
+        );
+    }
+
+    #[test]
+    fn staged_reload_reconciles_surface_resize_on_commit() {
+        let Some(mut renderer) = Renderer::new_offscreen(32, 32) else {
+            return;
+        };
+        let (staged, validation) = renderer
+            .stage_resource_reload_with_manual_validation_for_test(|renderer| {
+                // Build a candidate CorePipelines at the old 32x32 extent so commit must
+                // reconcile its GUI projection buffer to the resized 64x48 extent.
+                let next_pipelines = crate::renderer::CorePipelines::new(
+                    &renderer.core_pipeline_layouts(),
+                    crate::renderer::SelectedCoreShaders::default(),
+                )?;
+                let previous = std::mem::replace(&mut renderer.pipelines, next_pipelines);
+                if let Some(checkpoint) = renderer.resource_reload_checkpoint.as_mut() {
+                    checkpoint.pipelines.get_or_insert(previous);
+                }
+                renderer.add_test_gui_sprite("hud/crosshair", 4, 4, &[0, 255, 0, 255].repeat(16))
+            })
+            .expect("stage green crosshair and pipelines at 32x32");
+
+        // Resize the renderer and GUI viewport while candidate validation is pending.
+        let resized = winit::dpi::PhysicalSize::new(64, 48);
+        renderer
+            .resize(resized)
+            .expect("resize while staged reload is pending");
+        renderer.set_gui_viewport(resized, 1);
+        assert_eq!(renderer.counters().width, 64);
+        assert_eq!(renderer.counters().height, 48);
+        assert_eq!(renderer.counters().surface_resizes, 1);
+
+        // Once validation succeeds, commit must preserve resized dimensions & GUI projection.
+        *validation.lock().unwrap() = Some(Ok(()));
+        renderer
+            .commit_staged_resource_reload(staged)
+            .expect("commit validated candidate after resize");
+        assert_eq!(renderer.counters().width, 64);
+        assert_eq!(renderer.counters().height, 48);
+        assert_eq!(renderer.counters().surface_resizes, 1);
+
+        let device = renderer.device.clone();
+        let frame = crate::post_effect_graph::capture_gpu_errors(&device, || {
+            renderer.render_offscreen_frame()
+        })
+        .expect("resized frame after staged commit must render cleanly");
+        assert_eq!((frame.width, frame.height), (64, 48));
+        let center = frame.pixel(32, 24);
+        assert!(
+            center[1] > 128 && center[0] < 128 && center[2] < 128,
+            "committed crosshair must center at the resized 64x48 extent, got {center:?}"
         );
     }
 

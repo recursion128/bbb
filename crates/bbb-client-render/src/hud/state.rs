@@ -763,7 +763,7 @@ impl Renderer {
         );
     }
 
-    pub(super) fn rebuild_chat_lines(&mut self) -> Vec<usize> {
+    pub(crate) fn rebuild_chat_lines(&mut self) -> Vec<usize> {
         let (lines, message_lines) = hud_wrap_chat_message_lines(
             &self.hud_chat_messages,
             &self.pack.hud_font_book,

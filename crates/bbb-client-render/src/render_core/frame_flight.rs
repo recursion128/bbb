@@ -5,7 +5,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use bbb_client_clock::Instant;
 
 use crate::render_core::counters::RendererCounters;
@@ -129,11 +129,55 @@ impl TerrainCommandFinisher {
     }
 }
 
+pub type SurfaceFactory = Box<dyn FnMut(&wgpu::Instance) -> Result<wgpu::Surface<'static>>>;
+
+/// Window swapchain paired with the instance and handle factory required to
+/// recreate the surface after `wgpu::CurrentSurfaceTexture::Lost`.
+pub struct WindowRenderSurface {
+    surface: Option<wgpu::Surface<'static>>,
+    instance: wgpu::Instance,
+    create_surface: SurfaceFactory,
+}
+
+impl WindowRenderSurface {
+    pub fn new(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        create_surface: SurfaceFactory,
+    ) -> Self {
+        Self {
+            surface: Some(surface),
+            instance,
+            create_surface,
+        }
+    }
+
+    fn configure(&mut self, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+        if let Some(surface) = self.surface.as_ref() {
+            surface.configure(device, config);
+        }
+    }
+
+    fn recreate_and_configure(
+        &mut self,
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> Result<()> {
+        // Release the lost swapchain before attaching a fresh surface to the same handle.
+        self.surface = None;
+        let surface =
+            (self.create_surface)(&self.instance).context("recreate lost render surface")?;
+        surface.configure(device, config);
+        self.surface = Some(surface);
+        Ok(())
+    }
+}
+
 /// Where `render()` sends the frame's color output. Production always draws
 /// into the window swapchain; whole-frame readback tests swap in a plain
 /// offscreen texture so the full frame-step sequence runs without a window.
 pub enum RenderSurface {
-    Window(wgpu::Surface<'static>),
+    Window(WindowRenderSurface),
     Offscreen(std::sync::Arc<wgpu::Texture>),
 }
 
@@ -148,29 +192,32 @@ impl RenderSurface {
         let acquired = match injected_fault {
             Some(status) => InjectedOrAcquiredSurface::Status(status),
             None => match self {
-                Self::Window(surface) => match surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(frame) => {
-                        InjectedOrAcquiredSurface::Frame(FrameTarget::Surface(frame))
-                    }
-                    wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                        drop(frame);
-                        InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Suboptimal)
-                    }
-                    wgpu::CurrentSurfaceTexture::Timeout => {
-                        InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Timeout)
-                    }
-                    wgpu::CurrentSurfaceTexture::Occluded => {
-                        InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Occluded)
-                    }
-                    wgpu::CurrentSurfaceTexture::Outdated => {
-                        InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Outdated)
-                    }
-                    wgpu::CurrentSurfaceTexture::Lost => {
-                        InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Lost)
-                    }
-                    wgpu::CurrentSurfaceTexture::Validation => {
-                        InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Validation)
-                    }
+                Self::Window(window_surface) => match window_surface.surface.as_ref() {
+                    Some(surface) => match surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(frame) => {
+                            InjectedOrAcquiredSurface::Frame(FrameTarget::Surface(frame))
+                        }
+                        wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                            drop(frame);
+                            InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Suboptimal)
+                        }
+                        wgpu::CurrentSurfaceTexture::Timeout => {
+                            InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Timeout)
+                        }
+                        wgpu::CurrentSurfaceTexture::Occluded => {
+                            InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Occluded)
+                        }
+                        wgpu::CurrentSurfaceTexture::Outdated => {
+                            InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Outdated)
+                        }
+                        wgpu::CurrentSurfaceTexture::Lost => {
+                            InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Lost)
+                        }
+                        wgpu::CurrentSurfaceTexture::Validation => {
+                            InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Validation)
+                        }
+                    },
+                    None => InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Lost),
                 },
                 Self::Offscreen(texture) => {
                     InjectedOrAcquiredSurface::Frame(FrameTarget::Offscreen(texture.clone()))
@@ -184,7 +231,7 @@ impl RenderSurface {
                 counters.surface_reconfigurations =
                     counters.surface_reconfigurations.saturating_add(1);
                 counters.surface_frames_skipped = counters.surface_frames_skipped.saturating_add(1);
-                self.configure(device, config);
+                self.recreate_and_configure(device, config)?;
                 Ok(None)
             }
             InjectedOrAcquiredSurface::Status(wgpu::SurfaceStatus::Outdated) => {
@@ -222,7 +269,7 @@ impl RenderSurface {
 
     pub fn configure(&mut self, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
         match self {
-            Self::Window(surface) => surface.configure(device, config),
+            Self::Window(window_surface) => window_surface.configure(device, config),
             Self::Offscreen(texture) => {
                 *texture = std::sync::Arc::new(device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("bbb-offscreen-frame-target"),
@@ -238,6 +285,20 @@ impl RenderSurface {
                     usage: config.usage,
                     view_formats: &[],
                 }));
+            }
+        }
+    }
+
+    fn recreate_and_configure(
+        &mut self,
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> Result<()> {
+        match self {
+            Self::Window(window_surface) => window_surface.recreate_and_configure(device, config),
+            Self::Offscreen(_) => {
+                self.configure(device, config);
+                Ok(())
             }
         }
     }
@@ -383,5 +444,63 @@ mod tests {
         assert!(disconnected.requests.is_none());
         assert!(disconnected.warned_worker_closed);
         assert!(disconnected.complete().is_none());
+    }
+
+    #[test]
+    fn lost_window_surface_invokes_factory_instead_of_only_reconfiguring() {
+        let Some(renderer) = crate::Renderer::new_offscreen(16, 16) else {
+            return;
+        };
+        let recreate_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let recreate_calls_in_factory = std::sync::Arc::clone(&recreate_calls);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::renderer::renderer_instance_backends(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let mut surface = RenderSurface::Window(WindowRenderSurface {
+            surface: None,
+            instance,
+            create_surface: Box::new(move |_| {
+                recreate_calls_in_factory.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(anyhow!("simulated surface creation failure"))
+            }),
+        });
+        let mut counters = RendererCounters::default();
+
+        // Outdated only reconfigures without calling the surface factory.
+        assert!(surface
+            .acquire_frame(
+                &renderer.device,
+                &renderer.config,
+                &mut counters,
+                Some(wgpu::SurfaceStatus::Outdated),
+            )
+            .expect("outdated skips frame")
+            .is_none());
+        assert_eq!(recreate_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(counters.surface_outdated, 1);
+
+        // Lost drops the swapchain and invokes the surface factory.
+        let error = surface
+            .acquire_frame(
+                &renderer.device,
+                &renderer.config,
+                &mut counters,
+                Some(wgpu::SurfaceStatus::Lost),
+            )
+            .err()
+            .expect("failed surface recreation should propagate");
+        assert!(format!("{error:#}").contains("recreate lost render surface"));
+        assert_eq!(recreate_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(counters.surface_lost, 1);
+
+        // Without an active surface handle, normal acquisition retries recreation.
+        let error = surface
+            .acquire_frame(&renderer.device, &renderer.config, &mut counters, None)
+            .err()
+            .expect("missing surface retries factory");
+        assert!(format!("{error:#}").contains("recreate lost render surface"));
+        assert_eq!(recreate_calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(counters.surface_lost, 2);
     }
 }

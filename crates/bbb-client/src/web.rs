@@ -933,13 +933,13 @@ async fn run_web_client_inner() -> Result<()> {
                 .with_title("bbb-client")
                 .with_canvas(Some(canvas.clone()))
                 .with_prevent_default(false);
-            let window = match target.create_window(attributes) {
+            let window = Arc::new(match target.create_window(attributes) {
                 Ok(window) => window,
                 Err(err) => {
                     set_dom_status(&format!("Failed to create canvas window: {err}"), true);
                     return;
                 }
-            };
+            });
             window.set_ime_allowed(false);
 
             ime::install_web_ime_bridge(
@@ -1092,7 +1092,7 @@ async fn run_web_client_inner() -> Result<()> {
                 let client_locale = args.client_locale.clone();
                 let gpu_init_fut =
                     bbb_client_render::Renderer::new_with_vsync_and_terrain_filtering_for_fabulous(
-                        &window,
+                        Arc::clone(&window),
                         args.client_vsync,
                         args.terrain_texture_filtering.into(),
                         args.fabulous_texture_filtering,
@@ -1330,6 +1330,54 @@ async fn run_web_client_inner() -> Result<()> {
 
                 set_dom_status("Uploading GPU atlases...", false);
                 yield_to_browser_paint(&browser_window).await;
+                // Validate startup shader overrides asynchronously via WebGPU error scopes before
+                // uploading startup atlases, so a shader failure falls back to embedded shaders
+                // without discarding atlases uploaded afterward.
+                if let Some(roots) = pack_roots.as_ref() {
+                    match crate::resource_reload::prepare_native_shader_resources(roots)
+                        .map(|resources| resources.renderer_projection())
+                        .and_then(|resources| {
+                            renderer.stage_shader_resource_reload(&resources, true, |_| Ok(()))
+                        }) {
+                        Ok(mut staged) => {
+                            let validation = staged.wait_validation_async().await;
+                            let current_size = window.inner_size();
+                            if current_size.width > 0
+                                && current_size.height > 0
+                                && current_size != renderer.physical_surface_size()
+                            {
+                                if let Err(err) = renderer.resize(current_size) {
+                                    renderer.discard_staged_resource_reload(staged);
+                                    set_dom_status(
+                                        &format!("WebGPU surface resize failed: {err:#}"),
+                                        true,
+                                    );
+                                    return;
+                                }
+                            }
+                            if let Err(error) = validation {
+                                renderer.discard_staged_resource_reload(staged);
+                                tracing::warn!(
+                                    %error,
+                                    "continuing with embedded shaders after startup WebGPU validation failure"
+                                );
+                            } else if let Err(error) =
+                                renderer.commit_staged_resource_reload(staged)
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "continuing with embedded shaders after startup shader commit failure"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "continuing with embedded shaders after startup load failure"
+                            );
+                        }
+                    }
+                }
                 let uploaded_gpu = match session_shared::configure_and_upload_initial_gpu_assets(
                     &mut renderer,
                     &args,
@@ -1426,6 +1474,8 @@ async fn run_web_client_inner() -> Result<()> {
                     loop_wake,
                     web_control_tunnel,
                     pending_resource_reload: None,
+                    queued_prepared_reloads: std::collections::VecDeque::new(),
+                    pending_gpu_reload: None,
                 };
 
                 *handler_slot.borrow_mut() = Some(Box::new(
@@ -1456,6 +1506,48 @@ struct WebEventLoopHooks {
     pending_resource_reload: Option<
         crate::terrain_upload::wasm_dispatch::LockFreeReceiver<PreparedServerResourcePackReload>,
     >,
+    queued_prepared_reloads: std::collections::VecDeque<PreparedServerResourcePackReload>,
+    pending_gpu_reload: Option<crate::resource_reload::StagedServerResourcePackReload>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WebEventLoopHooks {
+    fn stage_or_queue_prepared_reload(
+        &mut self,
+        ctx: &mut SessionEventLoopContext,
+        prepared: PreparedServerResourcePackReload,
+        commands: &mut Vec<SimulationCommand>,
+        queued: &mut u64,
+    ) {
+        if self.pending_gpu_reload.is_some() {
+            self.queued_prepared_reloads.push_back(prepared);
+            return;
+        }
+        match ctx.stage_prepared_reload(prepared) {
+            Ok(mut staged) => {
+                let wake = Arc::clone(&self.loop_wake);
+                staged.spawn_validation(move || wake.wake());
+                self.pending_gpu_reload = Some(staged);
+            }
+            Err(ack_commands) => {
+                commands.extend(ack_commands);
+                *queued += 2;
+            }
+        }
+    }
+
+    fn enqueue_prepared_reload(
+        &mut self,
+        ctx: &mut SessionEventLoopContext,
+        prepared: PreparedServerResourcePackReload,
+    ) {
+        let mut commands = Vec::new();
+        let mut queued = 0;
+        self.stage_or_queue_prepared_reload(ctx, prepared, &mut commands, &mut queued);
+        for command in commands {
+            ctx.command_queue.push(command);
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1631,14 +1723,29 @@ impl PlatformEventLoopHooks for WebEventLoopHooks {
                 }
             }
         }
+        if self
+            .pending_gpu_reload
+            .as_ref()
+            .is_some_and(|staged| staged.poll_validation().is_some())
+        {
+            if let Some(staged) = self.pending_gpu_reload.take() {
+                commands.extend(ctx.finish_staged_reload(staged));
+                *queued += 2;
+            }
+        }
+        while self.pending_gpu_reload.is_none() {
+            let Some(next) = self.queued_prepared_reloads.pop_front() else {
+                break;
+            };
+            self.stage_or_queue_prepared_reload(ctx, next, commands, queued);
+        }
         if let Some(prepared) = self
             .pending_resource_reload
             .as_mut()
             .and_then(|rx| rx.try_recv().ok())
         {
             self.pending_resource_reload = None;
-            commands.extend(ctx.commit_prepared_reload(prepared));
-            *queued += 2;
+            self.stage_or_queue_prepared_reload(ctx, prepared, commands, queued);
         }
         if POINTER_LOCK_ACQUIRED.with(|c| c.replace(false)) && dom_has_pointer_lock() {
             if !web_screen_is_open(&ctx.core.input) {
@@ -1759,7 +1866,18 @@ impl PlatformEventLoopHooks for WebEventLoopHooks {
             });
         let synchronous = bbb_client_clock::is_virtual() && !needs_locale_fetch;
         if synchronous && !reload.request.local_pack_change {
-            ctx.apply_virtual_clock_reload(reload);
+            let prepared = prepare_server_resource_pack_reload(
+                reload,
+                ctx.base_pack_roots.clone(),
+                ctx.pack_roots.clone(),
+                ctx.audio_runtime.is_some(),
+                ctx.client_locale.clone(),
+                ctx.font_options,
+                ctx.renderer.max_texture_dimension_2d(),
+                ctx.client_particle_status,
+                ctx.args.username.clone(),
+            );
+            self.enqueue_prepared_reload(ctx, prepared);
             return;
         }
         let base = if reload.request.local_pack_change {
@@ -1796,9 +1914,7 @@ impl PlatformEventLoopHooks for WebEventLoopHooks {
             }
         };
         if synchronous {
-            for command in ctx.commit_prepared_reload(prepare()) {
-                ctx.command_queue.push(command);
-            }
+            self.enqueue_prepared_reload(ctx, prepare());
             return;
         }
         let (tx, rx) = crate::terrain_upload::wasm_dispatch::lock_free_channel();

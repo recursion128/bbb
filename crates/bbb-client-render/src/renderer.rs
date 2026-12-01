@@ -287,7 +287,6 @@ pub struct Renderer {
     pub(super) screen_effect_projection: Option<(f32, f32)>,
     pub(super) screen_effect_vertices: FrameDataBuffer,
     pub(super) screen_effect_batches: Vec<crate::screen_effects::ScreenEffectDrawBatch>,
-    pub(super) screen_effect_underwater: Option<crate::screen_effects::ScreenEffectUnderwaterGpu>,
     pub(super) hud_white_pixel: HudSpriteGpu,
     #[cfg(test)]
     pub(super) test_gui_sprite_images: Vec<bbb_client_assets::SpriteImage>,
@@ -437,6 +436,8 @@ pub struct Renderer {
     pub(super) particle_frame: crate::particles::ParticleFrame,
     pub(super) resource_reload_checkpoint:
         Option<crate::resource_reload::RendererResourceReloadCheckpoint>,
+    pub(super) device_lost_error: Arc<std::sync::Mutex<Option<String>>>,
+    pub(super) uncaptured_gpu_error: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 static FORCE_SOFTWARE_ADAPTER: std::sync::atomic::AtomicBool =
@@ -557,11 +558,11 @@ fn choose_present_mode(
 }
 
 impl Renderer {
-    pub async fn new(window: &Window) -> Result<Self> {
+    pub async fn new(window: Arc<Window>) -> Result<Self> {
         Self::new_with_vsync(window, true).await
     }
 
-    pub async fn new_with_vsync(window: &Window, vsync_enabled: bool) -> Result<Self> {
+    pub async fn new_with_vsync(window: Arc<Window>, vsync_enabled: bool) -> Result<Self> {
         Self::new_with_vsync_and_terrain_filtering(
             window,
             vsync_enabled,
@@ -571,7 +572,7 @@ impl Renderer {
     }
 
     pub async fn new_with_vsync_and_terrain_filtering(
-        window: &Window,
+        window: Arc<Window>,
         vsync_enabled: bool,
         terrain_texture_filtering: TerrainTextureFiltering,
     ) -> Result<Self> {
@@ -585,7 +586,7 @@ impl Renderer {
     }
 
     pub async fn new_with_vsync_and_terrain_filtering_for_fabulous(
-        window: &Window,
+        window: Arc<Window>,
         vsync_enabled: bool,
         terrain_texture_filtering: TerrainTextureFiltering,
         fabulous_auto: bool,
@@ -593,19 +594,27 @@ impl Renderer {
         let size = window.inner_size();
         let instance = renderer_instance();
         #[cfg(target_arch = "wasm32")]
-        let surface = {
+        let mut create_surface: crate::frame_flight::SurfaceFactory = {
             use winit::platform::web::WindowExtWebSys as _;
             let canvas = window
                 .canvas()
                 .ok_or_else(|| anyhow!("web window has no HTMLCanvasElement"))?;
-            instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas))?
+            Box::new(move |instance| {
+                instance
+                    .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+                    .map_err(Into::into)
+            })
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_display_and_window(
-                window, window,
-            )?)?
+        let mut create_surface: crate::frame_flight::SurfaceFactory = {
+            let window = Arc::clone(&window);
+            Box::new(move |instance| {
+                instance
+                    .create_surface(Arc::clone(&window))
+                    .map_err(Into::into)
+            })
         };
+        let surface = create_surface(&instance)?;
         let software_adapter = force_software_adapter();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -693,7 +702,11 @@ impl Renderer {
         surface.configure(&device, &config);
         let present_modes = caps.present_modes;
         let mut renderer = Self::with_gpu(
-            RenderSurface::Window(surface),
+            RenderSurface::Window(crate::frame_flight::WindowRenderSurface::new(
+                instance,
+                surface,
+                create_surface,
+            )),
             device,
             queue,
             config,
@@ -726,11 +739,34 @@ impl Renderer {
         {
             crate::frame_buffers::set_wasm_queue(&queue);
         }
-        // Log uncaptured device validation errors instead of tripping wgpu's default
-        // native abort/panic hook so pack validation or unexpected GPU states degrade cleanly.
-        device.on_uncaptured_error(std::sync::Arc::new(|error: wgpu::Error| {
+        // Log and record uncaptured device validation errors instead of tripping wgpu's default
+        // native abort/panic hook so reload transactions can fail closed and roll back cleanly.
+        let uncaptured_gpu_error = Arc::new(std::sync::Mutex::new(None));
+        let uncaptured_slot = Arc::clone(&uncaptured_gpu_error);
+        device.on_uncaptured_error(std::sync::Arc::new(move |error: wgpu::Error| {
             tracing::error!(%error, "wgpu uncaptured device error");
+            if let Ok(mut guard) = uncaptured_slot.lock() {
+                if guard.is_none() {
+                    *guard = Some(error.to_string());
+                }
+            }
         }));
+        let device_lost_error = Arc::new(std::sync::Mutex::new(None));
+        let device_lost_slot = Arc::clone(&device_lost_error);
+        device.set_device_lost_callback(move |reason, message| {
+            if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                tracing::error!(?reason, %message, "wgpu GPU device lost");
+                if let Ok(mut guard) = device_lost_slot.lock() {
+                    if guard.is_none() {
+                        *guard = Some(if message.is_empty() {
+                            format!("{reason:?}")
+                        } else {
+                            message
+                        });
+                    }
+                }
+            }
+        });
         let format = config.format;
         let terrain_bind_group_layout = create_terrain_bind_group_layout(&device);
         let lightmap_bind_group_layout = create_lightmap_bind_group_layout(&device);
@@ -982,7 +1018,6 @@ impl Renderer {
             screen_effect_projection: None,
             screen_effect_vertices: FrameDataBuffer::vertex("bbb-screen-effect-vertices"),
             screen_effect_batches: Vec::new(),
-            screen_effect_underwater: None,
             hud_white_pixel,
             #[cfg(test)]
             test_gui_sprite_images: Vec::new(),
@@ -1118,6 +1153,8 @@ impl Renderer {
             lod_fog_end: 0.0,
             particle_frame: Default::default(),
             resource_reload_checkpoint: None,
+            device_lost_error,
+            uncaptured_gpu_error,
         })
     }
 

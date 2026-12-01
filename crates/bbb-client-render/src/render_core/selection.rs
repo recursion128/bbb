@@ -764,6 +764,71 @@ mod tests {
     }
 
     #[test]
+    fn chunk_border_always_on_top_renders_without_depth_mismatch_validation_error() {
+        let Some(mut renderer) = crate::Renderer::new_offscreen(32, 32) else {
+            return;
+        };
+        renderer.set_clear_color(crate::ClearColor {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        });
+        renderer.set_camera_pose(Some(crate::CameraPose {
+            position: [0.5, 0.5, -2.0],
+            eye_height: 0.0,
+            y_rot: 0.0,
+            x_rot: 0.0,
+        }));
+        renderer.set_chunk_border_outline(Some(SelectionOutline::from_colored_boxes_and_lines(
+            [
+                SelectionColoredBox {
+                    min: [0.0, 0.0, 0.0],
+                    max: [1.0, 1.0, 1.0],
+                    color: [0.0, 0.0, 1.0, 1.0],
+                    line_width: 4.0,
+                    always_on_top: false,
+                },
+                SelectionColoredBox {
+                    min: [0.1, 0.1, 0.0],
+                    max: [0.9, 0.9, 1.0],
+                    color: [1.0, 0.0, 0.0, 1.0],
+                    line_width: 4.0,
+                    always_on_top: true,
+                },
+            ],
+            std::iter::empty::<SelectionLine>(),
+        )));
+
+        for route in [
+            crate::LevelFrameRoute::Regular,
+            crate::LevelFrameRoute::ImprovedTransparency,
+        ] {
+            renderer.set_level_frame_route(route);
+            let device = renderer.device.clone();
+            let frame = crate::post_effect_graph::capture_gpu_errors(&device, || {
+                renderer.render_offscreen_frame()
+            })
+            .expect("chunk border always-on-top pass must pass wgpu depth-stencil validation");
+            assert!(
+                renderer.counters().chunk_border_draw_calls >= 2,
+                "expected both depth-tested and always-on-top chunk border draws on {route:?}, got {}",
+                renderer.counters().chunk_border_draw_calls
+            );
+            let has_red = frame
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[0] > 180 && px[1] < 40 && px[2] < 40);
+            assert!(
+                has_red,
+                "always-on-top red chunk border outline must be visible on {route:?}"
+            );
+        }
+    }
+
+    #[test]
     fn selection_outline_vertices_emit_expanded_box_edges() {
         let vertices = selection_outline_vertices(&SelectionOutline::from_box(
             [1.0, 2.0, 3.0],

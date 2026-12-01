@@ -40,6 +40,10 @@ pub struct PostEffectDepthCopies {
 }
 
 impl PostEffectDepthCopies {
+    pub(crate) fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Result<Self> {
         capture_gpu_errors(device, || {
             let bind_group_layout =
@@ -154,43 +158,65 @@ impl PostEffectDepthCopies {
         sources: [&wgpu::TextureView; DEPTH_COPY_COUNT],
     ) -> u64 {
         for (surface, source) in self.surfaces.iter().zip(sources) {
-            let mut cached = surface.cached_bind_group.borrow_mut();
-            let cache_hit = cached
-                .as_ref()
-                .is_some_and(|(cached_source, _)| cached_source == source);
-            if !cache_hit {
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("bbb-post-effect-depth-copy-bind-group"),
-                    layout: &self.bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(source),
-                    }],
-                });
-                *cached = Some((source.clone(), bind_group));
-            }
-            let bind_group = &cached.as_ref().expect("depth-copy bind group populated").1;
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bbb-post-effect-depth-copy-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &surface.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            self.encode_surface(device, encoder, surface, source);
         }
         DEPTH_COPY_COUNT as u64
+    }
+
+    pub fn encode_slot(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        slot: usize,
+        source: &wgpu::TextureView,
+    ) -> &wgpu::TextureView {
+        let surface = &self.surfaces[slot];
+        self.encode_surface(device, encoder, surface, source);
+        &surface.view
+    }
+
+    fn encode_surface(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: &DepthCopySurface,
+        source: &wgpu::TextureView,
+    ) {
+        let mut cached = surface.cached_bind_group.borrow_mut();
+        let cache_hit = cached
+            .as_ref()
+            .is_some_and(|(cached_source, _)| cached_source == source);
+        if !cache_hit {
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bbb-post-effect-depth-copy-bind-group"),
+                layout: &self.bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                }],
+            });
+            *cached = Some((source.clone(), bind_group));
+        }
+        let bind_group = &cached.as_ref().expect("depth-copy bind group populated").1;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bbb-post-effect-depth-copy-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &surface.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     pub fn views(&self) -> [&wgpu::TextureView; DEPTH_COPY_COUNT] {

@@ -243,6 +243,7 @@ pub use crate::renderer::{
     TerrainTextureFiltering, NAGA_VERSION, WGPU_CORE_VERSION, WGPU_HAL_VERSION,
     WGPU_METAL_FENCE_STRATEGY, WGPU_METAL_FENCE_UPSTREAM_COMMIT, WGPU_TYPES_VERSION, WGPU_VERSION,
 };
+pub use crate::resource_reload::StagedResourceReload;
 pub use crate::scene::lod_terrain::LodTerrainVertex;
 pub use crate::screen_blur::{
     VANILLA_DEFAULT_MENU_BACKGROUND_BLURRINESS, VANILLA_MAX_MENU_BACKGROUND_BLURRINESS,

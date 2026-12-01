@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::ActiveEventLoop, window::Fullscreen};
@@ -363,7 +363,7 @@ fn run_client(mut args: startup::Args) -> Result<()> {
         #[cfg(not(target_os = "macos"))]
         let initial_fullscreen = None;
         let fullscreen_applied_at_creation = initial_fullscreen.is_some();
-        let window = build_window(target, &window_config, initial_fullscreen)?;
+        let window = Arc::new(build_window(target, &window_config, initial_fullscreen)?);
         let window_backend = window_icon::NativeWindowBackend::detect(&window)?;
         let window_size = window.inner_size();
         let window_platform = window_backend.platform_identity(std::env::consts::OS);
@@ -406,7 +406,7 @@ fn run_client(mut args: startup::Args) -> Result<()> {
 
         let mut renderer = pollster::block_on(
             bbb_client_render::Renderer::new_with_vsync_and_terrain_filtering_for_fabulous(
-                &window,
+                Arc::clone(&window),
                 args.client_vsync,
                 args.terrain_texture_filtering.into(),
                 args.fabulous_texture_filtering,

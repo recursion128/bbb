@@ -172,6 +172,118 @@ impl PostEffectGraphGeneration {
         self.graphs.contains_key(graph_id)
     }
 
+    pub(crate) fn uses_target(&self, graph_id: &str, target_id: &str) -> bool {
+        self.graphs.get(graph_id).is_some_and(|graph| {
+            !graph.target_specs.contains_key(target_id)
+                && graph.passes.iter().any(|pass| {
+                    pass.output == target_id
+                        || pass.inputs.iter().any(|input| {
+                            matches!(
+                                input,
+                                PostEffectInput::Target { target, .. } if target == target_id
+                            )
+                        })
+                })
+        })
+    }
+
+    pub(crate) fn samples_target_depth(&self, graph_id: &str, target_id: &str) -> bool {
+        self.graphs.get(graph_id).is_some_and(|graph| {
+            !graph.target_specs.contains_key(target_id)
+                && graph.passes.iter().any(|pass| {
+                    pass.inputs.iter().any(|input| {
+                        matches!(
+                            input,
+                            PostEffectInput::Target {
+                                target,
+                                use_depth_buffer: true,
+                                ..
+                            } if target == target_id
+                        )
+                    })
+                })
+        })
+    }
+
+    pub(crate) fn validate_external_targets(
+        &self,
+        graph_id: &str,
+        allowed_external: &[(&str, bool)],
+    ) -> Result<()> {
+        let graph = self
+            .graphs
+            .get(graph_id)
+            .with_context(|| format!("missing compiled post-effect graph {graph_id}"))?;
+        for (index, pass) in graph.passes.iter().enumerate() {
+            for input in &pass.inputs {
+                match input {
+                    PostEffectInput::Texture { location, .. } => {
+                        if !self.textures.contains_key(location) {
+                            bail!(
+                                "post-effect graph {graph_id} pass {index} references missing texture {location}"
+                            );
+                        }
+                    }
+                    PostEffectInput::Target {
+                        target,
+                        use_depth_buffer,
+                        ..
+                    } => {
+                        if let Some((_, needs_depth)) = graph.target_specs.get(target) {
+                            if *use_depth_buffer && !*needs_depth {
+                                bail!(
+                                    "post-effect graph {graph_id} pass {index} internal target {target} has no depth sample surface"
+                                );
+                            }
+                            continue;
+                        }
+                        let Some((_, has_depth)) =
+                            allowed_external.iter().find(|(id, _)| *id == target)
+                        else {
+                            bail!(
+                                "post-effect graph {graph_id} pass {index} external target {target} is not allowed"
+                            );
+                        };
+                        if *use_depth_buffer && !*has_depth {
+                            bail!(
+                                "post-effect graph {graph_id} pass {index} external target {target} has no depth sample surface"
+                            );
+                        }
+                    }
+                }
+            }
+            if !graph.target_specs.contains_key(&pass.output)
+                && !allowed_external.iter().any(|(id, _)| *id == pass.output)
+            {
+                bail!(
+                    "post-effect graph {graph_id} pass {index} external output target {} is not allowed",
+                    pass.output
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_staged_surface_size(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let screen_size = [width.max(1), height.max(1)];
+        for graph in self.graphs.values() {
+            graph.validate_specs_budget(device, self.format, screen_size, "resize")?;
+        }
+        if screen_size != self.screen_size {
+            for graph in self.graphs.values_mut() {
+                graph.invalidate_mismatched_targets(queue, screen_size);
+            }
+            self.screen_size = screen_size;
+        }
+        Ok(())
+    }
+
     pub fn prepare_resize(
         &self,
         device: &wgpu::Device,
@@ -499,6 +611,51 @@ impl CompiledGraph {
         Ok(())
     }
 
+    fn validate_specs_budget(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        screen_size: [u32; 2],
+        phase: &'static str,
+    ) -> Result<()> {
+        Self::validate_target_budget(
+            device,
+            format,
+            screen_size,
+            self.target_specs
+                .iter()
+                .map(|(id, (descriptor, needs_depth))| {
+                    (phase, id.as_str(), descriptor, *needs_depth)
+                }),
+        )
+    }
+
+    fn invalidate_mismatched_targets(&mut self, queue: &wgpu::Queue, screen_size: [u32; 2]) {
+        let needs_invalidation = self.targets.get_mut().as_ref().is_some_and(|targets| {
+            targets
+                .values()
+                .any(|target| target.size != target_size(&target.descriptor, screen_size))
+        });
+        if !needs_invalidation {
+            return;
+        }
+        if let Some(previous) = self.targets.get_mut().take() {
+            let mut retired = Vec::new();
+            for target in previous.into_values() {
+                retired.push(target._color);
+                if let Some(depth) = target._depth_sample {
+                    retired.push(depth);
+                }
+            }
+            if !retired.is_empty() {
+                crate::frame_buffers::retire_gpu_textures(queue, retired);
+            }
+        }
+        for pass in &mut self.passes {
+            *pass.cached_bind_group.get_mut() = None;
+        }
+    }
+
     fn prepare_resize(
         &self,
         device: &wgpu::Device,
@@ -509,19 +666,7 @@ impl CompiledGraph {
         let Some(targets) = targets.as_ref() else {
             return Ok(BTreeMap::new());
         };
-        Self::validate_target_budget(
-            device,
-            format,
-            screen_size,
-            targets.iter().map(|(id, target)| {
-                (
-                    "resize",
-                    id.as_str(),
-                    &target.descriptor,
-                    target._depth_sample.is_some(),
-                )
-            }),
-        )?;
+        self.validate_specs_budget(device, format, screen_size, "resize")?;
         targets
             .iter()
             .filter(|(_, target)| target.size != target_size(&target.descriptor, screen_size))
@@ -905,6 +1050,7 @@ impl CompiledPass {
             uniform_blocks: uniform_block_bindings,
         };
         let adapted = adapt_pass_shaders(pass, &vertex.source, &fragment.source, &shader_bindings)?;
+        validate_pass_device_limits(device, &layout_entries, &uniform_data)?;
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bbb-post-effect-pass-bind-group-layout"),
@@ -1192,6 +1338,18 @@ fn create_static_texture(
     queue: &wgpu::Queue,
     image: &PostEffectTextureImage,
 ) -> Result<CompiledTexture> {
+    let max_dim = device.limits().max_texture_dimension_2d;
+    if image.size[0] == 0
+        || image.size[1] == 0
+        || image.size[0] > max_dim
+        || image.size[1] > max_dim
+    {
+        bail!(
+            "post-effect texture dimensions {}x{} exceed device limit {max_dim}",
+            image.size[0],
+            image.size[1]
+        );
+    }
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("bbb-post-effect-static-texture"),
         size: wgpu::Extent3d {
@@ -1342,6 +1500,81 @@ fn take_binding(next: &mut u32) -> Result<u32> {
     Ok(binding)
 }
 
+fn validate_pass_device_limits(
+    device: &wgpu::Device,
+    layout_entries: &[wgpu::BindGroupLayoutEntry],
+    uniform_data: &[(u32, Vec<u8>)],
+) -> Result<()> {
+    let limits = device.limits();
+    let mut vertex_textures = 0_u32;
+    let mut fragment_textures = 0_u32;
+    let mut vertex_samplers = 0_u32;
+    let mut fragment_samplers = 0_u32;
+    let mut vertex_uniforms = 0_u32;
+    let mut fragment_uniforms = 0_u32;
+    for entry in layout_entries {
+        let in_vertex = u32::from(entry.visibility.contains(wgpu::ShaderStages::VERTEX));
+        let in_fragment = u32::from(entry.visibility.contains(wgpu::ShaderStages::FRAGMENT));
+        match entry.ty {
+            wgpu::BindingType::Texture { .. } => {
+                vertex_textures += in_vertex;
+                fragment_textures += in_fragment;
+            }
+            wgpu::BindingType::Sampler(_) => {
+                vertex_samplers += in_vertex;
+                fragment_samplers += in_fragment;
+            }
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                ..
+            } => {
+                vertex_uniforms += in_vertex;
+                fragment_uniforms += in_fragment;
+            }
+            _ => {}
+        }
+    }
+    let sampled_textures = vertex_textures.max(fragment_textures);
+    if sampled_textures > limits.max_sampled_textures_per_shader_stage {
+        bail!(
+            "post-effect pass requires {sampled_textures} sampled textures per stage, exceeding device limit {}",
+            limits.max_sampled_textures_per_shader_stage
+        );
+    }
+    let samplers = vertex_samplers.max(fragment_samplers);
+    if samplers > limits.max_samplers_per_shader_stage {
+        bail!(
+            "post-effect pass requires {samplers} samplers per stage, exceeding device limit {}",
+            limits.max_samplers_per_shader_stage
+        );
+    }
+    let uniform_buffers = vertex_uniforms.max(fragment_uniforms);
+    if uniform_buffers > limits.max_uniform_buffers_per_shader_stage {
+        bail!(
+            "post-effect pass requires {uniform_buffers} uniform buffers per stage, exceeding device limit {}",
+            limits.max_uniform_buffers_per_shader_stage
+        );
+    }
+    let total_bindings = u32::try_from(layout_entries.len())
+        .context("post-effect bind group entry count overflow")?;
+    if total_bindings > limits.max_bindings_per_bind_group {
+        bail!(
+            "post-effect pass requires {total_bindings} bindings in bind group 0, exceeding device limit {}",
+            limits.max_bindings_per_bind_group
+        );
+    }
+    let max_uniform_bytes = limits.max_uniform_buffer_binding_size;
+    for (_, bytes) in uniform_data {
+        if bytes.len() as u64 > max_uniform_bytes {
+            bail!(
+                "post-effect uniform block size {} bytes exceeds device limit {max_uniform_bytes}",
+                bytes.len()
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn create_glsl_module(
     device: &wgpu::Device,
     label: &str,
@@ -1373,9 +1606,9 @@ pub fn capture_gpu_errors<T>(
     _device: &wgpu::Device,
     operation: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    // Browser WebGPU `popErrorScope()` resolves to JS `null` on success, which
-    // wgpu 30.0.0 + wasm-bindgen 0.2.118 misclassifies in `Error::from_js`;
-    // synchronous Naga validation and wgpu's uncaptured-error callback handle WebGPU.
+    // WebGPU cannot block the browser main thread on `popErrorScope()`; synchronous Naga and
+    // device-limit checks run before allocation, and `stage_shader_resource_reload` stages the
+    // candidate generation off the active renderer until asynchronous WebGPU error scopes resolve.
     operation()
 }
 

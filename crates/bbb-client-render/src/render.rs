@@ -70,6 +70,7 @@ const ENTITY_OUTLINE_TARGET_PASS_LABEL: &str = "bbb-client-entity-outline-target
 const ENTITY_OUTLINE_COMPOSITE_PASS_LABEL: &str = "bbb-client-entity-outline-composite-pass";
 const CLOUDS_PASS_LABEL: &str = "bbb-client-clouds-pass";
 const ENTITY_TRANSLUCENT_FEATURE_PASS_LABEL: &str = "bbb-client-entity-translucent-feature-pass";
+const CHUNK_BORDER_ALWAYS_ON_TOP_PASS_LABEL: &str = "bbb-client-chunk-border-always-on-top-pass";
 const DEBUG_ALWAYS_ON_TOP_TEXT_PASS_LABEL: &str = "bbb-client-debug-always-on-top-text-pass";
 const TRANSLUCENT_TARGET_PASS_LABEL: &str = "bbb-client-translucent-target-pass";
 const ITEM_ENTITY_TARGET_PASS_LABEL: &str = "bbb-client-item-entity-target-pass";
@@ -279,6 +280,14 @@ impl Renderer {
         screenshot: Option<&Path>,
         capture: bool,
     ) -> Result<crate::RenderOutcome> {
+        if let Some(error) = self
+            .device_lost_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        {
+            anyhow::bail!("GPU device lost: {error}");
+        }
         let render_started_at = bbb_client_clock::now();
         let glint_elapsed_millis = render_started_at
             .saturating_duration_since(self.started_at)
@@ -350,6 +359,9 @@ impl Renderer {
             );
             self.lightmap_pass(&mut encoder, &mut stats);
         }
+        let outline_uses_main = self.post_effect_graphs.as_ref().is_some_and(|graphs| {
+            self.has_entity_outline_content() && graphs.entity_outline_uses_main()
+        });
         let overlays_sample_main = self.post_effect_graphs.is_some()
             && (self.camera_post_effect_active || self.hud_screen_blur);
         #[cfg(target_arch = "wasm32")]
@@ -358,6 +370,7 @@ impl Renderer {
         let web_screenshot_pending = false;
         let direct = frame_plan.transparency_combine != FrameTransparencyCombine::GenericGraph
             && !overlays_sample_main
+            && !outline_uses_main
             && screenshot.is_none()
             && !capture
             && !web_screenshot_pending;
@@ -368,7 +381,8 @@ impl Renderer {
             && frame_plan.transparency_combine == FrameTransparencyCombine::VanillaDirect
             && !gpu_frame.is_some_and(|token| token.detailed_stages)
             && self.debug_text_billboards.is_empty()
-            && self.game_test_highlight_text_billboards.is_empty();
+            && self.game_test_highlight_text_billboards.is_empty()
+            && self.chunk_border_outline.always_on_top_vertices().is_none();
         self.ensure_frame_targets(
             frame_plan.improved_transparency,
             self.has_entity_outline_content() || combine_hand,
@@ -382,10 +396,15 @@ impl Renderer {
                 if let (Some(timing), Some(token)) = (renderer.gpu_timing.as_mut(), gpu_frame) {
                     timing.mark_stage(frame.encoder, token, GpuFrameStage::TransparencyCombineEnd);
                 }
+                renderer.debug_always_on_top_chunk_border_pass(frame, stats);
                 renderer.debug_always_on_top_text_pass(frame, stats);
             }
             if has_hand {
                 renderer.first_person_item_pass(frame, stats, combine_hand);
+            } else if overlays_sample_main {
+                // Vanilla `GameRenderer.renderLevel` (`GameRenderer.java:728`) clears main depth
+                // before hand rendering and the camera post chain even when no hand is drawn.
+                renderer.clear_main_depth_pass(frame.encoder);
             }
             if renderer.post_effect_graphs.is_some() && renderer.has_entity_outline_content() {
                 renderer.entity_outline_composite_pass(frame, stats);
@@ -591,6 +610,30 @@ impl Renderer {
         }
     }
 
+    /// Vanilla `ChunkBorderRenderer` (`ChunkBorderRenderer.java:70`) draws the current-section
+    /// outline without depth testing in the late debug pass (`LevelRenderer.java:776`).
+    fn debug_always_on_top_chunk_border_pass(
+        &self,
+        frame: &mut FrameColor<'_>,
+        stats: &mut FrameDrawStats,
+    ) {
+        let Some((vertex_buffer, count)) = self.chunk_border_outline.always_on_top_vertices()
+        else {
+            return;
+        };
+        let mut pass = frame.begin_pass(
+            CHUNK_BORDER_ALWAYS_ON_TOP_PASS_LABEL,
+            wgpu::LoadOp::Load,
+            None,
+        );
+        pass.set_pipeline(&self.pipelines.chunk_border_always_on_top);
+        stats.pipeline_switches += 1;
+        pass.set_bind_group(0, &self.pack.terrain_bind_group, &[]);
+        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+        pass.draw(0..count, 0..1);
+        stats.chunk_border_draw_calls += 1;
+    }
+
     fn debug_always_on_top_text_pass(
         &mut self,
         frame: &mut FrameColor<'_>,
@@ -679,6 +722,24 @@ impl Renderer {
                     .pack
                     .item_model_residency
                     .has_draws_for_target(crate::item_models::ItemModelDrawTarget::FirstPerson))
+    }
+
+    pub(super) fn clear_main_depth_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bbb-client-clear-main-depth-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.targets.depth.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
     }
 
     fn first_person_item_pass(

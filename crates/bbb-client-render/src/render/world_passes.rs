@@ -82,7 +82,7 @@ impl Renderer {
         }
         if outline && self.post_effect_graphs.is_some() {
             drop(pass);
-            self.entity_outline_post_chain(frame.encoder, stats)?;
+            self.entity_outline_post_chain(frame, stats)?;
             pass = self.begin_main_world_pass(
                 frame,
                 false,
@@ -287,7 +287,7 @@ impl Renderer {
             let mut pass = frame.encoder.begin_render_pass(&descriptor);
             self.draw_particle_target(&mut pass, stats, particles, targets);
         }
-        self.entity_outline_post_chain(frame.encoder, stats)?;
+        self.entity_outline_post_chain(frame, stats)?;
         if !omitted.clouds {
             let improved = self.targets.improved();
             let descriptor = wgpu::RenderPassDescriptor {

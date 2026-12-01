@@ -56,15 +56,17 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
     ) -> Result<()> {
-        self.screen_effect_underwater =
-            Some(crate::screen_effects::create_screen_effect_underwater_gpu(
-                &self.device,
-                &self.queue,
-                &self.hud_bind_group_layout,
-                width,
-                height,
-                rgba,
-            )?);
+        let next = crate::screen_effects::create_screen_effect_underwater_gpu(
+            &self.device,
+            &self.queue,
+            &self.hud_bind_group_layout,
+            width,
+            height,
+            rgba,
+        )?;
+        if let Some(previous) = self.pack.screen_effect_underwater.replace(next) {
+            crate::frame_buffers::retire_gpu_textures(&self.queue, [previous.texture]);
+        }
         Ok(())
     }
 

@@ -78,6 +78,7 @@ pub(crate) struct PackResources {
     pub(crate) hud_locator_styles: BTreeMap<String, crate::hud::HudLocatorStyle>,
     pub(crate) hud_vignette_texture: Option<VignetteTextureGpu>,
     pub(crate) hud_win_credits_vignette: Option<VignetteTextureGpu>,
+    pub(crate) screen_effect_underwater: Option<crate::screen_effects::ScreenEffectUnderwaterGpu>,
     pub(crate) end_sky_texture: Option<crate::sky::EndSkyTextureGpu>,
     pub(crate) celestial_atlas: Option<crate::sky::CelestialAtlasGpu>,
 }
@@ -153,6 +154,7 @@ impl PackResources {
             hud_locator_styles: BTreeMap::new(),
             hud_vignette_texture: None,
             hud_win_credits_vignette: None,
+            screen_effect_underwater: None,
             end_sky_texture: None,
             celestial_atlas: None,
         })
@@ -263,6 +265,9 @@ impl PackResources {
         }
         if let Some(vignette) = self.hud_win_credits_vignette {
             vignette.collect_retire(&mut buffers, &mut textures);
+        }
+        if let Some(underwater) = self.screen_effect_underwater {
+            textures.push(underwater.texture);
         }
         if let Some(end_sky) = self.end_sky_texture {
             textures.push(end_sky._texture);

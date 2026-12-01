@@ -20,7 +20,7 @@ impl Renderer {
     /// (`GameRenderer.java:447`, `LevelRenderer.java:232-235`) composites it onto main afterward.
     pub(super) fn entity_outline_post_chain(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut FrameColor<'_>,
         stats: &mut FrameDrawStats,
     ) -> Result<()> {
         let Some(post_effect_graphs) = &self.post_effect_graphs else {
@@ -29,18 +29,21 @@ impl Renderer {
         if !self.has_entity_outline_content() {
             return Ok(());
         }
-        let draw_calls = post_effect_graphs.execute_color_graph(
+        let outline = self.targets.entity_outline();
+        let (draw_calls, depth_copy_passes) = post_effect_graphs.execute_entity_outline(
             &self.device,
             &self.queue,
-            encoder,
-            VanillaPostEffect::EntityOutline,
-            "minecraft:entity_outline",
-            &self.targets.entity_outline().view,
+            frame.encoder,
+            &outline.view,
+            &outline.depth.view,
+            frame.view,
+            &self.targets.depth.view,
             [self.config.width, self.config.height],
             self.post_effect_globals(),
         )?;
         stats.outline_composite_draw_calls += draw_calls;
-        stats.pipeline_switches += draw_calls;
+        stats.post_effect_depth_copy_draw_calls += depth_copy_passes;
+        stats.pipeline_switches += draw_calls + depth_copy_passes;
         Ok(())
     }
 
@@ -235,7 +238,7 @@ impl Renderer {
                         &self.pack.hud_terrain_atlas_bind_group
                     }
                     crate::screen_effects::ScreenEffectTexture::Underwater => {
-                        let Some(underwater) = self.screen_effect_underwater.as_ref() else {
+                        let Some(underwater) = self.pack.screen_effect_underwater.as_ref() else {
                             continue;
                         };
                         &underwater.bind_group
@@ -278,18 +281,20 @@ impl Renderer {
             return Ok(());
         };
         self.flush_presentation_prefix(frame, stats, prefix);
-        let draw_calls = post_effect_graphs.execute_color_graph(
+        let (draw_calls, depth_copy_passes) = post_effect_graphs.execute_color_graph(
             &self.device,
             &self.queue,
             frame.encoder,
             effect,
             "minecraft:main",
             frame.view,
+            Some(&self.targets.depth.view),
             [self.config.width, self.config.height],
             self.post_effect_globals(),
         )?;
         stats.post_effect_draw_calls += draw_calls;
-        stats.pipeline_switches += draw_calls;
+        stats.post_effect_depth_copy_draw_calls += depth_copy_passes;
+        stats.pipeline_switches += draw_calls + depth_copy_passes;
         Ok(())
     }
 
@@ -378,13 +383,19 @@ impl Renderer {
         let Some(post_effect_graphs) = &self.post_effect_graphs else {
             return Ok(());
         };
-        let draw_calls = post_effect_graphs.execute_color_graph(
+        // Vanilla `GameRenderer.render` (`GameRenderer.java:459`) clears main depth before GUI
+        // rendering (including `processBlurEffect`).
+        if post_effect_graphs.samples_target_depth(VanillaPostEffect::Blur, "minecraft:main") {
+            self.clear_main_depth_pass(encoder);
+        }
+        let (draw_calls, depth_copy_passes) = post_effect_graphs.execute_color_graph(
             &self.device,
             &self.queue,
             encoder,
             VanillaPostEffect::Blur,
             "minecraft:main",
             &self.targets.main.view,
+            Some(&self.targets.depth.view),
             [self.config.width, self.config.height],
             PostEffectGlobals {
                 menu_blur_radius: radius.round() as i32,
@@ -392,7 +403,8 @@ impl Renderer {
             },
         )?;
         stats.screen_blur_draw_calls += draw_calls;
-        stats.pipeline_switches += draw_calls;
+        stats.post_effect_depth_copy_draw_calls += depth_copy_passes;
+        stats.pipeline_switches += draw_calls + depth_copy_passes;
         Ok(())
     }
 

@@ -201,6 +201,7 @@ pub(crate) fn screen_effect_draw_data(
 }
 
 pub(crate) struct ScreenEffectUnderwaterGpu {
+    pub(crate) texture: wgpu::Texture,
     pub(crate) bind_group: wgpu::BindGroup,
 }
 
@@ -216,7 +217,7 @@ pub(crate) fn create_screen_effect_underwater_gpu(
     rgba: &[u8],
 ) -> Result<ScreenEffectUnderwaterGpu> {
     validate_rgba(width, height, rgba)?;
-    let (_texture, view) = upload_rgba_texture(
+    let (texture, view) = upload_rgba_texture(
         device,
         queue,
         [width, height],
@@ -234,7 +235,10 @@ pub(crate) fn create_screen_effect_underwater_gpu(
         &view,
         &sampler,
     );
-    Ok(ScreenEffectUnderwaterGpu { bind_group })
+    Ok(ScreenEffectUnderwaterGpu {
+        texture,
+        bind_group,
+    })
 }
 
 #[cfg(test)]

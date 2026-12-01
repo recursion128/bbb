@@ -1974,3 +1974,416 @@ void main() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn post_effect_pass_exceeding_device_binding_limits_fails_before_gpu_allocation() {
+    let Some(mut renderer) = crate::Renderer::new_offscreen(16, 16) else {
+        return;
+    };
+    let root = unique_temp_dir("post-effect-binding-limits");
+    write_live_catalog(&root, [0.0, 1.0, 0.0, 1.0]);
+    let baseline = PostEffectCatalog::load(&fixture_roots(&root))
+        .unwrap()
+        .renderer_projection();
+    renderer
+        .transactional_resource_reload(|renderer| renderer.reload_post_effect_graphs(&baseline))
+        .expect("baseline live catalog installs");
+    let baseline_generation = renderer.post_effect_graph_generation();
+
+    // Asset parser admits up to 32 inputs per pass, while downlevel devices allow 16
+    // sampled textures and 16 samplers per shader stage.
+    let limit = renderer
+        .device
+        .limits()
+        .max_sampled_textures_per_shader_stage as usize;
+    let input_count = limit + 1;
+    let inputs = (0..input_count)
+        .map(|index| format!(r#"{{"sampler_name":"In{index}","target":"minecraft:main"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let samplers = (0..input_count)
+        .map(|index| format!("uniform sampler2D In{index}Sampler;"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    write_text(
+        &asset(&root, "minecraft", "post_effect/invert.json"),
+        &format!(
+            r#"{{
+              "targets": {{"minecraft:swap": {{}}}},
+              "passes": [{{
+                "vertex_shader": "minecraft:core/screenquad",
+                "fragment_shader": "minecraft:post/too_many_inputs",
+                "inputs": [{inputs}],
+                "output": "minecraft:swap"
+              }}]
+            }}"#
+        ),
+    );
+    write_text(
+        &asset(&root, "minecraft", "shaders/post/too_many_inputs.fsh"),
+        &format!(
+            "#version 330\n{samplers}\nin vec2 texCoord;\nout vec4 fragColor;\nvoid main() {{ fragColor = texture(In0Sampler, texCoord); }}\n"
+        ),
+    );
+    let over_limit_base = fixture_roots(&root);
+    let over_limit_selected = over_limit_base.selected_client_packs_or_unmanaged();
+    let over_limit_roots = over_limit_base
+        .with_client_resource_generation(baseline_generation.unwrap_or(0) + 1, over_limit_selected)
+        .unwrap();
+    let over_limit = PostEffectCatalog::load(&over_limit_roots)
+        .unwrap()
+        .renderer_projection();
+
+    let error = renderer
+        .transactional_resource_reload(|renderer| renderer.reload_post_effect_graphs(&over_limit))
+        .expect_err("pass exceeding device sampled texture limit must fail synchronously");
+    assert!(
+        format!("{error:#}").contains("exceeding device limit"),
+        "expected upfront device-limit error, got {error:#}"
+    );
+    assert_eq!(
+        renderer.post_effect_graph_generation(),
+        baseline_generation,
+        "failed reload must preserve the previous working generation"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn spectator_invert_post_effect_samples_cleared_main_depth_over_terrain_and_validates_targets() {
+    let Some(mut renderer) = crate::Renderer::new_offscreen(16, 16) else {
+        return;
+    };
+    let root = unique_temp_dir("post-effect-spectator-depth");
+    write_live_catalog(&root, [0.0, 1.0, 0.0, 1.0]);
+    write_text(
+        &asset(&root, "minecraft", "post_effect/invert.json"),
+        r#"{
+          "targets": {"minecraft:swap": {}},
+          "passes": [
+            {
+              "vertex_shader": "minecraft:core/screenquad",
+              "fragment_shader": "minecraft:post/depth_invert",
+              "inputs": [
+                {"sampler_name": "In", "target": "minecraft:main"},
+                {"sampler_name": "MainDepth", "target": "minecraft:main", "use_depth_buffer": true}
+              ],
+              "output": "minecraft:swap"
+            },
+            {
+              "vertex_shader": "minecraft:core/screenquad",
+              "fragment_shader": "minecraft:post/blit",
+              "inputs": [{"sampler_name": "In", "target": "minecraft:swap"}],
+              "output": "minecraft:main"
+            }
+          ]
+        }"#,
+    );
+    write_text(
+        &asset(&root, "minecraft", "shaders/post/depth_invert.fsh"),
+        r#"#version 330
+uniform sampler2D InSampler;
+uniform sampler2D MainDepthSampler;
+in vec2 texCoord;
+out vec4 fragColor;
+void main() {
+    float depth = texture(MainDepthSampler, texCoord).r;
+    vec4 color = texture(InSampler, texCoord);
+    fragColor = vec4(depth, color.g, 0.0, 1.0);
+}
+"#,
+    );
+    let projection = PostEffectCatalog::load(&fixture_roots(&root))
+        .unwrap()
+        .renderer_projection();
+    renderer
+        .transactional_resource_reload(|renderer| renderer.reload_post_effect_graphs(&projection))
+        .expect("spectator depth-sampling invert graph should reload cleanly");
+
+    // Place green opaque terrain across the center of the orthographic bounds view so the world
+    // pass writes non-1.0 depth (< 1.0) into `main` depth at (8, 8), with no first-person hand.
+    let vertex = |position| {
+        crate::gpu::TerrainGpuVertex::pack(
+            position,
+            [0.5, 0.5],
+            0x00F0_00F0,
+            crate::terrain::TerrainTint::WHITE,
+            1.0,
+            1.0,
+        )
+    };
+    renderer
+        .upload_terrain_texture_atlas(1, 1, &[0, 255, 0, 255])
+        .unwrap();
+    renderer.show_test_terrain_mesh(crate::terrain::TerrainMesh {
+        vertices: vec![
+            vertex([-6.0, -6.0, 0.0]),
+            vertex([6.0, -6.0, 0.0]),
+            vertex([6.0, 6.0, 0.0]),
+            vertex([-6.0, 6.0, 0.0]),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        source_sections: 1,
+        opaque_faces: 1,
+        ..crate::terrain::TerrainMesh::default()
+    });
+    renderer.set_camera_post_effect(Some("minecraft:invert"), true);
+
+    let frame = renderer
+        .render_offscreen_frame()
+        .expect("spectator invert pass sampling minecraft:main depth must render cleanly");
+    let center = frame.pixel(8, 8);
+    assert!(
+        center[0] > 240 && center[1] > 180 && center[2] < 16,
+        "Vanilla GameRenderer.java:728 clears main depth (1.0 -> red) over visible green terrain even with no hand, got {center:?}"
+    );
+    assert_eq!(renderer.counters().post_effect_draw_calls, 2);
+
+    // An unsupported external target in a required graph must fail during reload preparation
+    // instead of terminating frame rendering once the player enters spectator view.
+    write_text(
+        &asset(&root, "minecraft", "post_effect/invert.json"),
+        r#"{
+          "targets": {"minecraft:swap": {}},
+          "passes": [{
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "minecraft:post/blit",
+            "inputs": [{"sampler_name": "In", "target": "minecraft:clouds"}],
+            "output": "minecraft:swap"
+          }]
+        }"#,
+    );
+    let invalid_base = fixture_roots(&root);
+    let invalid_selected = invalid_base.selected_client_packs_or_unmanaged();
+    let invalid_roots = invalid_base
+        .with_client_resource_generation(
+            renderer.post_effect_graph_generation().unwrap_or(0) + 1,
+            invalid_selected,
+        )
+        .unwrap();
+    let invalid = PostEffectCatalog::load(&invalid_roots)
+        .unwrap()
+        .renderer_projection();
+    let error = renderer
+        .transactional_resource_reload(|renderer| renderer.reload_post_effect_graphs(&invalid))
+        .expect_err("disallowed external target in required graph must be rejected at reload");
+    assert!(
+        format!("{error:#}").contains("external target minecraft:clouds is not allowed"),
+        "expected external-target validation error, got {error:#}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn entity_outline_post_effect_allows_and_samples_minecraft_main() {
+    let Some(mut renderer) = Renderer::new_offscreen(24, 20) else {
+        return;
+    };
+    let root = unique_temp_dir("post-effect-outline-main-target");
+    write_live_catalog(&root, [0.0, 1.0, 0.0, 1.0]);
+    write_text(
+        &asset(&root, "minecraft", "post_effect/entity_outline.json"),
+        r#"{
+          "targets": {"minecraft:swap": {}},
+          "passes": [
+            {
+              "vertex_shader": "minecraft:core/screenquad",
+              "fragment_shader": "minecraft:post/outline_uses_main",
+              "inputs": [
+                {"sampler_name": "In", "target": "minecraft:entity_outline"},
+                {"sampler_name": "Main", "target": "minecraft:main"},
+                {"sampler_name": "MainDepth", "target": "minecraft:main", "use_depth_buffer": true}
+              ],
+              "output": "minecraft:swap"
+            },
+            {
+              "vertex_shader": "minecraft:core/screenquad",
+              "fragment_shader": "minecraft:post/blit",
+              "inputs": [{"sampler_name": "In", "target": "minecraft:swap"}],
+              "output": "minecraft:entity_outline"
+            }
+          ]
+        }"#,
+    );
+    write_text(
+        &asset(&root, "minecraft", "shaders/post/outline_uses_main.fsh"),
+        r#"#version 330
+uniform sampler2D InSampler;
+uniform sampler2D MainSampler;
+uniform sampler2D MainDepthSampler;
+in vec2 texCoord;
+out vec4 fragColor;
+void main() {
+    vec4 mainColor = texture(MainSampler, texCoord);
+    float mainDepth = texture(MainDepthSampler, texCoord).r;
+    vec4 outline = texture(InSampler, texCoord);
+    fragColor = vec4(mainColor.b, mainDepth, outline.r * 0.0, 1.0);
+}
+"#,
+    );
+    let catalog = PostEffectCatalog::load(&fixture_roots(&root)).unwrap();
+    renderer
+        .reload_post_effect_graphs(&catalog.renderer_projection())
+        .expect("entity_outline graph sampling minecraft:main color+depth must be accepted");
+    renderer.set_clear_color(ClearColor {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0,
+    });
+    let cow_textures = crate::entity_model_texture_refs()
+        .iter()
+        .filter(|texture| texture.path.starts_with("textures/entity/cow/cow_"))
+        .map(|texture| {
+            EntityModelTextureImage::new(
+                *texture,
+                [255, 255, 255, 255]
+                    .repeat(usize::try_from(texture.size[0] * texture.size[1]).unwrap()),
+            )
+        })
+        .collect::<Vec<_>>();
+    renderer
+        .upload_entity_model_textures(&cow_textures)
+        .unwrap();
+    renderer.set_entity_model_instances(vec![EntityModelInstance::cow(
+        1,
+        [0.0, 0.0, 0.0],
+        0.0,
+        false,
+    )
+    .with_outline_color(0xffff_ffff)]);
+
+    let pixels = renderer
+        .render_offscreen_frame()
+        .expect("outline graph sampling minecraft:main must execute cleanly");
+    let corner = pixels.pixel(2, 2);
+    assert!(
+        corner[0] > 240 && corner[1] > 240 && corner[2] < 16,
+        "outline pass should map blue main color -> red and cleared main depth -> green, got {corner:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn staged_post_effect_reload_reconciles_surface_resize_before_commit() {
+    let Some(mut renderer) = Renderer::new_offscreen(16, 16) else {
+        return;
+    };
+    let root = unique_temp_dir("post-effect-staged-resize");
+    write_live_catalog(&root, [1.0, 0.0, 0.0, 1.0]);
+    let baseline = PostEffectCatalog::load(&fixture_roots(&root))
+        .unwrap()
+        .renderer_projection();
+    renderer
+        .transactional_resource_reload(|renderer| renderer.reload_post_effect_graphs(&baseline))
+        .expect("baseline post-effect catalog installs");
+
+    write_live_catalog(&root, [0.0, 1.0, 0.0, 1.0]);
+    let next_base = fixture_roots(&root);
+    let next_selected = next_base.selected_client_packs_or_unmanaged();
+    let next_roots = next_base
+        .with_client_resource_generation(
+            renderer.post_effect_graph_generation().unwrap_or(0) + 1,
+            next_selected,
+        )
+        .unwrap();
+    let next = PostEffectCatalog::load(&next_roots)
+        .unwrap()
+        .renderer_projection();
+    let (staged, validation) = renderer
+        .stage_resource_reload_with_manual_validation_for_test(|renderer| {
+            renderer.reload_post_effect_graphs(&next)
+        })
+        .expect("stage next post-effect catalog at 16x16");
+
+    // Resize the renderer while candidate validation is pending.
+    renderer
+        .resize(winit::dpi::PhysicalSize::new(32, 24))
+        .expect("resize while staged post-effect reload is pending");
+    *validation.lock().unwrap() = Some(Ok(()));
+    renderer
+        .commit_staged_resource_reload(staged)
+        .expect("commit resized staged post-effect catalog");
+    assert!(
+        !renderer
+            .post_effect_graphs
+            .as_ref()
+            .expect("committed runtime")
+            .has_depth_copies(),
+        "commit must clear stale-size depth-copy textures lazily rather than reallocating outside the error scope"
+    );
+
+    renderer.set_camera_post_effect(Some("minecraft:invert"), true);
+    let device = renderer.device.clone();
+    let frame =
+        crate::post_effect_graph::capture_gpu_errors(&device, || renderer.render_offscreen_frame())
+            .expect("committed post-effect graph must render cleanly at resized 32x24 dimensions");
+    assert_eq!((frame.width, frame.height), (32, 24));
+    let corner = frame.pixel(28, 20);
+    assert!(
+        corner[1] > 240 && corner[0] < 16 && corner[2] < 16,
+        "resized green invert graph must cover the full 32x24 frame, got {corner:?}"
+    );
+
+    // Resizing past an unmaterialized graph's VRAM budget while a candidate is staged must fail
+    // commit before installing the candidate, preserving the last committed generation.
+    let heavy_targets = (0..64)
+        .map(|i| format!(r#""minecraft:t{i}": {{}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    write_text(
+        &asset(&root, "minecraft", "post_effect/creeper.json"),
+        &format!(
+            r#"{{
+              "targets": {{{heavy_targets}}},
+              "passes": [{{
+                "vertex_shader": "minecraft:core/screenquad",
+                "fragment_shader": "minecraft:post/blit",
+                "inputs": [{{"sampler_name":"In","target":"minecraft:main"}}],
+                "output": "minecraft:t0"
+              }}]
+            }}"#
+        ),
+    );
+    let committed_gen = renderer.post_effect_graph_generation().unwrap();
+    let heavy_base = fixture_roots(&root);
+    let heavy_selected = heavy_base.selected_client_packs_or_unmanaged();
+    let heavy_roots = heavy_base
+        .with_client_resource_generation(committed_gen + 1, heavy_selected)
+        .unwrap();
+    let heavy = PostEffectCatalog::load(&heavy_roots)
+        .unwrap()
+        .renderer_projection();
+    let (heavy_staged, heavy_validation) = renderer
+        .stage_resource_reload_with_manual_validation_for_test(|renderer| {
+            renderer.reload_post_effect_graphs(&heavy)
+        })
+        .expect("64 unmaterialized targets fit at 32x24");
+    renderer
+        .resize(winit::dpi::PhysicalSize::new(1024, 520))
+        .expect("resize active baseline to 1024x520");
+    *heavy_validation.lock().unwrap() = Some(Ok(()));
+    let err = renderer
+        .commit_staged_resource_reload(heavy_staged)
+        .expect_err("unmaterialized 64-target graph exceeds 128 MiB budget at 1024x520");
+    assert!(
+        format!("{err:#}").contains("byte budget"),
+        "expected VRAM budget rejection on commit, got {err:#}"
+    );
+    assert_eq!(renderer.post_effect_graph_generation(), Some(committed_gen));
+
+    // Once the heavy pack is loaded at a smaller size, an ordinary live window resize past the
+    // unmaterialized graph's budget must succeed instead of failing/exiting the client.
+    renderer
+        .resize(winit::dpi::PhysicalSize::new(32, 24))
+        .expect("resize back to 32x24");
+    renderer
+        .transactional_resource_reload(|renderer| renderer.reload_post_effect_graphs(&heavy))
+        .expect("64-target heavy catalog commits at 32x24");
+    renderer
+        .resize(winit::dpi::PhysicalSize::new(1024, 520))
+        .expect("ordinary live resize must ignore unmaterialized post-effect graphs");
+    let _ = std::fs::remove_dir_all(&root);
+}

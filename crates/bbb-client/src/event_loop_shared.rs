@@ -1,6 +1,7 @@
 //! Cross-platform event-loop helpers, platform-effect executor, and window
 //! input translation shared between the desktop and Web clients.
 
+use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{cell::RefCell, rc::Rc};
 
@@ -25,6 +26,8 @@ use winit::{
 use crate::crash_report::{RuntimeFailure, RuntimeFailureAccumulator};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::input::ClientInputState;
+#[cfg(target_arch = "wasm32")]
+use crate::resource_reload::StagedServerResourcePackReload;
 use crate::{
     audio_runtime::{AudioEventSink, NativeAudioRuntime},
     control::{self, SharedSnapshot},
@@ -785,7 +788,7 @@ pub(crate) fn drain_dynamic_player_skin_downloads(
 }
 
 pub(crate) struct SessionEventLoopContext {
-    pub(crate) window: Window,
+    pub(crate) window: Arc<Window>,
     pub(crate) renderer: bbb_client_render::Renderer,
     pub(crate) core: SimulationCore,
     pub(crate) state: SessionRenderState,
@@ -805,6 +808,7 @@ pub(crate) struct SessionEventLoopContext {
 }
 
 impl SessionEventLoopContext {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn commit_prepared_reload(
         &mut self,
         prepared: PreparedServerResourcePackReload,
@@ -820,6 +824,7 @@ impl SessionEventLoopContext {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_virtual_clock_reload(&mut self, reload: ResourceReloadEffect) {
         session_shared::apply_virtual_clock_reload_into_session(
             reload,
@@ -836,6 +841,37 @@ impl SessionEventLoopContext {
             &self.args.username,
             &self.command_queue,
         );
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn stage_prepared_reload(
+        &mut self,
+        prepared: PreparedServerResourcePackReload,
+    ) -> std::result::Result<StagedServerResourcePackReload, [SimulationCommand; 2]> {
+        session_shared::stage_prepared_reload_into_session(
+            prepared,
+            &mut self.pack_roots,
+            &mut self.audio_runtime,
+            &mut self.core,
+            &mut self.state,
+            &mut self.renderer,
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn finish_staged_reload(
+        &mut self,
+        staged: StagedServerResourcePackReload,
+    ) -> [SimulationCommand; 2] {
+        session_shared::finish_staged_reload_into_session(
+            staged,
+            &mut self.pack_roots,
+            &mut self.audio_runtime,
+            &mut self.particle_render_runtime,
+            &mut self.core,
+            &mut self.state,
+            &mut self.renderer,
+        )
     }
 }
 

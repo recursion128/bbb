@@ -250,7 +250,7 @@ impl Renderer {
     pub(super) fn has_item_entity_lines(&self, prepared: &PreparedWorldTargets) -> bool {
         self.block_selection
             .has_phase(BlockSelectionPhase::AfterTranslucent)
-            || self.chunk_border_outline.has_geometry()
+            || self.chunk_border_outline.vertices().is_some()
             || self.entity_scene_outline.has_geometry()
             || prepared.fishing_lines != 0
             || prepared.opaque_debug_lines != 0
@@ -309,7 +309,7 @@ impl Renderer {
     pub(super) fn item_entity_target_has_depth_work(&self) -> bool {
         !self.item_entity_billboards.is_empty()
             || self.block_selection.is_active()
-            || self.chunk_border_outline.has_geometry()
+            || self.chunk_border_outline.vertices().is_some()
             || self.entity_scene_outline.has_geometry()
             || (self.camera_pose.is_some()
                 && (!self.entity_model_instances.is_empty() || !self.debug_lines.is_empty()))
@@ -526,13 +526,6 @@ impl Renderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..prepared.translucent_debug_lines, 0..1);
             stats.debug_line_draw_calls += 1;
-        }
-        if let Some((vertex_buffer, count)) = self.chunk_border_outline.always_on_top_vertices() {
-            pass.set_pipeline(&self.pipelines.chunk_border_always_on_top);
-            stats.pipeline_switches += 1;
-            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            pass.draw(0..count, 0..1);
-            stats.chunk_border_draw_calls += 1;
         }
     }
 

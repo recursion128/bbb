@@ -57,6 +57,24 @@ impl PostEffectGraphRuntime {
                     effect.id()
                 );
             }
+            let allowed_external: &[(&str, bool)] = match effect {
+                VanillaPostEffect::Blur
+                | VanillaPostEffect::Creeper
+                | VanillaPostEffect::Spider
+                | VanillaPostEffect::Invert => &[("minecraft:main", true)],
+                VanillaPostEffect::EntityOutline => {
+                    &[("minecraft:entity_outline", true), ("minecraft:main", true)]
+                }
+                VanillaPostEffect::Transparency => &[
+                    ("minecraft:main", true),
+                    ("minecraft:translucent", true),
+                    ("minecraft:item_entity", true),
+                    ("minecraft:particles", true),
+                    ("minecraft:clouds", true),
+                    ("minecraft:weather", true),
+                ],
+            };
+            generation.validate_external_targets(effect.id(), allowed_external)?;
         }
         let vanilla_transparency_direct = resources_have_vanilla_26_1_transparency(resources);
         // On the default Vanilla 26.1 direct transparency path `execute_transparency()` is never
@@ -80,6 +98,55 @@ impl PostEffectGraphRuntime {
 
     pub fn uses_vanilla_transparency_direct_path(&self) -> bool {
         self.vanilla_transparency_direct
+    }
+
+    pub fn entity_outline_uses_main(&self) -> bool {
+        self.generation
+            .uses_target(VanillaPostEffect::EntityOutline.id(), "minecraft:main")
+    }
+
+    pub fn samples_target_depth(&self, effect: VanillaPostEffect, target_id: &str) -> bool {
+        self.generation.samples_target_depth(effect.id(), target_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_depth_copies(&self) -> bool {
+        self.depth_copies.borrow().is_some()
+    }
+
+    /// Reconciles a staged runtime against the live surface dimensions before committing it:
+    /// validates target dimension/VRAM budgets for every graph (including unmaterialized ones)
+    /// without allocating replacement GPU textures outside the reload error scope, and retires
+    /// stale depth-copy surfaces so they reallocate lazily on demand.
+    pub fn reconcile_staged_surface_size(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let screen_size = [width.max(1), height.max(1)];
+        let max_dim = device.limits().max_texture_dimension_2d;
+        if screen_size[0] > max_dim || screen_size[1] > max_dim {
+            bail!(
+                "post-effect depth copy dimensions {}x{} exceed device limit {max_dim}",
+                screen_size[0],
+                screen_size[1]
+            );
+        }
+        self.generation
+            .reconcile_staged_surface_size(device, queue, width, height)?;
+        if self
+            .depth_copies
+            .get_mut()
+            .as_ref()
+            .is_some_and(|copies| copies.size() != screen_size)
+        {
+            if let Some(previous) = self.depth_copies.get_mut().take() {
+                previous.retire(queue);
+            }
+        }
+        Ok(())
     }
 
     pub fn prepare_resize(
@@ -144,6 +211,22 @@ impl PostEffectGraphRuntime {
         }
     }
 
+    fn ensure_depth_copies<'a>(
+        slot: &'a mut Option<PostEffectDepthCopies>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+    ) -> Result<&'a PostEffectDepthCopies> {
+        if slot.is_none() {
+            *slot = Some(PostEffectDepthCopies::new(device, size[0], size[1])?);
+        }
+        let depth_copies = slot.as_mut().expect("depth copies initialized above");
+        if let Some(replacement) = depth_copies.prepare_resize_in_scope(device, size[0], size[1])? {
+            depth_copies.apply_resize_with_retire(queue, Some(replacement));
+        }
+        Ok(depth_copies)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn execute_color_graph(
         &self,
@@ -153,9 +236,35 @@ impl PostEffectGraphRuntime {
         effect: VanillaPostEffect,
         target_id: &str,
         color: &wgpu::TextureView,
+        depth: Option<&wgpu::TextureView>,
         size: [u32; 2],
         globals: PostEffectGlobals,
-    ) -> Result<u64> {
+    ) -> Result<(u64, u64)> {
+        if self.generation.samples_target_depth(effect.id(), target_id) {
+            if let Some(depth_source) = depth {
+                let mut depth_copies_slot = self.depth_copies.borrow_mut();
+                let depth_copies =
+                    Self::ensure_depth_copies(&mut depth_copies_slot, device, queue, size)?;
+                let depth_view = depth_copies.encode_slot(device, encoder, 0, depth_source);
+                let external_targets = [(
+                    target_id,
+                    PostEffectExternalTarget {
+                        color,
+                        depth: Some(depth_view),
+                        size,
+                    },
+                )];
+                let graph_passes = self.generation.execute_with_targets(
+                    device,
+                    queue,
+                    encoder,
+                    effect.id(),
+                    &external_targets,
+                    globals,
+                )?;
+                return Ok((graph_passes, 1));
+            }
+        }
         let external_targets = [(
             target_id,
             PostEffectExternalTarget {
@@ -164,14 +273,103 @@ impl PostEffectGraphRuntime {
                 size,
             },
         )];
-        self.generation.execute_with_targets(
+        let graph_passes = self.generation.execute_with_targets(
             device,
             queue,
             encoder,
             effect.id(),
             &external_targets,
             globals,
-        )
+        )?;
+        Ok((graph_passes, 0))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_entity_outline(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        outline_color: &wgpu::TextureView,
+        outline_depth: &wgpu::TextureView,
+        main_color: &wgpu::TextureView,
+        main_depth: &wgpu::TextureView,
+        size: [u32; 2],
+        globals: PostEffectGlobals,
+    ) -> Result<(u64, u64)> {
+        let id = VanillaPostEffect::EntityOutline.id();
+        let needs_outline_depth = self
+            .generation
+            .samples_target_depth(id, "minecraft:entity_outline");
+        let needs_main_depth = self.generation.samples_target_depth(id, "minecraft:main");
+        if needs_outline_depth || needs_main_depth {
+            let mut depth_copies_slot = self.depth_copies.borrow_mut();
+            let depth_copies =
+                Self::ensure_depth_copies(&mut depth_copies_slot, device, queue, size)?;
+            let mut depth_copy_passes = 0_u64;
+            let outline_depth_copy = needs_outline_depth.then(|| {
+                depth_copy_passes += 1;
+                depth_copies.encode_slot(device, encoder, 0, outline_depth)
+            });
+            let main_depth_copy = needs_main_depth.then(|| {
+                depth_copy_passes += 1;
+                depth_copies.encode_slot(device, encoder, 1, main_depth)
+            });
+            let external_targets = [
+                (
+                    "minecraft:entity_outline",
+                    PostEffectExternalTarget {
+                        color: outline_color,
+                        depth: outline_depth_copy,
+                        size,
+                    },
+                ),
+                (
+                    "minecraft:main",
+                    PostEffectExternalTarget {
+                        color: main_color,
+                        depth: main_depth_copy,
+                        size,
+                    },
+                ),
+            ];
+            let graph_passes = self.generation.execute_with_targets(
+                device,
+                queue,
+                encoder,
+                id,
+                &external_targets,
+                globals,
+            )?;
+            return Ok((graph_passes, depth_copy_passes));
+        }
+        let external_targets = [
+            (
+                "minecraft:entity_outline",
+                PostEffectExternalTarget {
+                    color: outline_color,
+                    depth: None,
+                    size,
+                },
+            ),
+            (
+                "minecraft:main",
+                PostEffectExternalTarget {
+                    color: main_color,
+                    depth: None,
+                    size,
+                },
+            ),
+        ];
+        let graph_passes = self.generation.execute_with_targets(
+            device,
+            queue,
+            encoder,
+            id,
+            &external_targets,
+            globals,
+        )?;
+        Ok((graph_passes, 0))
     }
 
     pub fn execute_transparency(
@@ -183,21 +381,8 @@ impl PostEffectGraphRuntime {
         globals: PostEffectGlobals,
     ) -> Result<(u64, u64)> {
         let mut depth_copies_slot = self.depth_copies.borrow_mut();
-        if depth_copies_slot.is_none() {
-            *depth_copies_slot = Some(PostEffectDepthCopies::new(
-                device,
-                targets.size[0],
-                targets.size[1],
-            )?);
-        }
-        let depth_copies = depth_copies_slot
-            .as_mut()
-            .expect("depth copies initialized above");
-        if let Some(replacement) =
-            depth_copies.prepare_resize_in_scope(device, targets.size[0], targets.size[1])?
-        {
-            depth_copies.apply_resize_with_retire(queue, Some(replacement));
-        }
+        let depth_copies =
+            Self::ensure_depth_copies(&mut depth_copies_slot, device, queue, targets.size)?;
         let depth_copy_passes = depth_copies.encode(
             device,
             encoder,

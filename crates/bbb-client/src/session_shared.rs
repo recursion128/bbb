@@ -26,6 +26,8 @@ use winit::{
     window::{CursorIcon, Window},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::simulation::effects::ResourceReloadEffect;
 use crate::{
     audio_runtime::{AudioEventSink, NativeAudioRuntime},
     camera_fov::CameraFovTickState,
@@ -59,10 +61,8 @@ use crate::{
     remote_debug::{RemoteDebugRendererSelection, RemoteDebugSelectionCache},
     resource_pack_runtime::ServerResourcePackRuntime,
     resource_reload::{
-        self, apply_item_runtime_world_defaults, apply_server_resource_pack_reload_effect,
-        client_resource_pack_diagnostics, commit_prepared_server_resource_pack_reload,
-        prepare_native_shader_resources, PreparedServerResourcePackReload, ResourceReloadAck,
-        SELECTED_LANGUAGE_PROBE_KEY,
+        self, apply_item_runtime_world_defaults, client_resource_pack_diagnostics,
+        PreparedServerResourcePackReload, ResourceReloadAck, SELECTED_LANGUAGE_PROBE_KEY,
     },
     runtime::{
         self, control_renderer_counters, dialog_ime_cursor_area, hud_player_list_is_visible,
@@ -76,7 +76,7 @@ use crate::{
     simulation::{
         self,
         commands::{CommandQueue, DebugProfilingLifecycle, SimulationCommand},
-        effects::{PlatformEffects, ResourceReloadEffect},
+        effects::PlatformEffects,
         InputLatencyTracker, SimulationCore, SimulationRenderContext, SimulationView, StepOutcome,
     },
     sky_assets::load_sky_textures,
@@ -319,9 +319,10 @@ pub(crate) fn configure_and_upload_initial_gpu_assets(
     );
     renderer.set_hud_chat_options(startup::hud_chat_options_from_args(args));
 
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(roots) = pack_roots.as_ref() {
-        let shader_resources =
-            prepare_native_shader_resources(roots).map(|resources| resources.renderer_projection());
+        let shader_resources = resource_reload::prepare_native_shader_resources(roots)
+            .map(|resources| resources.renderer_projection());
         if let Err(error) = shader_resources.and_then(|resources| {
             renderer.transactional_shader_resource_reload(&resources, true, |_| Ok(()))
         }) {
@@ -1457,6 +1458,7 @@ fn finalize_reload_commit(
     ]
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_prepared_reload_into_session(
     prepared: PreparedServerResourcePackReload,
@@ -1467,7 +1469,7 @@ pub(crate) fn commit_prepared_reload_into_session(
     state: &mut SessionRenderState,
     renderer: &mut bbb_client_render::Renderer,
 ) -> [SimulationCommand; 2] {
-    let ack = commit_prepared_server_resource_pack_reload(
+    let ack = resource_reload::commit_prepared_server_resource_pack_reload(
         prepared,
         pack_roots,
         audio_runtime,
@@ -1484,6 +1486,7 @@ pub(crate) fn commit_prepared_reload_into_session(
     finalize_reload_commit(ack, pack_roots.as_ref(), core, state, renderer)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_virtual_clock_reload_into_session(
     reload: ResourceReloadEffect,
@@ -1500,7 +1503,7 @@ pub(crate) fn apply_virtual_clock_reload_into_session(
     username: &str,
     command_queue: &CommandQueue,
 ) {
-    let ack = apply_server_resource_pack_reload_effect(
+    let ack = resource_reload::apply_server_resource_pack_reload_effect(
         reload,
         base_pack_roots,
         pack_roots,
@@ -1522,6 +1525,55 @@ pub(crate) fn apply_virtual_clock_reload_into_session(
     for cmd in finalize_reload_commit(ack, pack_roots.as_ref(), core, state, renderer) {
         command_queue.push(cmd);
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_prepared_reload_into_session(
+    prepared: PreparedServerResourcePackReload,
+    pack_roots: &mut Option<PackRoots>,
+    audio_runtime: &mut Option<NativeAudioRuntime>,
+    core: &mut SimulationCore,
+    state: &mut SessionRenderState,
+    renderer: &mut bbb_client_render::Renderer,
+) -> std::result::Result<resource_reload::StagedServerResourcePackReload, [SimulationCommand; 2]> {
+    resource_reload::stage_prepared_server_resource_pack_reload(
+        prepared,
+        pack_roots,
+        audio_runtime,
+        &core.item_runtime,
+        &core.terrain_textures,
+        renderer,
+    )
+    .map_err(|ack| finalize_reload_commit(*ack, pack_roots.as_ref(), core, state, renderer))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_staged_reload_into_session(
+    staged: resource_reload::StagedServerResourcePackReload,
+    pack_roots: &mut Option<PackRoots>,
+    audio_runtime: &mut Option<NativeAudioRuntime>,
+    particle_render_runtime: &mut Option<NativeParticleRenderRuntime>,
+    core: &mut SimulationCore,
+    state: &mut SessionRenderState,
+    renderer: &mut bbb_client_render::Renderer,
+) -> [SimulationCommand; 2] {
+    let ack = resource_reload::finish_staged_server_resource_pack_reload(
+        staged,
+        pack_roots,
+        audio_runtime,
+        &mut core.audio_counters,
+        &mut core.particle_runtime,
+        particle_render_runtime,
+        &mut core.item_runtime,
+        &mut core.terrain_textures,
+        &mut state.entity_variant_textures,
+        &mut state.terrain_upload,
+        &mut state.hud_render_runtime,
+        renderer,
+    );
+    finalize_reload_commit(ack, pack_roots.as_ref(), core, state, renderer)
 }
 
 const CONTROL_PUBLICATION_MIN_INTERVAL: Duration = Duration::from_millis(50);

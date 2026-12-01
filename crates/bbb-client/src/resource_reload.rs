@@ -164,6 +164,149 @@ pub(crate) fn failed_server_resource_pack_reload_ack(
     }
 }
 
+pub(crate) struct StagedServerResourcePackReload {
+    generation: u64,
+    client_locale: String,
+    staged: StagedNativeResourceReload,
+}
+
+impl StagedServerResourcePackReload {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn poll_validation(&self) -> Option<std::result::Result<(), String>> {
+        self.staged.gpu.poll_validation()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn spawn_validation(&mut self, on_resolved: impl FnOnce() + 'static) {
+        self.staged.gpu.spawn_validation(on_resolved);
+    }
+}
+
+struct StagedNativeResourceReload {
+    gpu: bbb_client_render::StagedResourceReload<(
+        TerrainTextureState,
+        crate::entity_assets::PreparedEntityTextures,
+    )>,
+    roots: PackRoots,
+    audio: PreparedAudioReload,
+    particles: NativeParticleResources,
+    items: NativeItemRuntime,
+    win_screen_resources: WinScreenResources,
+    install_periodic_notifications: Box<dyn FnOnce(&mut crate::runtime::HudRenderRuntime)>,
+    sound_events: bbb_client_assets::SoundEventRegistry,
+    jukebox_songs: bbb_client_assets::JukeboxSongRegistry,
+    shared_quad_indices: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_prepared_server_resource_pack_reload(
+    prepared_reload: PreparedServerResourcePackReload,
+    active_roots: &Option<PackRoots>,
+    audio_runtime: &Option<NativeAudioRuntime>,
+    item_runtime: &Option<NativeItemRuntime>,
+    terrain_textures: &TerrainTextureState,
+    renderer: &mut bbb_client_render::Renderer,
+) -> std::result::Result<StagedServerResourcePackReload, Box<ResourceReloadAck>> {
+    let generation = prepared_reload.generation;
+    let client_locale = prepared_reload.client_locale;
+    let staged = prepared_reload.outcome.and_then(|prepared| {
+        stage_native_resource_reload(
+            prepared,
+            prepared_reload.sound_events,
+            prepared_reload.jukebox_songs,
+            audio_runtime,
+            terrain_textures,
+            renderer,
+        )
+    });
+    match staged {
+        Ok(staged) => Ok(StagedServerResourcePackReload {
+            generation,
+            client_locale,
+            staged,
+        }),
+        Err(failure) => Err(Box::new(build_resource_reload_ack(
+            generation,
+            &client_locale,
+            active_roots.as_ref(),
+            item_runtime.as_ref(),
+            Err(failure),
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_staged_server_resource_pack_reload(
+    staged_reload: StagedServerResourcePackReload,
+    active_roots: &mut Option<PackRoots>,
+    audio_runtime: &mut Option<NativeAudioRuntime>,
+    audio_status: &mut AudioCounters,
+    particle_runtime: &mut Option<NativeParticleRuntime>,
+    particle_render_runtime: &mut Option<NativeParticleRenderRuntime>,
+    item_runtime: &mut Option<NativeItemRuntime>,
+    terrain_textures: &mut TerrainTextureState,
+    entity_variant_textures: &mut NativeEntityVariantTextureRuntime,
+    terrain_upload: &mut TerrainUploadState,
+    hud_render_runtime: &mut crate::runtime::HudRenderRuntime,
+    renderer: &mut bbb_client_render::Renderer,
+) -> ResourceReloadAck {
+    let generation = staged_reload.generation;
+    let client_locale = staged_reload.client_locale;
+    let result = finish_staged_native_resource_reload(
+        staged_reload.staged,
+        active_roots,
+        audio_runtime,
+        audio_status,
+        particle_runtime,
+        particle_render_runtime,
+        item_runtime,
+        terrain_textures,
+        entity_variant_textures,
+        terrain_upload,
+        hud_render_runtime,
+        renderer,
+    );
+    build_resource_reload_ack(
+        generation,
+        &client_locale,
+        active_roots.as_ref(),
+        item_runtime.as_ref(),
+        result,
+    )
+}
+
+fn build_resource_reload_ack(
+    generation: u64,
+    client_locale: &str,
+    active_roots: Option<&PackRoots>,
+    item_runtime: Option<&NativeItemRuntime>,
+    result: std::result::Result<ResourceReloadSimulationCommit, NativeResourceReloadFailure>,
+) -> ResourceReloadAck {
+    let (result, failure) = match result {
+        Ok(commit) => (Ok(commit), None),
+        Err(failure) => {
+            let error = format!("{:#}", failure.error);
+            (Err(error.clone()), Some((failure.stage, error)))
+        }
+    };
+    let diagnostics = client_resource_reload_diagnostics(
+        active_roots,
+        item_runtime.is_some_and(NativeItemRuntime::language_bidirectional),
+        Some(client_locale),
+        item_runtime.map(|runtime| runtime.localized_text(SELECTED_LANGUAGE_PROBE_KEY)),
+        generation,
+        failure
+            .as_ref()
+            .map(|(stage, error)| (*stage, error.as_str())),
+    );
+    ResourceReloadAck {
+        generation,
+        diagnostics,
+        result,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_prepared_server_resource_pack_reload(
     prepared_reload: PreparedServerResourcePackReload,
@@ -179,13 +322,16 @@ pub(crate) fn commit_prepared_server_resource_pack_reload(
     hud_render_runtime: &mut crate::runtime::HudRenderRuntime,
     renderer: &mut bbb_client_render::Renderer,
 ) -> ResourceReloadAck {
-    let generation = prepared_reload.generation;
-    let client_locale = prepared_reload.client_locale;
-    let result = prepared_reload.outcome.and_then(|prepared| {
-        commit_native_resource_reload(
-            prepared,
-            prepared_reload.sound_events,
-            prepared_reload.jukebox_songs,
+    match stage_prepared_server_resource_pack_reload(
+        prepared_reload,
+        active_roots,
+        audio_runtime,
+        item_runtime,
+        terrain_textures,
+        renderer,
+    ) {
+        Ok(staged) => finish_staged_server_resource_pack_reload(
+            staged,
             active_roots,
             audio_runtime,
             audio_status,
@@ -197,36 +343,12 @@ pub(crate) fn commit_prepared_server_resource_pack_reload(
             terrain_upload,
             hud_render_runtime,
             renderer,
-        )
-    });
-    let (result, failure) = match result {
-        Ok(commit) => (Ok(commit), None),
-        Err(failure) => {
-            let error = format!("{:#}", failure.error);
-            (Err(error.clone()), Some((failure.stage, error)))
-        }
-    };
-    let diagnostics = client_resource_reload_diagnostics(
-        active_roots.as_ref(),
-        item_runtime
-            .as_ref()
-            .is_some_and(NativeItemRuntime::language_bidirectional),
-        Some(&client_locale),
-        item_runtime
-            .as_ref()
-            .map(|runtime| runtime.localized_text(SELECTED_LANGUAGE_PROBE_KEY)),
-        generation,
-        failure
-            .as_ref()
-            .map(|(stage, error)| (*stage, error.as_str())),
-    );
-    ResourceReloadAck {
-        generation,
-        diagnostics,
-        result,
+        ),
+        Err(ack) => *ack,
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_server_resource_pack_reload_effect(
     effect: ResourceReloadEffect,
@@ -275,22 +397,14 @@ pub(crate) fn apply_server_resource_pack_reload_effect(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn commit_native_resource_reload(
+fn stage_native_resource_reload(
     mut prepared: PreparedNativeResourceReload,
     sound_events: bbb_client_assets::SoundEventRegistry,
     jukebox_songs: bbb_client_assets::JukeboxSongRegistry,
-    active_roots: &mut Option<PackRoots>,
-    audio_runtime: &mut Option<NativeAudioRuntime>,
-    audio_status: &mut AudioCounters,
-    particle_runtime: &mut Option<NativeParticleRuntime>,
-    particle_render_runtime: &mut Option<NativeParticleRenderRuntime>,
-    item_runtime: &mut Option<NativeItemRuntime>,
-    terrain_textures: &mut TerrainTextureState,
-    entity_variant_textures: &mut NativeEntityVariantTextureRuntime,
-    terrain_upload: &mut TerrainUploadState,
-    hud_render_runtime: &mut crate::runtime::HudRenderRuntime,
+    audio_runtime: &Option<NativeAudioRuntime>,
+    terrain_textures: &TerrainTextureState,
     renderer: &mut bbb_client_render::Renderer,
-) -> std::result::Result<ResourceReloadSimulationCommit, NativeResourceReloadFailure> {
+) -> std::result::Result<StagedNativeResourceReload, NativeResourceReloadFailure> {
     let periodic_notification_generation = prepared.periodic_notifications.generation();
     let periodic_notification_schedule =
         crate::runtime::HudRenderRuntime::prepare_periodic_notifications(
@@ -317,8 +431,8 @@ fn commit_native_resource_reload(
     let shader_resources = prepared.post_effects.renderer_projection();
     let win_screen_resources = prepared.win_screen_resources;
     let entity_textures = prepared.entity_textures;
-    let (mut next_terrain_textures, prepared_entity_textures) = renderer
-        .transactional_shader_resource_reload(&shader_resources, false, |renderer| {
+    let gpu = renderer
+        .stage_shader_resource_reload(&shader_resources, false, |renderer| {
             upload_reload_atlases(renderer, &prepared.particles.render, &mut prepared.items)?;
             let textures = try_load_terrain_textures(
                 renderer,
@@ -354,9 +468,57 @@ fn commit_native_resource_reload(
             stage: "commit",
             error,
         })?;
+    Ok(StagedNativeResourceReload {
+        gpu,
+        roots: prepared.roots,
+        audio: prepared.audio,
+        particles: prepared.particles,
+        items: prepared.items,
+        win_screen_resources,
+        install_periodic_notifications: Box::new(move |hud_render_runtime| {
+            hud_render_runtime.install_periodic_notifications(
+                periodic_notification_generation,
+                periodic_notification_schedule,
+                bbb_client_clock::now(),
+            );
+        }),
+        sound_events,
+        jukebox_songs,
+        shared_quad_indices,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_staged_native_resource_reload(
+    mut staged: StagedNativeResourceReload,
+    active_roots: &mut Option<PackRoots>,
+    audio_runtime: &mut Option<NativeAudioRuntime>,
+    audio_status: &mut AudioCounters,
+    particle_runtime: &mut Option<NativeParticleRuntime>,
+    particle_render_runtime: &mut Option<NativeParticleRenderRuntime>,
+    item_runtime: &mut Option<NativeItemRuntime>,
+    terrain_textures: &mut TerrainTextureState,
+    entity_variant_textures: &mut NativeEntityVariantTextureRuntime,
+    terrain_upload: &mut TerrainUploadState,
+    hud_render_runtime: &mut crate::runtime::HudRenderRuntime,
+    renderer: &mut bbb_client_render::Renderer,
+) -> std::result::Result<ResourceReloadSimulationCommit, NativeResourceReloadFailure> {
+    if matches!(staged.audio, PreparedAudioReload::Existing(_)) && audio_runtime.is_none() {
+        renderer.discard_staged_resource_reload(staged.gpu);
+        return Err(NativeResourceReloadFailure {
+            stage: "commit",
+            error: anyhow::anyhow!("existing native audio runtime disappeared during reload"),
+        });
+    }
+    let (mut next_terrain_textures, prepared_entity_textures) = renderer
+        .commit_staged_resource_reload(staged.gpu)
+        .map_err(|error| NativeResourceReloadFailure {
+            stage: "commit",
+            error,
+        })?;
     // Commit irreversible audio generation reload only after the renderer
-    // shader/resource transaction has committed.
-    match prepared.audio {
+    // shader/resource transaction has validated and committed.
+    match staged.audio {
         PreparedAudioReload::Existing(reload) => {
             if let Some(audio) = audio_runtime.as_mut() {
                 audio.commit_reload(reload);
@@ -365,46 +527,38 @@ fn commit_native_resource_reload(
         PreparedAudioReload::Disabled => {}
     }
     if let Some(audio) = audio_runtime.as_mut() {
-        audio.set_sound_event_registry(sound_events);
-        audio.set_jukebox_song_registry(jukebox_songs);
+        audio.set_sound_event_registry(staged.sound_events);
+        audio.set_jukebox_song_registry(staged.jukebox_songs);
         *audio_status = audio.counters();
     }
-    crate::narrator_runtime::update_localized_status_labels(|key| {
-        prepared.items.localized_text(key)
-    });
-    let reuse_terrain_meshes = shared_quad_indices == renderer.uses_embedded_terrain_shader()
+    crate::narrator_runtime::update_localized_status_labels(|key| staged.items.localized_text(key));
+    let reuse_terrain_meshes = staged.shared_quad_indices
+        == renderer.uses_embedded_terrain_shader()
         && next_terrain_textures.preserve_mesh_inputs_from(terrain_textures);
-    hud_render_runtime.install_periodic_notifications(
-        periodic_notification_generation,
-        periodic_notification_schedule,
-        bbb_client_clock::now(),
-    );
-    prepared
+    (staged.install_periodic_notifications)(hud_render_runtime);
+    staged
         .particles
         .simulation
         .set_terrain_textures(&next_terrain_textures);
-    prepared
-        .particles
-        .simulation
-        .set_item_runtime(&prepared.items);
+    staged.particles.simulation.set_item_runtime(&staged.items);
 
     // Every fallible reload step has committed. Move the process-owned skin
     // caches only now so any earlier failure leaves the previous generation
     // complete and untouched; retained decoded images will be re-published
     // after the renderer observes the new resource generation.
     if let Some(previous) = item_runtime.as_mut() {
-        prepared.items.adopt_profile_texture_runtime(previous);
+        staged.items.adopt_profile_texture_runtime(previous);
     }
-    prepared.items.enable_profile_network_queues();
+    staged.items.enable_profile_network_queues();
 
-    let NativeParticleResources { simulation, render } = prepared.particles;
-    let item_defaults = ItemRuntimeWorldDefaults::from_runtime(&prepared.items);
+    let NativeParticleResources { simulation, render } = staged.particles;
+    let item_defaults = ItemRuntimeWorldDefaults::from_runtime(&staged.items);
     let available_command_sounds = audio_runtime
         .as_ref()
         .map(NativeAudioRuntime::available_sound_ids)
         .unwrap_or_default();
     let rig_catalog = std::sync::Arc::new(
-        bbb_client_assets::EntityRigCatalog::load(Some(&prepared.roots))
+        bbb_client_assets::EntityRigCatalog::load(Some(&staged.roots))
             .unwrap_or_else(|_| bbb_client_assets::EntityRigCatalog::builtin_default()),
     );
     renderer.set_data_driven_entity_rigs(rig_catalog.rigs());
@@ -412,18 +566,18 @@ fn commit_native_resource_reload(
     *terrain_textures = next_terrain_textures;
     *particle_runtime = Some(simulation);
     *entity_variant_textures = NativeEntityVariantTextureRuntime::new(
-        Some(prepared.roots.clone()),
+        Some(staged.roots.clone()),
         prepared_entity_textures,
     )
     .with_rig_catalog(rig_catalog);
     *particle_render_runtime = Some(render);
-    *item_runtime = Some(prepared.items);
-    *active_roots = Some(prepared.roots);
+    *item_runtime = Some(staged.items);
+    *active_roots = Some(staged.roots);
     terrain_upload.replace_mesh_resources(!reuse_terrain_meshes);
     Ok(ResourceReloadSimulationCommit {
         item_defaults,
         available_command_sounds,
-        win_screen_resources,
+        win_screen_resources: staged.win_screen_resources,
     })
 }
 
