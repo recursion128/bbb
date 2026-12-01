@@ -20,7 +20,52 @@ pub enum WsMessage {
     Binary(Vec<u8>),
     Ping(Vec<u8>),
     Pong(Vec<u8>),
-    Close,
+    Close(Vec<u8>),
+}
+
+/// Zero-copy view into a decoded WebSocket message borrowed from the reader's
+/// reusable buffer (either `WsReadState::buf` for single-frame messages or
+/// `WsReadState::frag_payload` for reassembled fragmented messages).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsFrameRef<'a> {
+    Text(&'a str),
+    Binary(&'a [u8]),
+    Ping(&'a [u8]),
+    Pong(&'a [u8]),
+    Close(&'a [u8]),
+}
+
+impl WsFrameRef<'_> {
+    pub fn into_owned(self) -> WsMessage {
+        match self {
+            Self::Text(text) => WsMessage::Text(text.to_owned()),
+            Self::Binary(bytes) => WsMessage::Binary(bytes.to_vec()),
+            Self::Ping(bytes) => WsMessage::Ping(bytes.to_vec()),
+            Self::Pong(bytes) => WsMessage::Pong(bytes.to_vec()),
+            Self::Close(bytes) => WsMessage::Close(bytes.to_vec()),
+        }
+    }
+}
+
+/// Validates a peer-supplied RFC 6455 Close frame payload and builds the reply
+/// payload to echo back. Preserves valid status code + UTF-8 reason, and
+/// substitutes RFC 6455 protocol/data error codes for malformed close payloads.
+pub fn sanitize_close_reply_payload(payload: &[u8]) -> Vec<u8> {
+    if payload.is_empty() {
+        return Vec::new();
+    }
+    if payload.len() == 1 {
+        return 1002u16.to_be_bytes().to_vec();
+    }
+    let code = u16::from_be_bytes([payload[0], payload[1]]);
+    if code < 1000 || matches!(code, 1004 | 1005 | 1006 | 1015) || code >= 5000 {
+        return 1002u16.to_be_bytes().to_vec();
+    }
+    if std::str::from_utf8(&payload[2..]).is_err() {
+        return 1007u16.to_be_bytes().to_vec();
+    }
+    let keep = payload.len().min(MAX_WS_CONTROL_PAYLOAD_BYTES);
+    payload[..keep].to_vec()
 }
 
 pub fn compute_accept_key(sec_websocket_key: &str) -> String {
@@ -100,12 +145,26 @@ where
     Ok(Some(complete_ws_upgrade(&accept, stream, leftover).await?))
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ParsedFrameRange {
+    Buf {
+        opcode: u8,
+        start: usize,
+        end: usize,
+    },
+    Frag {
+        opcode: u8,
+    },
+}
+
 struct WsReadState {
     buf: Vec<u8>,
     pos: usize,
     filled: usize,
     frag_opcode: Option<u8>,
     frag_payload: Vec<u8>,
+    pending_buf_reset: bool,
+    pending_frag_clear: bool,
 }
 
 impl WsReadState {
@@ -119,6 +178,29 @@ impl WsReadState {
             filled,
             frag_opcode: None,
             frag_payload: Vec::new(),
+            pending_buf_reset: false,
+            pending_frag_clear: false,
+        }
+    }
+
+    fn apply_deferred_resets(&mut self) {
+        if self.pending_buf_reset {
+            self.pending_buf_reset = false;
+            if self.pos == self.filled {
+                self.pos = 0;
+                self.filled = 0;
+                if self.buf.len() > WS_READ_BUF_INITIAL * 4 {
+                    self.buf.truncate(WS_READ_BUF_INITIAL);
+                    self.buf.shrink_to(WS_READ_BUF_INITIAL);
+                }
+            }
+        }
+        if self.pending_frag_clear {
+            self.pending_frag_clear = false;
+            self.frag_payload.clear();
+            if self.frag_payload.capacity() > WS_READ_BUF_INITIAL * 4 {
+                self.frag_payload.shrink_to(WS_READ_BUF_INITIAL);
+            }
         }
     }
 
@@ -170,7 +252,8 @@ impl WsReadState {
         Ok(Some((header_total, payload_len)))
     }
 
-    fn try_parse_buffered_message(&mut self) -> Result<Option<WsMessage>> {
+    fn parse_next_buffered_range(&mut self) -> Result<Option<ParsedFrameRange>> {
+        self.apply_deferred_resets();
         loop {
             let Some((header_total, payload_len)) = self.peek_frame_requirement()? else {
                 return Ok(None);
@@ -202,28 +285,30 @@ impl WsReadState {
                 xor_mask_in_place(&mut self.buf[payload_start..payload_end], key);
             }
 
-            let reset_after = self.pos == self.filled;
-            let result = match opcode {
-                0x8 => Some(WsMessage::Close),
-                0x9 => Some(WsMessage::Ping(
-                    self.buf[payload_start..payload_end].to_vec(),
-                )),
-                0xA => Some(WsMessage::Pong(
-                    self.buf[payload_start..payload_end].to_vec(),
-                )),
+            let reached_end = self.pos == self.filled;
+            let parsed = match opcode {
+                0x8..=0xA => Some(ParsedFrameRange::Buf {
+                    opcode,
+                    start: payload_start,
+                    end: payload_end,
+                }),
                 0x1 | 0x2 => {
                     if self.frag_opcode.is_some() {
                         bail!(
                             "received new WebSocket data frame while fragmented message in flight"
                         );
                     }
-                    let slice = &self.buf[payload_start..payload_end];
                     if fin {
-                        Some(decode_complete_slice(opcode, slice)?)
+                        Some(ParsedFrameRange::Buf {
+                            opcode,
+                            start: payload_start,
+                            end: payload_end,
+                        })
                     } else {
                         self.frag_opcode = Some(opcode);
                         self.frag_payload.clear();
-                        self.frag_payload.extend_from_slice(slice);
+                        self.frag_payload
+                            .extend_from_slice(&self.buf[payload_start..payload_end]);
                         None
                     }
                 }
@@ -238,8 +323,10 @@ impl WsReadState {
                     self.frag_payload.extend_from_slice(slice);
                     if fin {
                         self.frag_opcode = None;
-                        let full = std::mem::take(&mut self.frag_payload);
-                        Some(decode_complete_vec(active_opcode, full)?)
+                        self.pending_frag_clear = true;
+                        Some(ParsedFrameRange::Frag {
+                            opcode: active_opcode,
+                        })
                     } else {
                         None
                     }
@@ -247,28 +334,54 @@ impl WsReadState {
                 other => bail!("unrecognized WebSocket opcode {other:#x}"),
             };
 
-            if reset_after {
-                self.pos = 0;
-                self.filled = 0;
-                if self.buf.len() > WS_READ_BUF_INITIAL * 4 {
-                    self.buf.truncate(WS_READ_BUF_INITIAL);
-                    self.buf.shrink_to(WS_READ_BUF_INITIAL);
+            if reached_end {
+                if parsed.is_some() {
+                    // Keep the unmasked payload slice valid for the returned borrow;
+                    // the next read resets `pos`/`filled` and shrinks oversized buffers.
+                    self.pending_buf_reset = true;
+                } else {
+                    self.pending_buf_reset = true;
+                    self.apply_deferred_resets();
                 }
             }
 
-            if let Some(msg) = result {
-                return Ok(Some(msg));
+            if let Some(range) = parsed {
+                return Ok(Some(range));
             }
         }
     }
 
-    async fn recv_message<R>(&mut self, inner: &mut R) -> Result<Option<WsMessage>>
+    fn frame_ref_from_range(&self, range: ParsedFrameRange) -> Result<WsFrameRef<'_>> {
+        let (opcode, slice) = match range {
+            ParsedFrameRange::Buf { opcode, start, end } => (opcode, &self.buf[start..end]),
+            ParsedFrameRange::Frag { opcode } => (opcode, self.frag_payload.as_slice()),
+        };
+        match opcode {
+            0x1 => Ok(WsFrameRef::Text(
+                std::str::from_utf8(slice).context("WebSocket text frame is not valid UTF-8")?,
+            )),
+            0x2 => Ok(WsFrameRef::Binary(slice)),
+            0x8 => Ok(WsFrameRef::Close(slice)),
+            0x9 => Ok(WsFrameRef::Ping(slice)),
+            0xA => Ok(WsFrameRef::Pong(slice)),
+            other => bail!("invalid WebSocket opcode {other:#x}"),
+        }
+    }
+
+    fn try_parse_buffered_frame(&mut self) -> Result<Option<WsFrameRef<'_>>> {
+        let Some(range) = self.parse_next_buffered_range()? else {
+            return Ok(None);
+        };
+        self.frame_ref_from_range(range).map(Some)
+    }
+
+    async fn recv_frame_range<R>(&mut self, inner: &mut R) -> Result<Option<ParsedFrameRange>>
     where
         R: AsyncRead + Unpin,
     {
         loop {
-            if let Some(msg) = self.try_parse_buffered_message()? {
-                return Ok(Some(msg));
+            if let Some(range) = self.parse_next_buffered_range()? {
+                return Ok(Some(range));
             }
 
             if self.pos > 0 {
@@ -325,6 +438,27 @@ impl WsReadState {
             }
             self.filled += n;
         }
+    }
+
+    async fn recv_frame<R>(&mut self, inner: &mut R) -> Result<Option<WsFrameRef<'_>>>
+    where
+        R: AsyncRead + Unpin,
+    {
+        let Some(range) = self.recv_frame_range(inner).await? else {
+            return Ok(None);
+        };
+        self.frame_ref_from_range(range).map(Some)
+    }
+
+    async fn recv_message<R>(&mut self, inner: &mut R) -> Result<Option<WsMessage>>
+    where
+        R: AsyncRead + Unpin,
+    {
+        Ok(self.recv_frame(inner).await?.map(WsFrameRef::into_owned))
+    }
+
+    fn try_parse_buffered_message(&mut self) -> Result<Option<WsMessage>> {
+        Ok(self.try_parse_buffered_frame()?.map(WsFrameRef::into_owned))
     }
 }
 
@@ -395,6 +529,14 @@ where
     pub fn try_recv_buffered(&mut self) -> Result<Option<WsMessage>> {
         self.state.try_parse_buffered_message()
     }
+
+    pub async fn recv_frame(&mut self) -> Result<Option<WsFrameRef<'_>>> {
+        self.state.recv_frame(&mut self.inner).await
+    }
+
+    pub fn try_recv_buffered_frame(&mut self) -> Result<Option<WsFrameRef<'_>>> {
+        self.state.try_parse_buffered_frame()
+    }
 }
 
 pub struct WsWriter<W> {
@@ -439,33 +581,11 @@ fn xor_mask_in_place(payload: &mut [u8], key: [u8; 4]) {
     }
 }
 
-fn decode_complete_slice(opcode: u8, payload: &[u8]) -> Result<WsMessage> {
-    match opcode {
-        0x1 => Ok(WsMessage::Text(
-            std::str::from_utf8(payload)
-                .context("WebSocket text frame is not valid UTF-8")?
-                .to_owned(),
-        )),
-        0x2 => Ok(WsMessage::Binary(payload.to_vec())),
-        _ => bail!("invalid data opcode {opcode}"),
-    }
-}
-
-fn decode_complete_vec(opcode: u8, payload: Vec<u8>) -> Result<WsMessage> {
-    match opcode {
-        0x1 => Ok(WsMessage::Text(
-            String::from_utf8(payload).context("WebSocket text frame is not valid UTF-8")?,
-        )),
-        0x2 => Ok(WsMessage::Binary(payload)),
-        _ => bail!("invalid data opcode {opcode}"),
-    }
-}
-
 fn message_opcode_and_payload(msg: &WsMessage) -> (u8, &[u8]) {
     match msg {
         WsMessage::Text(text) => (0x1, text.as_bytes()),
         WsMessage::Binary(bytes) => (0x2, bytes.as_slice()),
-        WsMessage::Close => (0x8, &[]),
+        WsMessage::Close(bytes) => (0x8, bytes.as_slice()),
         WsMessage::Ping(bytes) => (0x9, bytes.as_slice()),
         WsMessage::Pong(bytes) => (0xA, bytes.as_slice()),
     }
@@ -606,6 +726,41 @@ mod tests {
             ws.read_state.buf.len() <= WS_READ_BUF_INITIAL,
             "buffer eagerly grew to {} bytes without receiving payload",
             ws.read_state.buf.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn recv_frame_borrows_unmasked_payload_and_preserves_close_payload() {
+        let (mut tx, rx) = tokio::io::duplex(256);
+        let mask = [0x11, 0x22, 0x33, 0x44];
+        let payload = b"minecraft-frame";
+        let mut frame = vec![0x82, 0x80 | (payload.len() as u8)];
+        frame.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            frame.push(*b ^ mask[i & 3]);
+        }
+        let mut close = 1000u16.to_be_bytes().to_vec();
+        close.extend_from_slice(b"bye");
+        frame.push(0x88);
+        frame.push(close.len() as u8);
+        frame.extend_from_slice(&close);
+        tx.write_all(&frame).await.unwrap();
+        drop(tx);
+
+        let ws = WsStream::new(rx, Vec::new());
+        let (mut reader, _writer) = ws.into_parts();
+        let first = reader.recv_frame().await.unwrap().unwrap();
+        assert_eq!(first, WsFrameRef::Binary(payload.as_slice()));
+        let second = reader.try_recv_buffered_frame().unwrap().unwrap();
+        assert_eq!(second, WsFrameRef::Close(close.as_slice()));
+        assert_eq!(sanitize_close_reply_payload(&close), close);
+        assert_eq!(
+            sanitize_close_reply_payload(&[0x03]),
+            1002u16.to_be_bytes().to_vec()
+        );
+        assert_eq!(
+            sanitize_close_reply_payload(&[0x03, 0xe8, 0xff]),
+            1007u16.to_be_bytes().to_vec()
         );
     }
 }

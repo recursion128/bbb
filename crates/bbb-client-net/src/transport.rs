@@ -14,14 +14,43 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> ClientStream for T {}
 
 pub(crate) type BoxedClientStream = Box<dyn ClientStream>;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn should_request_gateway_srv(server_address: &str) -> bool {
+    let Ok((host, port)) = crate::types::split_host_port(server_address) else {
+        return false;
+    };
+    port == crate::types::DEFAULT_SERVER_PORT
+        && host.parse::<std::net::IpAddr>().is_err()
+        && !host.eq_ignore_ascii_case("localhost")
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn build_gateway_ws_url(gateway: &str, server_address: &str) -> String {
     let encoded: String = url::form_urlencoded::byte_serialize(server_address.as_bytes()).collect();
-    if gateway.contains('?') {
+    let base = if gateway.contains('?') {
         format!("{gateway}&server={encoded}")
     } else {
         format!("{gateway}?server={encoded}")
+    };
+    if should_request_gateway_srv(server_address) {
+        format!("{base}&srv=1")
+    } else {
+        base
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parse_gateway_srv_metadata(text: &str) -> anyhow::Result<Option<(String, u16)>> {
+    #[derive(serde::Deserialize)]
+    struct GatewaySrvMetadata {
+        srv_redirect: Option<(String, u16)>,
+    }
+    let parsed: GatewaySrvMetadata = serde_json::from_str(text)
+        .map_err(|err| anyhow::anyhow!("decode gateway SRV metadata: {err}"))?;
+    Ok(parsed.srv_redirect.and_then(|(host, port)| {
+        let trimmed = host.trim().trim_end_matches('.');
+        (!trimmed.is_empty() && port != 0).then(|| (trimmed.to_string(), port))
+    }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -323,7 +352,7 @@ mod wasm {
     use super::{
         build_gateway_ws_url,
         coalesce::{OutboundCoalesceShared, MAX_WS_SINGLE_FRAME_BYTES},
-        BoxedClientStream,
+        parse_gateway_srv_metadata, should_request_gateway_srv, BoxedClientStream,
     };
 
     const WS_INBOUND_CHANNEL_CAPACITY: usize = 2048;
@@ -503,6 +532,7 @@ mod wasm {
             Some(gateway) => gateway.to_string(),
             None => default_gateway_from_global()?,
         };
+        let expects_srv_metadata = should_request_gateway_srv(address);
         let ws_url = build_gateway_ws_url(&gateway, address);
         let ws =
             WebSocket::new(&ws_url).map_err(|err| anyhow!("open WebSocket {ws_url}: {err:?}"))?;
@@ -510,6 +540,8 @@ mod wasm {
 
         let (open_tx, open_rx) = oneshot::channel::<Result<()>>();
         let open_tx = Rc::new(RefCell::new(Some(open_tx)));
+        let (srv_tx, srv_rx) = oneshot::channel::<Result<Option<(String, u16)>>>();
+        let srv_tx = Rc::new(RefCell::new(expects_srv_metadata.then_some(srv_tx)));
         let (inbound_tx, inbound_rx) =
             mpsc::channel::<io::Result<Bytes>>(WS_INBOUND_CHANNEL_CAPACITY);
         let inbound_tx_cell = Rc::new(RefCell::new(Some(inbound_tx)));
@@ -525,9 +557,11 @@ mod wasm {
         });
 
         let msg_tx = Rc::clone(&inbound_tx_cell);
+        let msg_srv = Rc::clone(&srv_tx);
         let ws_for_msg = ws.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-            if let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() {
+            let data = event.data();
+            if let Ok(buffer) = data.clone().dyn_into::<js_sys::ArrayBuffer>() {
                 let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
                 let overflow = {
                     let guard = msg_tx.borrow();
@@ -543,15 +577,24 @@ mod wasm {
                     let _ = msg_tx.borrow_mut().take();
                     let _ = ws_for_msg.close_with_code_and_reason(1009, "inbound queue overflow");
                 }
+            } else if let Some(text) = data.as_string() {
+                if let Some(tx) = msg_srv.borrow_mut().take() {
+                    let _ = tx.send(parse_gateway_srv_metadata(&text));
+                }
             }
         });
 
         let err_open = Rc::clone(&open_tx);
+        let err_srv = Rc::clone(&srv_tx);
         let err_inbound = Rc::clone(&inbound_tx_cell);
         let url_for_err = ws_url.clone();
         let on_error = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
             if let Some(tx) = err_open.borrow_mut().take() {
                 let _ = tx.send(Err(anyhow!("WebSocket connection failed: {url_for_err}")));
+            } else if let Some(tx) = err_srv.borrow_mut().take() {
+                let _ = tx.send(Err(anyhow!(
+                    "WebSocket failed while awaiting SRV metadata: {url_for_err}"
+                )));
             } else if let Some(tx) = err_inbound.borrow_mut().take() {
                 let _ = tx.try_send(Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
@@ -561,11 +604,19 @@ mod wasm {
         });
 
         let close_open = Rc::clone(&open_tx);
+        let close_srv = Rc::clone(&srv_tx);
         let close_inbound = Rc::clone(&inbound_tx_cell);
         let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |event: CloseEvent| {
             if let Some(tx) = close_open.borrow_mut().take() {
                 let _ = tx.send(Err(anyhow!(
                     "WebSocket closed before open (code {}, reason {:?})",
+                    event.code(),
+                    event.reason()
+                )));
+            }
+            if let Some(tx) = close_srv.borrow_mut().take() {
+                let _ = tx.send(Err(anyhow!(
+                    "WebSocket closed before SRV metadata (code {}, reason {:?})",
                     event.code(),
                     event.reason()
                 )));
@@ -598,6 +649,21 @@ mod wasm {
             }
         };
         open_outcome?;
+
+        let srv_redirect = if expects_srv_metadata {
+            tokio::select! {
+                res = srv_rx => res.map_err(|_| anyhow!("WebSocket SRV metadata channel dropped"))??,
+                _ = sleep_ms(timeout_ms) => {
+                    return Err(anyhow::Error::new(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("WebSocket SRV metadata timed out: {ws_url}"),
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+
         let ws = ws_guard.disarm();
 
         let outbound = OutboundCoalesceShared::new();
@@ -642,7 +708,7 @@ mod wasm {
                 pending_read: Bytes::new(),
                 eof: false,
             }),
-            None,
+            srv_redirect,
         ))
     }
 }
@@ -811,5 +877,34 @@ mod tests {
         .await;
         // Connection to closed localhost:25565 may fail, but must not panic in SRV lookup.
         let _ = result;
+    }
+
+    #[test]
+    fn gateway_ws_url_requests_srv_only_for_default_port_hostnames_and_parses_metadata() {
+        assert_eq!(
+            super::build_gateway_ws_url("ws://localhost:8080/ws", "play.example.com"),
+            "ws://localhost:8080/ws?server=play.example.com&srv=1"
+        );
+        assert_eq!(
+            super::build_gateway_ws_url("ws://localhost:8080/ws", "play.example.com:25565"),
+            "ws://localhost:8080/ws?server=play.example.com%3A25565&srv=1"
+        );
+        assert_eq!(
+            super::build_gateway_ws_url("ws://localhost:8080/ws", "play.example.com:25566"),
+            "ws://localhost:8080/ws?server=play.example.com%3A25566"
+        );
+        assert_eq!(
+            super::build_gateway_ws_url("ws://localhost:8080/ws", "127.0.0.1:25565"),
+            "ws://localhost:8080/ws?server=127.0.0.1%3A25565"
+        );
+        assert_eq!(
+            super::parse_gateway_srv_metadata(r#"{"srv_redirect":["backend.example.com.",25577]}"#)
+                .unwrap(),
+            Some(("backend.example.com".to_string(), 25577))
+        );
+        assert_eq!(
+            super::parse_gateway_srv_metadata(r#"{"srv_redirect":null}"#).unwrap(),
+            None
+        );
     }
 }

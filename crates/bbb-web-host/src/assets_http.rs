@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::SystemTime,
 };
@@ -80,6 +80,152 @@ struct CachedPkgAsset {
     gzip: Option<Bytes>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PkgVersionKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+struct InFlightPkgBuild {
+    result: Mutex<Option<Option<CachedPkgAsset>>>,
+    ready_sync: Condvar,
+    ready_async: tokio::sync::Notify,
+}
+
+impl InFlightPkgBuild {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            ready_sync: Condvar::new(),
+            ready_async: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn finish(&self, value: Option<CachedPkgAsset>) {
+        let mut guard = self.result.lock().unwrap_or_else(|err| err.into_inner());
+        if guard.is_none() {
+            *guard = Some(value);
+        }
+        drop(guard);
+        self.ready_sync.notify_all();
+        self.ready_async.notify_waiters();
+    }
+
+    fn wait_sync(&self) -> Option<CachedPkgAsset> {
+        let mut guard = self.result.lock().unwrap_or_else(|err| err.into_inner());
+        while guard.is_none() {
+            guard = self
+                .ready_sync
+                .wait(guard)
+                .unwrap_or_else(|err| err.into_inner());
+        }
+        guard.as_ref().and_then(Clone::clone)
+    }
+
+    async fn wait_async(&self) -> Option<CachedPkgAsset> {
+        loop {
+            let notified = self.ready_async.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let guard = self.result.lock().unwrap_or_else(|err| err.into_inner());
+                if let Some(res) = guard.as_ref() {
+                    return res.clone();
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct PkgCacheState {
+    entries: HashMap<PathBuf, CachedPkgAsset>,
+    in_flight: HashMap<PkgVersionKey, Arc<InFlightPkgBuild>>,
+}
+
+struct PkgAssetCache {
+    state: Mutex<PkgCacheState>,
+    build_count: AtomicU64,
+}
+
+impl Default for PkgAssetCache {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(PkgCacheState::default()),
+            build_count: AtomicU64::new(0),
+        }
+    }
+}
+
+enum PkgAcquireOutcome {
+    Hit(CachedPkgAsset),
+    Wait(Arc<InFlightPkgBuild>),
+    Build(Arc<InFlightPkgBuild>),
+}
+
+struct InFlightBuildGuard {
+    cache: Arc<PkgAssetCache>,
+    key: PkgVersionKey,
+    slot: Arc<InFlightPkgBuild>,
+    finished: bool,
+}
+
+impl InFlightBuildGuard {
+    fn complete(mut self, built: Option<CachedPkgAsset>) -> Option<CachedPkgAsset> {
+        {
+            let mut guard = self
+                .cache
+                .state
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some(asset) = built.as_ref() {
+                guard.entries.insert(self.key.path.clone(), asset.clone());
+            }
+            guard.in_flight.remove(&self.key);
+        }
+        self.slot.finish(built.clone());
+        self.finished = true;
+        built
+    }
+}
+
+impl Drop for InFlightBuildGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut guard = self
+                .cache
+                .state
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            guard.in_flight.remove(&self.key);
+            drop(guard);
+            self.slot.finish(None);
+        }
+    }
+}
+
+impl PkgAssetCache {
+    fn acquire(&self, key: &PkgVersionKey) -> PkgAcquireOutcome {
+        let mut guard = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(entry) = guard
+            .entries
+            .get(&key.path)
+            .filter(|entry| entry.len == key.len && entry.modified == key.modified)
+            .cloned()
+        {
+            return PkgAcquireOutcome::Hit(entry);
+        }
+        if let Some(existing) = guard.in_flight.get(key).cloned() {
+            return PkgAcquireOutcome::Wait(existing);
+        }
+        let slot = Arc::new(InFlightPkgBuild::new());
+        guard.in_flight.insert(key.clone(), Arc::clone(&slot));
+        PkgAcquireOutcome::Build(slot)
+    }
+}
+
 #[derive(Clone)]
 pub struct PreparedWebAssets {
     wasm_dir: PathBuf,
@@ -89,7 +235,7 @@ pub struct PreparedWebAssets {
     core_bundle_bytes: Arc<[u8]>,
     core_bundle_etag: String,
     config_json: Arc<[u8]>,
-    pkg_cache: Arc<Mutex<HashMap<PathBuf, CachedPkgAsset>>>,
+    pkg_cache: Arc<PkgAssetCache>,
 }
 
 pub struct AssetBuildOptions {
@@ -197,6 +343,9 @@ impl PreparedWebAssets {
         let asset_index_bytes: Arc<[u8]> = fs::read(&index_path)
             .with_context(|| format!("read Vanilla asset index {}", index_path.display()))?
             .into();
+        let index_doc: AssetIndexDocument = serde_json::from_slice(&asset_index_bytes)
+            .with_context(|| format!("parse Vanilla asset index {}", index_path.display()))?;
+        let indexed_plan = inspect_bundled_indexed_objects(&objects_dir, &index_doc);
 
         fs::create_dir_all(&opts.cache_dir)
             .with_context(|| format!("create cache dir {}", opts.cache_dir.display()))?;
@@ -206,12 +355,22 @@ impl PreparedWebAssets {
             &manifest_bytes,
             &asset_index_bytes,
             manifest.asset_index.sha1.as_deref(),
+            &indexed_plan,
         )?;
         let cached_zip_path = opts
             .cache_dir
             .join(format!("core-{MC_VERSION}-{cache_fingerprint}.zip"));
 
-        let core_bundle_bytes: Arc<[u8]> = if cached_zip_path.is_file() {
+        let core_bundle_bytes: Arc<[u8]> = if !indexed_plan.missing_keys.is_empty() {
+            tracing::warn!(
+                missing_count = indexed_plan.missing_keys.len(),
+                sample_missing = ?indexed_plan.missing_keys.iter().take(5).collect::<Vec<_>>(),
+                "assembling core-{MC_VERSION}.zip in memory without disk caching because required indexed assets are missing"
+            );
+            build_core_bundle_zip(&resolved.input, &objects_dir, &index_doc, &indexed_plan)
+                .context("assemble core-26.1.zip")?
+                .into()
+        } else if cached_zip_path.is_file() {
             fs::read(&cached_zip_path)
                 .with_context(|| format!("read cached core bundle {}", cached_zip_path.display()))?
                 .into()
@@ -220,8 +379,9 @@ impl PreparedWebAssets {
                 cache_path = %cached_zip_path.display(),
                 "assembling core-{MC_VERSION}.zip for first run (subsequent starts reuse disk cache)"
             );
-            let built = build_core_bundle_zip(&resolved.input, &objects_dir, &asset_index_bytes)
-                .context("assemble core-26.1.zip")?;
+            let built =
+                build_core_bundle_zip(&resolved.input, &objects_dir, &index_doc, &indexed_plan)
+                    .context("assemble core-26.1.zip")?;
             static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(1);
             let tmp_path = opts.cache_dir.join(format!(
                 "core-{MC_VERSION}-{}-{}.tmp",
@@ -280,8 +440,13 @@ impl PreparedWebAssets {
             core_bundle_bytes,
             core_bundle_etag,
             config_json,
-            pkg_cache: Arc::new(Mutex::new(HashMap::new())),
+            pkg_cache: Arc::new(PkgAssetCache::default()),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pkg_cache_build_count(&self) -> u64 {
+        self.pkg_cache.build_count.load(Ordering::Acquire)
     }
 
     pub fn asset_index_id(&self) -> &str {
@@ -351,21 +516,14 @@ impl PreparedWebAssets {
                 let Some(clean_rel) = sanitize_relative_path(rel) else {
                     return HttpResponse::text(400, "Bad Request", "Invalid /pkg path");
                 };
-                let wasm_dir = self.wasm_dir.clone();
-                let pkg_cache = Arc::clone(&self.pkg_cache);
-                let rel = rel.to_owned();
-                let if_none_match = req.header("if-none-match").map(ToOwned::to_owned);
-                let client_accepts_gzip = accepts_gzip(req);
-                run_blocking_asset_task(move || {
-                    serve_wasm_pkg_file_sync(
-                        &wasm_dir,
-                        &pkg_cache,
-                        &rel,
-                        &clean_rel,
-                        if_none_match.as_deref(),
-                        client_accepts_gzip,
-                    )
-                })
+                serve_wasm_pkg_file_async(
+                    &self.wasm_dir,
+                    &self.pkg_cache,
+                    rel,
+                    &clean_rel,
+                    req.header("if-none-match"),
+                    accepts_gzip(req),
+                )
                 .await
             }
             _ => HttpResponse::text(404, "Not Found", format!("Route not found: {}", req.path)),
@@ -434,81 +592,40 @@ fn serve_index_html_from(wasm_dir: &Path) -> HttpResponse {
     HttpResponse::ok("text/html; charset=utf-8", body).with_header("Cache-Control", "no-store")
 }
 
-fn serve_wasm_pkg_file_sync(
-    wasm_dir: &Path,
-    pkg_cache: &Mutex<HashMap<PathBuf, CachedPkgAsset>>,
-    rel: &str,
-    clean_rel: &Path,
+fn build_pkg_asset(
+    target: &Path,
+    ct: &str,
+    modified: Option<SystemTime>,
+    build_counter: &AtomicU64,
+) -> Option<CachedPkgAsset> {
+    build_counter.fetch_add(1, Ordering::AcqRel);
+    let vec_bytes = fs::read(target).ok()?;
+    let mut sha1 = Sha1::new();
+    sha1.update(&vec_bytes);
+    let hash = hex_lower(&sha1.finalize());
+    let etag = format!("\"{hash}\"");
+    let gzip = if should_gzip_content_type(ct) {
+        gzip_compress_bytes(&vec_bytes)
+    } else {
+        None
+    };
+    let gzip_etag = gzip.as_ref().map(|_| format!("\"{hash}-gzip\""));
+    Some(CachedPkgAsset {
+        modified,
+        len: vec_bytes.len() as u64,
+        etag,
+        gzip_etag,
+        raw: Bytes::from(vec_bytes),
+        gzip,
+    })
+}
+
+fn pkg_asset_response(
+    ct: &'static str,
+    entry: CachedPkgAsset,
     if_none_match: Option<&str>,
     client_accepts_gzip: bool,
 ) -> HttpResponse {
-    let candidate_in_pkg = wasm_dir.join("pkg").join(clean_rel);
-    let candidate_direct = wasm_dir.join(clean_rel);
-    let (target, meta) = if let Ok(m) = fs::metadata(&candidate_in_pkg).and_then(|m| {
-        m.is_file()
-            .then_some(m)
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
-    }) {
-        (candidate_in_pkg, m)
-    } else if let Ok(m) = fs::metadata(&candidate_direct).and_then(|m| {
-        m.is_file()
-            .then_some(m)
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
-    }) {
-        (candidate_direct, m)
-    } else {
-        return HttpResponse::text(
-            404,
-            "Not Found",
-            format!(
-                "WASM artifact '/pkg/{rel}' not found under {} (run `cargo build-web` or pass `--wasm-dir`)",
-                wasm_dir.display()
-            ),
-        );
-    };
-
-    let ct = content_type_for_path(&target);
-    let modified = meta.modified().ok();
-    let file_len = meta.len();
-
-    let cached = {
-        let guard = pkg_cache.lock().unwrap_or_else(|err| err.into_inner());
-        guard
-            .get(&target)
-            .filter(|entry| entry.len == file_len && entry.modified == modified)
-            .cloned()
-    };
-
-    let entry = match cached {
-        Some(hit) => hit,
-        None => {
-            let Ok(vec_bytes) = fs::read(&target) else {
-                return HttpResponse::text(404, "Not Found", "Failed to read WASM artifact");
-            };
-            let mut sha1 = Sha1::new();
-            sha1.update(&vec_bytes);
-            let hash = hex_lower(&sha1.finalize());
-            let etag = format!("\"{hash}\"");
-            let gzip = if should_gzip_content_type(ct) {
-                gzip_compress_bytes(&vec_bytes)
-            } else {
-                None
-            };
-            let gzip_etag = gzip.as_ref().map(|_| format!("\"{hash}-gzip\""));
-            let built = CachedPkgAsset {
-                modified,
-                len: vec_bytes.len() as u64,
-                etag,
-                gzip_etag,
-                raw: Bytes::from(vec_bytes),
-                gzip,
-            };
-            let mut guard = pkg_cache.lock().unwrap_or_else(|err| err.into_inner());
-            guard.insert(target, built.clone());
-            built
-        }
-    };
-
     if client_accepts_gzip {
         if let (Some(gz_body), Some(gz_etag)) = (entry.gzip, entry.gzip_etag) {
             if if_none_match.is_some_and(|val| etag_matches(val, &gz_etag)) {
@@ -530,6 +647,131 @@ fn serve_wasm_pkg_file_sync(
         .with_header("ETag", entry.etag)
         .with_header("Vary", "Accept-Encoding")
         .with_header("Cache-Control", "public, max-age=0, must-revalidate")
+}
+
+fn pkg_not_found_response(wasm_dir: &Path, rel: &str) -> HttpResponse {
+    HttpResponse::text(
+        404,
+        "Not Found",
+        format!(
+            "WASM artifact '/pkg/{rel}' not found under {} (run `cargo build-web` or pass `--wasm-dir`)",
+            wasm_dir.display()
+        ),
+    )
+}
+
+fn serve_wasm_pkg_file_sync(
+    wasm_dir: &Path,
+    pkg_cache: &Arc<PkgAssetCache>,
+    rel: &str,
+    clean_rel: &Path,
+    if_none_match: Option<&str>,
+    client_accepts_gzip: bool,
+) -> HttpResponse {
+    let candidate_in_pkg = wasm_dir.join("pkg").join(clean_rel);
+    let candidate_direct = wasm_dir.join(clean_rel);
+    let (target, meta) = if let Ok(m) = fs::metadata(&candidate_in_pkg).and_then(|m| {
+        m.is_file()
+            .then_some(m)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+    }) {
+        (candidate_in_pkg, m)
+    } else if let Ok(m) = fs::metadata(&candidate_direct).and_then(|m| {
+        m.is_file()
+            .then_some(m)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+    }) {
+        (candidate_direct, m)
+    } else {
+        return pkg_not_found_response(wasm_dir, rel);
+    };
+
+    let ct = content_type_for_path(&target);
+    let modified = meta.modified().ok();
+    let key = PkgVersionKey {
+        path: target.clone(),
+        len: meta.len(),
+        modified,
+    };
+
+    let entry = match pkg_cache.acquire(&key) {
+        PkgAcquireOutcome::Hit(hit) => Some(hit),
+        PkgAcquireOutcome::Wait(slot) => slot.wait_sync(),
+        PkgAcquireOutcome::Build(slot) => {
+            let guard = InFlightBuildGuard {
+                cache: Arc::clone(pkg_cache),
+                key,
+                slot,
+                finished: false,
+            };
+            let built = build_pkg_asset(&target, ct, modified, &pkg_cache.build_count);
+            guard.complete(built)
+        }
+    };
+
+    let Some(entry) = entry else {
+        return HttpResponse::text(404, "Not Found", "Failed to read WASM artifact");
+    };
+    pkg_asset_response(ct, entry, if_none_match, client_accepts_gzip)
+}
+
+async fn serve_wasm_pkg_file_async(
+    wasm_dir: &Path,
+    pkg_cache: &Arc<PkgAssetCache>,
+    rel: &str,
+    clean_rel: &Path,
+    if_none_match: Option<&str>,
+    client_accepts_gzip: bool,
+) -> HttpResponse {
+    let candidate_in_pkg = wasm_dir.join("pkg").join(clean_rel);
+    let candidate_direct = wasm_dir.join(clean_rel);
+    let (target, meta) = match tokio::fs::metadata(&candidate_in_pkg).await {
+        Ok(m) if m.is_file() => (candidate_in_pkg, m),
+        _ => match tokio::fs::metadata(&candidate_direct).await {
+            Ok(m) if m.is_file() => (candidate_direct, m),
+            _ => return pkg_not_found_response(wasm_dir, rel),
+        },
+    };
+
+    let ct = content_type_for_path(&target);
+    let modified = meta.modified().ok();
+    let key = PkgVersionKey {
+        path: target.clone(),
+        len: meta.len(),
+        modified,
+    };
+
+    let entry = match pkg_cache.acquire(&key) {
+        PkgAcquireOutcome::Hit(hit) => Some(hit),
+        PkgAcquireOutcome::Wait(slot) => slot.wait_async().await,
+        PkgAcquireOutcome::Build(slot) => {
+            let cache = Arc::clone(pkg_cache);
+            let build_target = target.clone();
+            let guard = InFlightBuildGuard {
+                cache: Arc::clone(&cache),
+                key,
+                slot,
+                finished: false,
+            };
+            match tokio::task::spawn_blocking(move || {
+                let built = build_pkg_asset(&build_target, ct, modified, &cache.build_count);
+                guard.complete(built)
+            })
+            .await
+            {
+                Ok(entry) => entry,
+                Err(err) => {
+                    tracing::error!(?err, "blocking WASM pkg compression task failed");
+                    return HttpResponse::text(500, "Internal Server Error", "Asset task failed");
+                }
+            }
+        }
+    };
+
+    let Some(entry) = entry else {
+        return HttpResponse::text(404, "Not Found", "Failed to read WASM artifact");
+    };
+    pkg_asset_response(ct, entry, if_none_match, client_accepts_gzip)
 }
 
 fn resolve_asset_object_path(objects_dir: &Path, path: &str) -> Result<PathBuf, HttpResponse> {
@@ -645,18 +887,75 @@ fn content_type_for_path(path: &Path) -> &'static str {
     }
 }
 
+struct BundledIndexedObject {
+    key: String,
+    hash: String,
+    disk_path: Option<PathBuf>,
+    disk_len: Option<u64>,
+}
+
+struct BundledIndexedObjectPlan {
+    objects: Vec<BundledIndexedObject>,
+    missing_keys: Vec<String>,
+}
+
+fn inspect_bundled_indexed_objects(
+    objects_dir: &Path,
+    index_doc: &AssetIndexDocument,
+) -> BundledIndexedObjectPlan {
+    let mut objects = Vec::new();
+    let mut missing_keys = Vec::new();
+    for (key, obj) in &index_doc.objects {
+        if key != "pack.mcmeta" && !should_bundle_indexed_object(key) {
+            continue;
+        }
+        let disk = (obj.hash.len() >= 2).then(|| objects_dir.join(&obj.hash[..2]).join(&obj.hash));
+        let (disk_path, disk_len) = match disk {
+            Some(path) => match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => (Some(path), Some(meta.len())),
+                _ => {
+                    missing_keys.push(key.clone());
+                    (None, None)
+                }
+            },
+            None => {
+                missing_keys.push(key.clone());
+                (None, None)
+            }
+        };
+        objects.push(BundledIndexedObject {
+            key: key.clone(),
+            hash: obj.hash.clone(),
+            disk_path,
+            disk_len,
+        });
+    }
+    BundledIndexedObjectPlan {
+        objects,
+        missing_keys,
+    }
+}
+
 fn compute_bundle_input_fingerprint(
     input: &VanillaBundleInput,
     manifest_bytes: &[u8],
     asset_index_bytes: &[u8],
     index_sha1: Option<&str>,
+    indexed_plan: &BundledIndexedObjectPlan,
 ) -> Result<String> {
     let mut hasher = Sha1::new();
-    hasher.update(b"bbb-core-web-bundle-v3:");
+    hasher.update(b"bbb-core-web-bundle-v4:");
     hasher.update(manifest_bytes);
     hasher.update(asset_index_bytes);
     if let Some(sha1) = index_sha1 {
         hasher.update(sha1.as_bytes());
+    }
+    for obj in &indexed_plan.objects {
+        hasher.update(obj.key.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(obj.hash.as_bytes());
+        hasher.update([u8::from(obj.disk_path.is_some())]);
+        hasher.update(obj.disk_len.unwrap_or(0).to_le_bytes());
     }
     match input {
         VanillaBundleInput::ExtractedDir(sources_dir) => {
@@ -695,11 +994,9 @@ fn hex_lower(bytes: &[u8]) -> String {
 fn build_core_bundle_zip(
     input: &VanillaBundleInput,
     objects_dir: &Path,
-    asset_index_bytes: &[u8],
+    index_doc: &AssetIndexDocument,
+    indexed_plan: &BundledIndexedObjectPlan,
 ) -> Result<Vec<u8>> {
-    let index_doc: AssetIndexDocument =
-        serde_json::from_slice(asset_index_bytes).context("parse asset index JSON")?;
-
     let mut jar_archive = match input {
         VanillaBundleInput::ExtractedDir(_) => None,
         VanillaBundleInput::ClientJar(jar_path) => {
@@ -735,7 +1032,7 @@ fn build_core_bundle_zip(
             .unix_permissions(0o644);
 
         let pack_mcmeta_bytes =
-            synthesize_pack_mcmeta(source_pack_mcmeta.as_deref(), objects_dir, &index_doc)?;
+            synthesize_pack_mcmeta(source_pack_mcmeta.as_deref(), objects_dir, index_doc)?;
         write_zip_entry(
             &mut zip,
             &mut written_entries,
@@ -746,23 +1043,20 @@ fn build_core_bundle_zip(
 
         // External asset index entries override `client.jar` stubs (such as empty
         // `assets/minecraft/font/include/unifont.json`), matching `PackEntry::resource_file`.
-        for (key, obj) in &index_doc.objects {
-            if !should_bundle_indexed_object(key) {
+        for obj in &indexed_plan.objects {
+            if obj.key == "pack.mcmeta" {
                 continue;
             }
-            let zip_entry_name = indexed_key_to_zip_entry(key);
+            let zip_entry_name = indexed_key_to_zip_entry(&obj.key);
             if written_entries.contains(&zip_entry_name) {
                 continue;
             }
-            if obj.hash.len() < 2 {
+            let Some(obj_path) = obj.disk_path.as_deref() else {
                 continue;
-            }
-            let obj_path = objects_dir.join(&obj.hash[..2]).join(&obj.hash);
-            if !obj_path.is_file() {
-                continue;
-            }
-            let bytes = fs::read(&obj_path)
-                .with_context(|| format!("read indexed asset {} ({})", key, obj_path.display()))?;
+            };
+            let bytes = fs::read(obj_path).with_context(|| {
+                format!("read indexed asset {} ({})", obj.key, obj_path.display())
+            })?;
             let opts = if is_already_compressed(&zip_entry_name) {
                 stored_opts
             } else {
@@ -1101,9 +1395,72 @@ fn write_zip_entry<W: Write + std::io::Seek>(
 
 #[cfg(test)]
 mod tests {
-    use super::gzip_compress_bytes;
+    use super::*;
+    use crate::http::HttpMethod;
+    use bbb_mcp::HeaderMap;
     use flate2::read::GzDecoder;
     use std::io::Read;
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        std::env::temp_dir().join(format!(
+            "bbb-assets-http-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn write_indexed_object(objects_dir: &Path, bytes: &[u8]) -> (String, PathBuf) {
+        let mut h = Sha1::new();
+        h.update(bytes);
+        let hex = hex_lower(&h.finalize());
+        let dir = objects_dir.join(&hex[..2]);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(&hex);
+        fs::write(&path, bytes).unwrap();
+        (hex, path)
+    }
+
+    fn create_fixture_with_unifont(root: &Path) -> (PathBuf, Vec<u8>) {
+        let sources_dir = root.join("sources").join(MC_VERSION);
+        let downloads_dir = root.join("downloads").join(MC_VERSION);
+        let objects_dir = downloads_dir.join("assets").join("objects");
+        let indexes_dir = downloads_dir.join("assets").join("indexes");
+        fs::create_dir_all(sources_dir.join("assets/minecraft/font/include")).unwrap();
+        fs::create_dir_all(&indexes_dir).unwrap();
+
+        fs::write(
+            sources_dir.join("version.json"),
+            br#"{"id":"26.1","name":"26.1"}"#,
+        )
+        .unwrap();
+        fs::write(
+            sources_dir.join("assets/minecraft/font/include/unifont.json"),
+            br#"{"providers":[]}"#,
+        )
+        .unwrap();
+
+        let unifont_real =
+            br#"{"providers":[{"type":"unihex","hex_file":"minecraft:font/unifont.zip"}]}"#
+                .to_vec();
+        let (unifont_hash, unifont_path) = write_indexed_object(&objects_dir, &unifont_real);
+        let (lang_hash, _) = write_indexed_object(&objects_dir, br#"{"a":"b"}"#);
+
+        let index_bytes = serde_json::to_vec(&serde_json::json!({
+            "objects": {
+                "minecraft/lang/en_us.json": { "hash": lang_hash },
+                "minecraft/font/include/unifont.json": { "hash": unifont_hash }
+            }
+        }))
+        .unwrap();
+        fs::write(indexes_dir.join("30.json"), &index_bytes).unwrap();
+        fs::write(
+            downloads_dir.join(format!("{MC_VERSION}.json")),
+            br#"{"assetIndex":{"id":"30","sha1":"deadbeef"}}"#,
+        )
+        .unwrap();
+        (unifont_path, unifont_real)
+    }
 
     #[test]
     fn gzip_compress_bytes_round_trips_and_skips_empty_payloads() {
@@ -1119,5 +1476,136 @@ mod tests {
             .read_to_end(&mut decoded)
             .expect("decode gzip payload");
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn restoring_missing_indexed_asset_invalidates_core_bundle_and_updates_etag() {
+        let tmp = unique_temp_dir("missing-indexed");
+        let cache_dir = tmp.join("cache");
+        let wasm_dir = tmp.join("wasm");
+        let (unifont_path, unifont_real) = create_fixture_with_unifont(&tmp);
+        fs::remove_file(&unifont_path).unwrap();
+
+        let make_opts = || AssetBuildOptions {
+            vanilla_root: tmp.clone(),
+            wasm_dir: wasm_dir.clone(),
+            cache_dir: cache_dir.clone(),
+            default_server: "127.0.0.1:25565".to_string(),
+            default_username: "Tester".to_string(),
+            default_locale: None,
+            default_uuid: None,
+            default_render_distance: None,
+            server_resource_pack_policy: Some("decline".to_string()),
+            control_enabled: false,
+        };
+
+        // First startup with missing indexed unifont.json: must NOT write an incomplete ZIP to cache_dir.
+        let incomplete = PreparedWebAssets::build_or_load(make_opts()).unwrap();
+        let cached_zips_before: Vec<_> = fs::read_dir(&cache_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            cached_zips_before.is_empty(),
+            "incomplete core bundle must not be persisted to disk cache"
+        );
+        {
+            let mut zip = ZipArchive::new(Cursor::new(incomplete.core_bundle_bytes())).unwrap();
+            let mut body = Vec::new();
+            zip.by_name("assets/minecraft/font/include/unifont.json")
+                .unwrap()
+                .read_to_end(&mut body)
+                .unwrap();
+            assert_eq!(body, br#"{"providers":[]}"#);
+        }
+
+        // Restore the missing indexed object and restart: must rebuild with real unifont.json, new ETag, and cache it.
+        fs::write(&unifont_path, &unifont_real).unwrap();
+        let complete = PreparedWebAssets::build_or_load(make_opts()).unwrap();
+        assert_ne!(incomplete.core_bundle_etag(), complete.core_bundle_etag());
+        {
+            let mut zip = ZipArchive::new(Cursor::new(complete.core_bundle_bytes())).unwrap();
+            let mut body = Vec::new();
+            zip.by_name("assets/minecraft/font/include/unifont.json")
+                .unwrap()
+                .read_to_end(&mut body)
+                .unwrap();
+            assert_eq!(body, unifont_real);
+        }
+        let cached_zips_after: Vec<_> = fs::read_dir(&cache_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(cached_zips_after.len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_cold_pkg_requests_compress_once_and_share_result() {
+        let tmp = unique_temp_dir("pkg-singleflight");
+        let wasm_dir = tmp.join("wasm");
+        fs::create_dir_all(wasm_dir.join("pkg")).unwrap();
+        let _ = create_fixture_with_unifont(&tmp);
+        // Large compressible payload so concurrent tasks overlap inside compression.
+        let payload = b"wasm-cold-compress-test-payload-0123456789abcdef".repeat(32_768);
+        fs::write(wasm_dir.join("pkg/bbb_client_bg.wasm"), &payload).unwrap();
+
+        let assets = Arc::new(
+            PreparedWebAssets::build_or_load(AssetBuildOptions {
+                vanilla_root: tmp.clone(),
+                wasm_dir,
+                cache_dir: tmp.join("cache"),
+                default_server: "127.0.0.1:25565".to_string(),
+                default_username: "Tester".to_string(),
+                default_locale: None,
+                default_uuid: None,
+                default_render_distance: None,
+                server_resource_pack_policy: Some("decline".to_string()),
+                control_enabled: false,
+            })
+            .unwrap(),
+        );
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let assets = Arc::clone(&assets);
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                let mut headers = HeaderMap::default();
+                headers.insert("accept-encoding", "gzip");
+                let req = HttpRequest {
+                    method: HttpMethod::Get,
+                    method_name: "GET".to_string(),
+                    target: "/pkg/bbb_client_bg.wasm".to_string(),
+                    path: "/pkg/bbb_client_bg.wasm".to_string(),
+                    query: None,
+                    headers,
+                    body: Vec::new(),
+                    keep_alive: false,
+                };
+                barrier.wait().await;
+                assets.serve_async(&req).await
+            }));
+        }
+
+        let mut responses = Vec::new();
+        for task in tasks {
+            responses.push(task.await.unwrap());
+        }
+        assert_eq!(
+            assets.pkg_cache_build_count(),
+            1,
+            "concurrent cold /pkg/ requests must compress the artifact only once"
+        );
+        let first_body = responses[0].body.clone();
+        assert!(!first_body.is_empty());
+        for resp in &responses {
+            assert_eq!(resp.status, 200);
+            assert_eq!(resp.body, first_body);
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

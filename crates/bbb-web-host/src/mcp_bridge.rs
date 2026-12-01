@@ -24,10 +24,11 @@ use tokio::{
 
 use crate::{
     http::HttpRequest,
-    ws_codec::{upgrade_into_ws, WsMessage},
+    ws_codec::{sanitize_close_reply_payload, upgrade_into_ws, WsMessage},
 };
 
 const CONTROL_CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct ActiveBrowserSession {
     session_id: u64,
@@ -95,12 +96,14 @@ impl BrowserControlBridge {
 
         let writer_task = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
-                if ws_writer.send(&msg).await.is_err() {
+                let is_close = matches!(msg, WsMessage::Close(_));
+                if ws_writer.send(&msg).await.is_err() || is_close {
                     break;
                 }
             }
         });
 
+        let mut peer_closed = false;
         loop {
             let next = tokio::select! {
                 _ = &mut shutdown_rx => break,
@@ -124,16 +127,33 @@ impl BrowserControlBridge {
                     let _ = tx.send(WsMessage::Pong(payload));
                 }
                 WsMessage::Pong(_) => {}
-                WsMessage::Close => break,
+                WsMessage::Close(payload) => {
+                    let _ = tx.send(WsMessage::Close(sanitize_close_reply_payload(&payload)));
+                    peer_closed = true;
+                    break;
+                }
             }
         }
 
-        writer_task.abort();
-        let mut guard = self.session.lock().unwrap_or_else(|err| err.into_inner());
-        if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
-            if let Some(ended) = guard.take() {
-                fail_all_pending(ended.pending, "browser control WebSocket closed");
+        {
+            let mut guard = self.session.lock().unwrap_or_else(|err| err.into_inner());
+            if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
+                if let Some(ended) = guard.take() {
+                    fail_all_pending(ended.pending, "browser control WebSocket closed");
+                }
             }
+        }
+        drop(tx);
+        if peer_closed {
+            let abort_handle = writer_task.abort_handle();
+            if tokio::time::timeout(CLOSE_REPLY_TIMEOUT, writer_task)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+            }
+        } else {
+            writer_task.abort();
         }
         Ok(())
     }
@@ -428,5 +448,64 @@ mod tests {
             99,
             "stale session must not overwrite active generation"
         );
+    }
+
+    #[tokio::test]
+    async fn control_ws_echoes_close_status_and_reason_on_peer_close() {
+        use crate::http::HttpMethod;
+        use crate::ws_codec::WsStream;
+        use bbb_mcp::HeaderMap;
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bridge = Arc::new(BrowserControlBridge::new());
+        let server_bridge = Arc::clone(&bridge);
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut headers = HeaderMap::default();
+            headers.insert("upgrade", "websocket");
+            headers.insert("connection", "Upgrade");
+            headers.insert("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+            headers.insert("sec-websocket-version", "13");
+            let req = HttpRequest {
+                method: HttpMethod::Get,
+                method_name: "GET".to_string(),
+                target: "/control-ws".to_string(),
+                path: "/control-ws".to_string(),
+                query: None,
+                headers,
+                body: Vec::new(),
+                keep_alive: false,
+            };
+            server_bridge
+                .accept_browser_tunnel(req, stream, Vec::new())
+                .await
+                .unwrap();
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut headers = Vec::new();
+        let mut byte = [0u8; 1];
+        while !headers.ends_with(b"\r\n\r\n") {
+            client.read_exact(&mut byte).await.unwrap();
+            headers.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&headers).starts_with("HTTP/1.1 101"));
+
+        let mut ws = WsStream::new(client, Vec::new());
+        let mut close_payload = 1001u16.to_be_bytes().to_vec();
+        close_payload.extend_from_slice(b"tab navigating away");
+        ws.send(&WsMessage::Close(close_payload.clone()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), ws.recv())
+            .await
+            .expect("control-ws must send Close reply")
+            .unwrap()
+            .expect("expected Close frame before EOF");
+        assert_eq!(reply, WsMessage::Close(close_payload));
+        server_task.await.unwrap();
     }
 }

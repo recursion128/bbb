@@ -3,6 +3,7 @@
 //! MCP/control tunnel for the BBB WASM + WebGPU client.
 
 pub mod assets_http;
+pub mod dns_srv;
 pub mod http;
 pub mod mcp_bridge;
 pub mod proxy;

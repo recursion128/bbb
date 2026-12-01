@@ -1,7 +1,7 @@
 #[cfg(target_arch = "wasm32")]
 use std::sync::mpsc::Sender;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver},
@@ -11,6 +11,7 @@ use std::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
+    collections::HashSet,
     fs,
     io::Read,
     path::Path,
