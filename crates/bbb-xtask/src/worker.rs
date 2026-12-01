@@ -368,6 +368,15 @@ fn target_pool_lease_for_create(
         .parent()
         .ok_or_else(|| XtaskError::failed(format!("invalid lease path {}", file.display())))?;
     let pending = PendingLeaseGuard::acquire(lease_dir, lane)?;
+    // Re-check under the lease lock and pending reservation so a concurrent creator
+    // that passed the early existence check cannot reuse and later release a live lease.
+    let wt_path = worktree_path(&primary, lane)?;
+    if wt_path.exists() {
+        return Err(XtaskError::usage(format!(
+            "worktree path already exists: {}",
+            wt_path.display()
+        )));
+    }
     let slot = allocate_target_pool_slot(&primary, &file, lane)?;
     Ok((slot, pending))
 }
@@ -798,8 +807,8 @@ fn worker_create(root: &Path, name: &str, base_ref: &str) -> Result<ExitCode, Xt
     let vanilla_root = resolve_worker_vanilla_root(&toplevel)?;
     let (target, pending) = target_pool_lease_for_create(&toplevel, name)?;
     if let Err(err) = fs::create_dir_all(&target) {
-        drop(pending);
         let _ = target_pool_release(&toplevel, name);
+        drop(pending);
         return Err(XtaskError::failed(format!(
             "create {}: {err}",
             target.display()
@@ -816,14 +825,14 @@ fn worker_create(root: &Path, name: &str, base_ref: &str) -> Result<ExitCode, Xt
     {
         Ok(status) => status,
         Err(err) => {
-            drop(pending);
             let _ = target_pool_release(&toplevel, name);
+            drop(pending);
             return Err(XtaskError::failed(format!("git worktree add: {err}")));
         }
     };
     if !status.success() {
-        drop(pending);
         let _ = target_pool_release(&toplevel, name);
+        drop(pending);
         return Err(XtaskError::failed(format!(
             "git worktree add exited with {status}"
         )));
@@ -1385,6 +1394,16 @@ mod tests {
         // Once worker A finishes creating its worktree and drops the guard, its lease stays live.
         fs::create_dir_all(worktree_path(&repo, "alpha").unwrap()).unwrap();
         drop(pending_a);
+
+        // A duplicate create that races past the early check after alpha finished must fail
+        // without reusing or releasing alpha's live lease.
+        let live_err = target_pool_lease_for_create(&repo, "alpha").unwrap_err();
+        assert!(live_err.message().contains("worktree path already exists"));
+        assert_eq!(
+            target_pool_lookup(&repo, "alpha"),
+            Some(target_pool_slot_dir(1))
+        );
+        assert!(!pending_lease_path(lease_file.parent().unwrap(), "alpha").exists());
 
         // If worker B drops its guard without creating a worktree, subsequent GC reclaims slot 2.
         drop(pending_b);
