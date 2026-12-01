@@ -794,7 +794,7 @@ impl AsyncRouteDispatcher {
                             requests.save = Some(merge_save_request(requests.save, flush, trigger));
                         }
                     }
-                    WorldEvent::ReloadRequested { selected } => requests.reload = Some(selected),
+                    WorldEvent::ReloadRequested { .. } => {}
                     WorldEvent::StopRequested => requests.stop = true,
                     WorldEvent::ConsoleMessage(message) => {
                         tracing::info!(event = "world.console_message", message = message.text())
@@ -1447,7 +1447,7 @@ pub(super) async fn dispatch_world_events(
                         requests.save = Some(merge_save_request(requests.save, flush, trigger));
                     }
                 }
-                WorldEvent::ReloadRequested { selected } => requests.reload = Some(selected),
+                WorldEvent::ReloadRequested { .. } => {}
                 WorldEvent::StopRequested => requests.stop = true,
                 WorldEvent::ConsoleMessage(message) => {
                     tracing::info!(event = "world.console_message", message = message.text(),)

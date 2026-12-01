@@ -1221,6 +1221,19 @@ impl ServerWorld {
     /// `PackRepository.getAvailablePacks` and `getSelectedPacks` plus the
     /// world's `enabledFeatures`, as the `/datapack` readers ask for them.
     pub(crate) fn command_datapacks(&self) -> CommandDatapacks {
+        let mut packs = self.committed_command_datapacks();
+        for op in self
+            .cold
+            .in_flight_datapack_op
+            .iter()
+            .chain(self.cold.pending_datapack_ops.iter())
+        {
+            apply_datapack_reload_op(&packs.available, &mut packs.selected, op);
+        }
+        packs
+    }
+
+    pub(crate) fn committed_command_datapacks(&self) -> CommandDatapacks {
         match self.cold.config.datapacks.as_deref() {
             Some(startup) => CommandDatapacks {
                 available: startup.available.iter().map(command_datapack).collect(),
@@ -1238,6 +1251,54 @@ impl ServerWorld {
                     .into_iter()
                     .collect(),
             },
+        }
+    }
+}
+
+pub(super) fn apply_datapack_reload_op(
+    available: &[CommandDatapack],
+    selected: &mut Vec<CommandDatapack>,
+    op: &super::datapack_install::DatapackReloadOp,
+) -> bool {
+    use super::datapack_install::{DatapackInsertion, DatapackReloadOp};
+    use bbb_server_datapack::pack_repository::{position_insert, selection_config};
+
+    match op {
+        DatapackReloadOp::Rediscover => true,
+        DatapackReloadOp::Disable { id } => {
+            selected.retain(|pack| pack.id != *id);
+            true
+        }
+        DatapackReloadOp::Enable { id, insertion } => {
+            let Some(pack) = available.iter().find(|pack| pack.id == *id).cloned() else {
+                return false;
+            };
+            selected.retain(|existing| existing.id != *id);
+            let index = match insertion {
+                DatapackInsertion::Default => {
+                    let (_, position) = selection_config(pack.source);
+                    position_insert(selected, pack, position, |entry| {
+                        selection_config(entry.source)
+                    });
+                    return true;
+                }
+                DatapackInsertion::First => 0,
+                DatapackInsertion::Last => selected.len(),
+                DatapackInsertion::Before(anchor) => {
+                    let Some(at) = selected.iter().position(|entry| entry.id == *anchor) else {
+                        return false;
+                    };
+                    at
+                }
+                DatapackInsertion::After(anchor) => {
+                    let Some(at) = selected.iter().position(|entry| entry.id == *anchor) else {
+                        return false;
+                    };
+                    at + 1
+                }
+            };
+            selected.insert(index, pack);
+            true
         }
     }
 }

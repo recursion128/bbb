@@ -11,7 +11,7 @@ use std::{
     any::Any,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
         Arc,
     },
     time::{Duration, Instant},
@@ -19,7 +19,9 @@ use std::{
 
 use bbb_server_core::admin::{AdmissionSnapshot, PersistedSettings};
 use bbb_server_core::mailbox::{CommandEnvelope, WorldCommandReceiver, WorldCommandSender};
-use bbb_server_core::world::{ReloadedDatapacks, SaveTrigger, ServerWorld, WorldCommand};
+use bbb_server_core::world::{
+    ReloadedDatapacks, SaveTrigger, ServerWorld, WorldCommand, WorldEvent,
+};
 use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_net::ServerConnectionConfig;
 use tokio::{runtime::Handle, sync::watch};
@@ -54,6 +56,9 @@ pub(super) struct WorldThread {
     /// The runtime's stop: a value or a dropped sender both end the loop.
     pub(super) stop: Receiver<()>,
     pub(super) network: Handle,
+    /// Single in-flight off-thread datapack reload so overlapping `/datapack`
+    /// and `/reload` commands execute strictly in order (`MinecraftServer.java:1531-1547`).
+    pub(super) in_flight_reload: Option<Receiver<ReloadedDatapacks>>,
     #[cfg(test)]
     pub(super) test_panic_hook: Option<Arc<super::TestPanicHook>>,
 }
@@ -345,9 +350,7 @@ impl WorldThread {
                 }
             }
         }
-        if let Some(selected) = requests.reload {
-            self.reload_datapacks(selected);
-        }
+        self.pump_datapack_reload();
         if requests.stop {
             tracing::info!(event = "admin.stop_requested");
             return Ok(TickOutcome::Stop(None));
@@ -446,6 +449,7 @@ impl WorldThread {
     }
 
     fn tick(&mut self) -> Result<TickRequests, ServerRuntimeError> {
+        let mut events = self.poll_datapack_reload();
         let mut commands = std::mem::take(&mut self.deferred);
         commands.extend(self.receiver.drain());
         self.deferred = defer_join_burst(&mut commands);
@@ -460,7 +464,8 @@ impl WorldThread {
             }
         }
         let processed_commands = result.processed_commands;
-        let outgoing_events = result.events.len();
+        events.extend(result.events);
+        let outgoing_events = events.len();
         let online_players = result.online_player_count;
         let mut requests = TickRequests {
             tick: result.tick,
@@ -469,7 +474,7 @@ impl WorldThread {
         };
         self.publish_status(result.online_players, online_players);
         self.route_dispatcher.dispatch(
-            result.events,
+            events,
             super::RouteDispatchEnv {
                 routes: &self.routes,
                 compression_threshold: self.options.compression_threshold(),
@@ -541,11 +546,42 @@ impl WorldThread {
         }
     }
 
+    fn poll_datapack_reload(&mut self) -> Vec<WorldEvent> {
+        let Some(rx) = self.in_flight_reload.take() else {
+            return Vec::new();
+        };
+        let startup = match rx.try_recv() {
+            Ok(startup) => startup,
+            Err(TryRecvError::Empty) => {
+                self.in_flight_reload = Some(rx);
+                return Vec::new();
+            }
+            Err(TryRecvError::Disconnected) => {
+                tracing::error!(
+                    event = "world.datapack_reload_failed",
+                    error = "datapack reload worker terminated unexpectedly",
+                );
+                ReloadedDatapacks::Failed(
+                    "datapack reload worker terminated unexpectedly".to_string(),
+                )
+            }
+        };
+        let mut events = Vec::new();
+        let _ = self.world.apply_reloaded_datapacks(startup, &mut events);
+        events
+    }
+
     /// `MinecraftServer.reloadResources` builds the new generation off the
-    /// server thread and installs it on it. The build reads the filesystem,
-    /// so it runs on a blocking worker and comes back through the same mailbox
-    /// every other world mutation uses, landing at a tick boundary.
-    fn reload_datapacks(&self, selected: Option<Vec<String>>) {
+    /// server thread and installs it on it. Reloads run strictly one at a time
+    /// in command order, computing each `/datapack enable|disable` selection
+    /// against the latest committed generation (`MinecraftServer.java:1531-1547`).
+    fn pump_datapack_reload(&mut self) {
+        if self.in_flight_reload.is_some() {
+            return;
+        }
+        let Some(selected) = self.world.take_next_datapack_reload_target() else {
+            return;
+        };
         tracing::info!(event = "world.datapack_reload_requested");
         let startup_options = datapack_startup_options(
             &self.options,
@@ -558,7 +594,7 @@ impl WorldThread {
             .world
             .datapacks_shared()
             .expect("runtime worlds always own the startup datapack generation");
-        let commands = self.commands.clone();
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
         self.network.spawn_blocking(move || {
             // `MinecraftServer.reloadResources` opens exactly the ids it was
             // handed (`MinecraftServer.java:1505-1508`); only `/reload` builds
@@ -589,10 +625,9 @@ impl WorldThread {
                     ReloadedDatapacks::Failed(error.to_string())
                 }
             };
-            if let Err(error) = commands.try_send(WorldCommand::Datapacks { startup }) {
-                tracing::error!(event = "world.datapack_reload_undelivered", %error);
-            }
+            let _ = done_tx.send(startup);
         });
+        self.in_flight_reload = Some(done_rx);
     }
 }
 

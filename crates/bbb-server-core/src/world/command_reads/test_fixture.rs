@@ -38,6 +38,10 @@ impl CommandTestWorld {
         )
     }
 
+    pub(crate) fn world_mut(&mut self) -> &mut ServerWorld {
+        &mut self.world
+    }
+
     pub(super) fn from_world(mut world: ServerWorld, players: &[NameAndId]) -> Self {
         world.set_test_respawn_radius(0);
         let (sender, receiver) = mailbox();

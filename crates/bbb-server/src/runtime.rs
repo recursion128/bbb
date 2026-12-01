@@ -247,6 +247,7 @@ pub(crate) struct TestPanicHook {
 #[derive(Debug, Clone)]
 struct ConnectionStartup {
     core_registries: Arc<[bbb_protocol::packets::PublishedRegistry]>,
+    enabled_features: Vec<String>,
     bug_report_link: Option<String>,
     code_of_conduct: Arc<BTreeMap<String, String>>,
     resource_pack: Option<ServerResourcePack>,
@@ -258,6 +259,7 @@ impl Default for ConnectionStartup {
     fn default() -> Self {
         Self {
             core_registries: Arc::from(Vec::new()),
+            enabled_features: vec!["minecraft:vanilla".to_string()],
             bug_report_link: None,
             code_of_conduct: Arc::default(),
             resource_pack: None,
@@ -282,6 +284,7 @@ impl ConnectionStartup {
         };
         Ok(Self {
             core_registries,
+            enabled_features: vec!["minecraft:vanilla".to_string()],
             bug_report_link: options.bug_report_link.clone(),
             code_of_conduct: Arc::new(code_of_conduct),
             resource_pack: options
@@ -560,6 +563,10 @@ impl ServerRuntime {
             }
             None => ServerWorld::new(world_config)?,
         };
+        // Publish the exact frozen registered feature flags active in the world,
+        // including experimental flags restored from `level.dat`
+        // (`MinecraftServer.java:1616`, `FeatureFlags.java:34-37`).
+        self.startup.enabled_features = world.enabled_feature_ids();
         if let Err(error) = world.prepare_default_spawn() {
             tracing::warn!(event = "world.spawn_preparation_failed", %error);
         }
@@ -624,6 +631,7 @@ impl ServerRuntime {
             admission_key: None,
             stop: world_stop,
             network: tokio::runtime::Handle::current(),
+            in_flight_reload: None,
             #[cfg(test)]
             test_panic_hook: self.test_panic_hook.clone(),
         };
@@ -860,6 +868,11 @@ fn connection_config(
     config.status_replies = view.status_replies;
     config.accepts_transfers = view.accepts_transfers;
     config.compression_threshold = compression_threshold;
+    // `ServerConfigurationPacketListenerImpl.startConfiguration`
+    // (`ServerConfigurationPacketListenerImpl.java:96`).
+    config.enabled_features = bbb_protocol::packets::UpdateEnabledFeatures {
+        features: startup.enabled_features.clone(),
+    };
     config.known_packs = vec![bbb_server_net::vanilla_core_known_pack()];
     if let Some(publication) = publication {
         config.registries = publication.published_shared();
@@ -1343,10 +1356,6 @@ struct TickRequests {
     player_disconnect_save: bool,
     /// True when `server/stop` ran this tick.
     stop: bool,
-    /// `Some` when a reload ran this tick, carrying the pack ids
-    /// `/datapack enable` or `disable` computed and `None` for `/reload`,
-    /// which re-discovers instead (`ReloadCommand.java:26-38`).
-    reload: Option<Option<Vec<String>>>,
 }
 
 struct ConnectionTaskResult {

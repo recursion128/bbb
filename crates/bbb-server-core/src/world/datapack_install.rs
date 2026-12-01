@@ -322,6 +322,79 @@ impl ServerWorld {
             .with_enchantment_curses(datapacks),
         ))
     }
+}
+
+/// Insertion position for `/datapack enable` (`DataPackCommand.java:102-133`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DatapackInsertion {
+    Default,
+    First,
+    Last,
+    Before(String),
+    After(String),
+}
+
+/// Queued datapack reload operation computed against the latest committed
+/// generation when its turn starts (`MinecraftServer.java:1531-1547`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DatapackReloadOp {
+    Rediscover,
+    Enable {
+        id: String,
+        insertion: DatapackInsertion,
+    },
+    Disable {
+        id: String,
+    },
+}
+
+impl ServerWorld {
+    /// Queues a `/datapack enable|disable` or `/reload` operation to execute in
+    /// command order (`DataPackCommand.java:213`, `MinecraftServer.java:1531-1547`).
+    pub(crate) fn enqueue_datapack_reload_op(&mut self, op: DatapackReloadOp) {
+        self.cold.pending_datapack_ops.push_back(op);
+    }
+
+    /// Pops the next queued datapack reload operation and resolves its target
+    /// selection against the currently committed datapack generation.
+    ///
+    /// Returns `None` if an operation is already in flight or the queue is empty;
+    /// returns `Some(None)` for `/reload` rediscovery or `Some(Some(ids))` for
+    /// `/datapack enable|disable`.
+    pub fn take_next_datapack_reload_target(&mut self) -> Option<Option<Vec<String>>> {
+        if self.cold.in_flight_datapack_op.is_some() {
+            return None;
+        }
+        while let Some(op) = self.cold.pending_datapack_ops.pop_front() {
+            let target = match &op {
+                DatapackReloadOp::Rediscover => None,
+                DatapackReloadOp::Enable { .. } | DatapackReloadOp::Disable { .. } => {
+                    let mut packs = self.committed_command_datapacks();
+                    if !super::command_reads::apply_datapack_reload_op(
+                        &packs.available,
+                        &mut packs.selected,
+                        &op,
+                    ) {
+                        continue;
+                    }
+                    Some(packs.selected.into_iter().map(|pack| pack.id).collect())
+                }
+            };
+            self.cold.in_flight_datapack_op = Some(op);
+            return Some(target);
+        }
+        None
+    }
+
+    /// Applies a reloaded datapack generation at a tick boundary and returns
+    /// `true` when the new generation was installed.
+    pub fn apply_reloaded_datapacks(
+        &mut self,
+        startup: ReloadedDatapacks,
+        events: &mut Vec<WorldEvent>,
+    ) -> bool {
+        self.install_datapacks(startup, events)
+    }
 
     /// Installs a rebuilt datapack generation, or keeps the one in place.
     ///
@@ -335,7 +408,19 @@ impl ServerWorld {
         &mut self,
         startup: ReloadedDatapacks,
         events: &mut Vec<WorldEvent>,
-    ) {
+    ) -> bool {
+        let installed = self.try_install_datapacks(startup, events);
+        if self.cold.in_flight_datapack_op.take().is_none() {
+            let _ = self.cold.pending_datapack_ops.pop_front();
+        }
+        installed
+    }
+
+    fn try_install_datapacks(
+        &mut self,
+        startup: ReloadedDatapacks,
+        events: &mut Vec<WorldEvent>,
+    ) -> bool {
         match startup {
             ReloadedDatapacks::Built(startup) => {
                 if self.cold.config.datapacks.as_ref().is_some_and(|previous| {
@@ -350,7 +435,7 @@ impl ServerWorld {
                         )),
                         events,
                     );
-                    return;
+                    return false;
                 }
                 let Ok(registries) = self.registries.reload_tags(&startup) else {
                     self.broadcast(
@@ -360,7 +445,7 @@ impl ServerWorld {
                         )),
                         events,
                     );
-                    return;
+                    return false;
                 };
                 if self
                     .cold
@@ -375,7 +460,7 @@ impl ServerWorld {
                         )),
                         events,
                     );
-                    return;
+                    return false;
                 }
                 if bbb_protocol::packets::encode_play_clientbound_update_tags(
                     registries.published_tags(),
@@ -389,7 +474,7 @@ impl ServerWorld {
                         )),
                         events,
                     );
-                    return;
+                    return false;
                 }
                 // Reloadable resources finish preparing before the server-thread install
                 // (MinecraftServer.java:1504-1544; ReloadableServerResources.java:76-105).
@@ -401,7 +486,7 @@ impl ServerWorld {
                         )),
                         events,
                     );
-                    return;
+                    return false;
                 };
                 let registry_tags = registries.registry_tags_shared();
                 self.install_item_stack_registry_view(&registries);
@@ -520,14 +605,18 @@ impl ServerWorld {
                         .entities
                         .set_enchantment_slots(Arc::clone(&self.datapack_tables.enchantment_slots));
                 }
+                true
             }
-            ReloadedDatapacks::Failed(_) => self.broadcast(
-                ClientboundPlayPacket::SystemChat(SystemChat::from_component(
-                    commands::reload_failure(),
-                    false,
-                )),
-                events,
-            ),
+            ReloadedDatapacks::Failed(_) => {
+                self.broadcast(
+                    ClientboundPlayPacket::SystemChat(SystemChat::from_component(
+                        commands::reload_failure(),
+                        false,
+                    )),
+                    events,
+                );
+                false
+            }
         }
     }
 }

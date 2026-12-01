@@ -1,5 +1,6 @@
 use bbb_server_types::block_queries::game_type_may_build;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 mod admin_surface;
 mod advancement_flush;
 mod advancement_loot;
@@ -28,7 +29,7 @@ pub(crate) use command_execution::WorldItemAccess;
 pub(crate) use command_reads::{CommandDatapacks, EntityReads};
 mod containers;
 mod creaking_heart_break;
-mod datapack_install;
+pub(crate) mod datapack_install;
 mod debug_dimension;
 mod debug_subscriptions;
 pub(crate) mod dismount_search;
@@ -487,6 +488,11 @@ pub(in crate::world) struct WorldCold {
     /// rejoins and takes ownership of the snapshot again.
     pub(super) departed_player_snapshots: BTreeMap<Uuid, player_save::DepartedPlayerSnapshot>,
     pub(super) next_departed_save_epoch: u64,
+    /// In-flight and queued `/datapack enable|disable` and `/reload` operations
+    /// executed sequentially in command order (`DataPackCommand.java:213`,
+    /// `MinecraftServer.java:1531-1547`).
+    pub(super) in_flight_datapack_op: Option<datapack_install::DatapackReloadOp>,
+    pub(super) pending_datapack_ops: VecDeque<datapack_install::DatapackReloadOp>,
     /// Trackers read from the documents of players who are not online; a join
     /// moves the value into the session.
     pub(super) restored_warden_trackers: BTreeMap<Uuid, crate::entity::WardenSpawnTracker>,
@@ -955,6 +961,8 @@ impl ServerWorld {
                 advancement_triggers,
                 departed_player_snapshots: BTreeMap::new(),
                 next_departed_save_epoch: 1,
+                in_flight_datapack_op: None,
+                pending_datapack_ops: VecDeque::new(),
                 restored_warden_trackers: BTreeMap::new(),
                 autosave_staging: None,
                 tick_started: None,
@@ -975,6 +983,13 @@ impl ServerWorld {
 
     fn has_advancement_manager(&self) -> bool {
         self.cold.config.datapacks.is_some()
+    }
+
+    /// Frozen registered Vanilla 26.1 feature flag ids active in this world,
+    /// including experimental flags restored from `level.dat`
+    /// (`FeatureFlags.java:34-37`, `MinecraftServer.java:1616`).
+    pub fn enabled_feature_ids(&self) -> Vec<String> {
+        self.feature_flags.enabled_ids()
     }
 
     /// The `Level.gameEvent` calls one level raised, oldest first, and how many
@@ -1566,7 +1581,9 @@ impl ServerWorld {
             WorldCommand::Admin { envelope, request } => {
                 self.apply_admin(envelope, request, events);
             }
-            WorldCommand::Datapacks { startup } => self.install_datapacks(startup, events),
+            WorldCommand::Datapacks { startup } => {
+                let _ = self.install_datapacks(startup, events);
+            }
             WorldCommand::Shutdown => self.shutdown(events),
         }
     }

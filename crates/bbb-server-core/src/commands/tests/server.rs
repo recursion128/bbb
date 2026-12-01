@@ -136,6 +136,73 @@ fn datapack_disable_drops_the_pack_and_reloads_the_rest() {
     assert_eq!(reloads(&run), [reload_of(&["vanilla"])]);
 }
 
+#[test]
+fn overlapping_datapack_enables_build_on_previous_pending_selection() {
+    let packs = [
+        vanilla_pack(),
+        world_pack("file/alpha", &[]),
+        world_pack("file/beta", &[]),
+    ];
+    let mut world = packs_world(&packs, &packs[..1]);
+    let first = ran("datapack enable \"file/alpha\"", &mut world);
+    assert_eq!(keys(&first), ["commands.datapack.modify.enable"]);
+    assert_eq!(reloads(&first), [reload_of(&["vanilla", "file/alpha"])]);
+
+    let second = ran("datapack enable \"file/beta\"", &mut world);
+    assert_eq!(keys(&second), ["commands.datapack.modify.enable"]);
+    assert_eq!(
+        reloads(&second),
+        [reload_of(&["vanilla", "file/alpha", "file/beta"])]
+    );
+
+    let duplicate = ran("datapack enable \"file/alpha\"", &mut world);
+    assert_eq!(keys(&duplicate), ["commands.datapack.enable.failed"]);
+
+    // Taking queued operations resolves each command against the committed
+    // generation rather than a stale snapshot, so a failed earlier op does not
+    // poison a later op.
+    assert_eq!(
+        world.world_mut().take_next_datapack_reload_target(),
+        Some(reload_of(&["vanilla", "file/alpha"]))
+    );
+    let mut events = Vec::new();
+    assert!(!world.world_mut().apply_reloaded_datapacks(
+        crate::world::ReloadedDatapacks::Failed("broken alpha".to_string()),
+        &mut events,
+    ));
+    assert_eq!(
+        world.world_mut().take_next_datapack_reload_target(),
+        Some(reload_of(&["vanilla", "file/beta"]))
+    );
+}
+
+#[test]
+fn enabled_feature_ids_keeps_only_registered_vanilla_flags() {
+    let mut startup = (*crate::registry_sync::builtin_datapack_startup_shared()).clone();
+    startup
+        .enabled_features
+        .insert("minecraft:minecart_improvements".to_string());
+    startup
+        .enabled_features
+        .insert("minecraft:trade_rebalance".to_string());
+    startup
+        .enabled_features
+        .insert("example:unknown_flag".to_string());
+    let world = crate::world::ServerWorld::new(crate::world::ServerWorldConfig {
+        datapacks: Some(std::sync::Arc::new(startup)),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        world.enabled_feature_ids(),
+        vec![
+            "minecraft:minecart_improvements".to_string(),
+            "minecraft:trade_rebalance".to_string(),
+            "minecraft:vanilla".to_string(),
+        ]
+    );
+}
+
 /// The `getPack` refusal ladder in its order (DataPackCommand.java:276-300).
 #[test]
 fn datapack_enable_and_disable_walk_the_get_pack_refusal_ladder() {

@@ -40,7 +40,7 @@ pub(super) fn list_packs(run: &mut CommandRun, world: &ServerWorld) -> i32 {
 /// `DataPackCommand.listAvailablePacks` (DataPackCommand.java:235-256): the
 /// unselected packs whose requested features the world has (`:241-243`).
 pub(super) fn list_available_packs(run: &mut CommandRun, world: &ServerWorld) -> i32 {
-    let packs = world.command_datapacks();
+    let packs = world.committed_command_datapacks();
     let unselected = packs
         .available
         .iter()
@@ -60,7 +60,7 @@ pub(super) fn list_available_packs(run: &mut CommandRun, world: &ServerWorld) ->
 pub(super) fn list_enabled_packs(run: &mut CommandRun, world: &ServerWorld) -> i32 {
     list_pack_side(
         run,
-        &world.command_datapacks().selected,
+        &world.committed_command_datapacks().selected,
         true,
         "commands.datapack.list.enabled.none",
         "commands.datapack.list.enabled.success",
@@ -202,20 +202,26 @@ pub(super) fn enable_pack(
     cx: &mut CommandCx<'_>,
     insertion: PackInsertion,
 ) -> Outcome {
-    let selected = {
+    let (selected, op) = {
         let packs = cx.world.command_datapacks();
         let unopened = get_pack(&packs, text_argument(parse, "name"), true)?;
         let mut selected = packs.selected.clone();
-        let index = match insertion {
+        let (index, op_insertion) = match insertion {
             PackInsertion::Default => {
                 let (_, position) = selection_config(unopened.source);
                 position_insert(&mut selected, unopened.clone(), position, |pack| {
                     selection_config(pack.source)
                 });
-                None
+                (None, crate::world::datapack_install::DatapackInsertion::Default)
             }
-            PackInsertion::First => Some(0),
-            PackInsertion::Last => Some(selected.len()),
+            PackInsertion::First => (
+                Some(0),
+                crate::world::datapack_install::DatapackInsertion::First,
+            ),
+            PackInsertion::Last => (
+                Some(selected.len()),
+                crate::world::datapack_install::DatapackInsertion::Last,
+            ),
             // `getPack(c, "existing", false)` runs inside the inserter, so a bad
             // `existing` refuses after `name` was accepted and before the success
             // line goes out. It must name a selected pack, so `indexOf` finds it.
@@ -225,12 +231,21 @@ pub(super) fn enable_pack(
                     .iter()
                     .position(|pack| pack.id == existing.id)
                     .expect("an already-enabled pack is in the selected list");
-                Some(at + usize::from(insertion == PackInsertion::After))
+                let op_ins = if insertion == PackInsertion::After {
+                    crate::world::datapack_install::DatapackInsertion::After(existing.id.clone())
+                } else {
+                    crate::world::datapack_install::DatapackInsertion::Before(existing.id.clone())
+                };
+                (Some(at + usize::from(insertion == PackInsertion::After)), op_ins)
             }
         };
         if let Some(index) = index {
             selected.insert(index, unopened.clone());
         }
+        let op = crate::world::datapack_install::DatapackReloadOp::Enable {
+            id: unopened.id.clone(),
+            insertion: op_insertion,
+        };
         run.succeed(
             translatable(
                 "commands.datapack.modify.enable",
@@ -238,9 +253,9 @@ pub(super) fn enable_pack(
             ),
             true,
         );
-        Ok::<_, NbtSummaryValue>(selected)
+        Ok::<_, NbtSummaryValue>((selected, op))
     }?;
-    Ok(reload_selection(cx, selected))
+    Ok(reload_selection(cx, selected, op))
 }
 
 /// `DataPackCommand.disablePack` (DataPackCommand.java:222-229). The chat link
@@ -251,11 +266,14 @@ pub(super) fn disable_pack(
     parse: &ParseResult,
     cx: &mut CommandCx<'_>,
 ) -> Outcome {
-    let selected = {
+    let (selected, op) = {
         let packs = cx.world.command_datapacks();
         let unopened = get_pack(&packs, text_argument(parse, "name"), false)?;
         let mut selected = packs.selected.clone();
         selected.retain(|pack| pack.id != unopened.id);
+        let op = crate::world::datapack_install::DatapackReloadOp::Disable {
+            id: unopened.id.clone(),
+        };
         run.succeed(
             translatable(
                 "commands.datapack.modify.disable",
@@ -263,9 +281,9 @@ pub(super) fn disable_pack(
             ),
             true,
         );
-        Ok::<_, NbtSummaryValue>(selected)
+        Ok::<_, NbtSummaryValue>((selected, op))
     }?;
-    Ok(reload_selection(cx, selected))
+    Ok(reload_selection(cx, selected, op))
 }
 
 /// `DataPackCommand.createPack` (DataPackCommand.java:165-211): the two
@@ -323,9 +341,15 @@ pub(super) fn create_pack(
     Ok(1)
 }
 
-fn reload_selection(cx: &mut CommandCx<'_>, selected: Vec<CommandDatapack>) -> i32 {
+fn reload_selection(
+    cx: &mut CommandCx<'_>,
+    selected: Vec<CommandDatapack>,
+    op: crate::world::datapack_install::DatapackReloadOp,
+) -> i32 {
+    let ids: Vec<String> = selected.iter().map(|pack| pack.id.clone()).collect();
+    cx.world.enqueue_datapack_reload_op(op);
     cx.events.push(WorldEvent::ReloadRequested {
-        selected: Some(selected.iter().map(|pack| pack.id.clone()).collect()),
+        selected: Some(ids),
     });
     i32::try_from(selected.len()).unwrap_or(i32::MAX)
 }
@@ -452,6 +476,8 @@ fn debug_profiler_results(sample: Option<CommandDebugProfilerSample>) -> (f64, i
 /// before the reload runs, and the reload itself is the server's work.
 pub(super) fn reload(run: &mut CommandRun, cx: &mut CommandCx<'_>) -> i32 {
     run.succeed(translatable("commands.reload.success", Vec::new()), true);
+    cx.world
+        .enqueue_datapack_reload_op(crate::world::datapack_install::DatapackReloadOp::Rediscover);
     cx.events
         .push(WorldEvent::ReloadRequested { selected: None });
     0

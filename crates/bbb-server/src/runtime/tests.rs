@@ -1159,3 +1159,29 @@ async fn max_connections_per_ip_option_caps_simultaneous_connections_per_address
 
     server.stop().await;
 }
+
+#[test]
+fn connection_config_advertises_startup_enabled_features() {
+    let options =
+        ServerOptions::try_parse_from(["bbb-server", "--bind", "127.0.0.1:0", "--no-mcp"]).unwrap();
+    let startup = ConnectionStartup {
+        enabled_features: vec![
+            "minecraft:minecart_improvements".to_string(),
+            "minecraft:vanilla".to_string(),
+        ],
+        ..Default::default()
+    };
+    let config = connection_config(
+        &StatusView::from_options(&options),
+        options.compression_threshold(),
+        None,
+        &startup,
+    );
+    assert_eq!(
+        config.enabled_features.features,
+        vec![
+            "minecraft:minecart_improvements".to_string(),
+            "minecraft:vanilla".to_string(),
+        ]
+    );
+}

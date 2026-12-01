@@ -462,6 +462,7 @@ pub(super) struct SculkWarningRuntime {
 pub(crate) struct SimulationFeatureFlags {
     pub(crate) redstone_experiments: bool,
     pub(crate) minecart_improvements: bool,
+    pub(crate) trade_rebalance: bool,
 }
 
 impl SimulationFeatureFlags {
@@ -471,6 +472,7 @@ impl SimulationFeatureFlags {
             match id {
                 "minecraft:redstone_experiments" => flags.redstone_experiments = true,
                 "minecraft:minecart_improvements" => flags.minecart_improvements = true,
+                "minecraft:trade_rebalance" => flags.trade_rebalance = true,
                 _ => {}
             }
         }
@@ -480,6 +482,24 @@ impl SimulationFeatureFlags {
     pub(crate) fn merge(&mut self, other: Self) {
         self.redstone_experiments |= other.redstone_experiments;
         self.minecart_improvements |= other.minecart_improvements;
+        self.trade_rebalance |= other.trade_rebalance;
+    }
+
+    /// Registered Vanilla 26.1 feature flag ids (`FeatureFlags.java:34-37`)
+    /// active in this world.
+    pub(crate) fn enabled_ids(self) -> Vec<String> {
+        let mut ids = Vec::with_capacity(4);
+        if self.minecart_improvements {
+            ids.push("minecraft:minecart_improvements".to_string());
+        }
+        if self.redstone_experiments {
+            ids.push("minecraft:redstone_experiments".to_string());
+        }
+        if self.trade_rebalance {
+            ids.push("minecraft:trade_rebalance".to_string());
+        }
+        ids.push("minecraft:vanilla".to_string());
+        ids
     }
 }
 
