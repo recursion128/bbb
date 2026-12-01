@@ -875,6 +875,22 @@ fn the_stored_screen_effect_scale_defaults_full_and_rejects_out_of_range_lines()
 }
 
 #[test]
+fn the_stored_darkness_effect_scale_defaults_full_and_rejects_out_of_range_lines() {
+    let mut args = Args::parse_from(["bbb-client"]);
+    assert_eq!(args.client_darkness_effect_scale, 1.0);
+
+    let mut options = ClientOptions::defaults(ClientOptionHost::default());
+    options.set_raw_for_test("darknessEffectScale", "0.25");
+    bind_stored_client_options(&mut args, StoredOptions::without_command_line(&options));
+    assert_eq!(args.client_darkness_effect_scale, 0.25);
+
+    let mut options = ClientOptions::defaults(ClientOptionHost::default());
+    options.set_raw_for_test("darknessEffectScale", "2.0");
+    bind_stored_client_options(&mut args, StoredOptions::without_command_line(&options));
+    assert_eq!(args.client_darkness_effect_scale, 0.25);
+}
+
+#[test]
 fn the_stored_attack_indicator_option_reads_back_the_vanilla_enum_ids() {
     let mut args = Args::parse_from(["bbb-client"]);
     assert_eq!(

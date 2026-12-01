@@ -865,7 +865,22 @@ impl NativeAudioRuntime {
                 command.playback_rate,
                 command.managed_music,
             ),
+            AudioCommand::PlayUnderwaterAmbientAddition(command) => {
+                let before = self.scheduler.playing.len();
+                self.play_local_sound(
+                    &command.sound,
+                    command.category.clone(),
+                    command.channel_gain,
+                    command.playback_rate,
+                    false,
+                )?;
+                if self.scheduler.playing.len() > before {
+                    self.scheduler.tag_last_voice_underwater_ambient_addition();
+                }
+                Ok(())
+            }
             AudioCommand::PlayPositionedSound(command) => self.play_positioned_sound(command),
+            AudioCommand::PlayDirectionalSound(command) => self.play_directional_sound(command),
             AudioCommand::PlayEntitySound(command) => self.play_spatial_sound(
                 &command.sound,
                 command.category.clone(),
@@ -900,6 +915,10 @@ impl NativeAudioRuntime {
             }
             AudioCommand::StopManagedMusic => {
                 self.scheduler.stop_managed_music();
+                Ok(())
+            }
+            AudioCommand::StopUnderwaterAmbientAdditions => {
+                self.scheduler.stop_underwater_ambient_additions();
                 Ok(())
             }
             AudioCommand::SetMusicGain(command) => {
@@ -994,6 +1013,45 @@ impl NativeAudioRuntime {
             return Ok(());
         }
         self.play_positioned_sound_now(command)
+    }
+
+    fn play_directional_sound(
+        &mut self,
+        command: &crate::PlayDirectionalSoundCommand,
+    ) -> Result<()> {
+        if self.scheduler.enqueue_if_delayed_directional(command) {
+            return Ok(());
+        }
+        self.play_directional_sound_now(command)
+    }
+
+    fn play_directional_sound_now(
+        &mut self,
+        command: &crate::PlayDirectionalSoundCommand,
+    ) -> Result<()> {
+        let position = self
+            .scheduler
+            .directional_world_position(command.direction_offset);
+        let before = self.scheduler.playing.len();
+        self.play_spatial_sound(
+            &command.command.sound,
+            command.command.category.clone(),
+            None,
+            position,
+            command.command.gain,
+            command.command.channel_gain,
+            command.command.playback_rate,
+            command.command.fixed_range,
+            None,
+            false,
+            false,
+            false,
+        )?;
+        if self.scheduler.playing.len() > before {
+            self.scheduler
+                .tag_last_voice_directional_offset(command.direction_offset);
+        }
+        Ok(())
     }
 
     fn play_positioned_sound_now(&mut self, command: &PlayPositionedSoundCommand) -> Result<()> {
@@ -1187,8 +1245,12 @@ impl NativeAudioRuntime {
         let ready_delayed = self
             .scheduler
             .step_entity_and_delayed_voices(command, |handle| handle.update_stream())?;
+        let ready_directional = self.scheduler.advance_delayed_directional_sounds();
         for delayed_command in ready_delayed {
             self.play_positioned_sound_now(&delayed_command)?;
+        }
+        for directional_command in ready_directional {
+            self.play_directional_sound_now(&directional_command)?;
         }
         for sound in &mut self.scheduler.playing {
             sound.handle.release_stopped_channel();
@@ -1738,6 +1800,8 @@ mod tests {
             },
             tickable: false,
             ambient_loop: false,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             managed_music: true,
             base_channel_gain: 1.0,
             playback_rate: 1.0,
@@ -1794,6 +1858,8 @@ mod tests {
             },
             tickable: false,
             ambient_loop: false,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             managed_music: true,
             base_channel_gain: 1.0,
             playback_rate: 1.0,

@@ -111,6 +111,19 @@ pub(crate) trait AudioEventSink {
     fn set_sound_event_registry(&mut self, registry: SoundEventRegistry);
     fn set_jukebox_song_registry(&mut self, registry: JukeboxSongRegistry);
     fn play_local_sound(&mut self, state: &LocalSoundEventState);
+    fn play_underwater_ambient_addition(&mut self, state: &LocalSoundEventState) {
+        self.play_local_sound(state);
+    }
+    fn stop_underwater_ambient_additions(&mut self) {}
+    fn play_directional_sound(
+        &mut self,
+        state: &LocalSoundEventState,
+        direction_offset: [f64; 3],
+        delay_ticks: u32,
+    ) {
+        let _ = (direction_offset, delay_ticks);
+        self.play_local_sound(state);
+    }
     fn play_managed_music(&mut self, state: &LocalSoundEventState) {
         self.play_local_sound(state);
     }
@@ -542,6 +555,68 @@ impl AudioEventSink for NativeAudioRuntime {
         self.handle_resolved_command(command);
     }
 
+    fn play_underwater_ambient_addition(&mut self, state: &LocalSoundEventState) {
+        let command = {
+            let resolver = AudioCommandResolver::with_jukebox_registry(
+                &self.catalog,
+                &self.registry,
+                &self.jukebox_registry,
+                self.volume_settings,
+            );
+            resolver.play_local_sound(state).map(|command| match command {
+                AudioCommand::PlayLocalSound(local) => {
+                    AudioCommand::PlayUnderwaterAmbientAddition(local)
+                }
+                other => other,
+            })
+        };
+        self.handle_resolved_command(command);
+    }
+
+    fn stop_underwater_ambient_additions(&mut self) {
+        self.submit_command(&AudioCommand::StopUnderwaterAmbientAdditions);
+    }
+
+    fn play_directional_sound(
+        &mut self,
+        state: &LocalSoundEventState,
+        direction_offset: [f64; 3],
+        delay_ticks: u32,
+    ) {
+        let positioned_state = SoundEventState {
+            sound: state.sound.clone(),
+            source: state.source.clone(),
+            position: bbb_protocol::packets::Vec3d::default(),
+            volume: state.volume,
+            pitch: state.pitch,
+            seed: state.seed,
+            distance_delay: false,
+        };
+        let command = {
+            let resolver = AudioCommandResolver::with_jukebox_registry(
+                &self.catalog,
+                &self.registry,
+                &self.jukebox_registry,
+                self.volume_settings,
+            );
+            resolver
+                .play_positioned_sound(&positioned_state)
+                .map(|command| match command {
+                    AudioCommand::PlayPositionedSound(positioned) => {
+                        AudioCommand::PlayDirectionalSound(
+                            bbb_client_audio::PlayDirectionalSoundCommand {
+                                command: positioned,
+                                direction_offset,
+                                delay_ticks,
+                            },
+                        )
+                    }
+                    other => other,
+                })
+        };
+        self.handle_resolved_command(command);
+    }
+
     fn play_managed_music(&mut self, state: &LocalSoundEventState) {
         let command = {
             let resolver = AudioCommandResolver::with_jukebox_registry(
@@ -849,8 +924,22 @@ fn audible_record(command: &AudioCommand, loops: &mut Vec<String>) -> Option<ser
         })
     }
     Some(match command {
-        AudioCommand::PlayLocalSound(c) => {
+        AudioCommand::PlayLocalSound(c) | AudioCommand::PlayUnderwaterAmbientAddition(c) => {
             play(&c.sound, &c.category, c.channel_gain, c.playback_rate, None)
+        }
+        AudioCommand::StopUnderwaterAmbientAdditions => {
+            serde_json::json!({"op": "stop_underwater_ambient_additions"})
+        }
+        AudioCommand::PlayDirectionalSound(c) => {
+            let mut record = play(
+                &c.command.sound,
+                &c.command.category,
+                c.command.channel_gain,
+                c.command.playback_rate,
+                Some(c.direction_offset),
+            );
+            record["delay_ticks"] = c.delay_ticks.into();
+            record
         }
         AudioCommand::PlayPositionedSound(c) => play(
             &c.sound,

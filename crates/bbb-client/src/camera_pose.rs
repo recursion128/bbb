@@ -71,6 +71,22 @@ pub(crate) fn camera_pose_from_world_at_partial_tick(
     camera_entity_transform(world, partial_ticks).map(|(pose, _, _)| pose)
 }
 
+/// Returns the camera entity's `(position, eye_position)` in double precision
+/// without third-person camera detachment or bed offset (`Gui.java:1031-1044`,
+/// `WorldBorder.java:96`).
+pub(crate) fn camera_entity_position_and_eye_at_partial_tick(
+    world: &WorldStore,
+    partial_ticks: f32,
+) -> Option<([f64; 3], [f64; 3])> {
+    let (pose, position, _) = camera_entity_transform(world, partial_ticks)?;
+    let eye = [
+        position[0],
+        position[1] + f64::from(pose.eye_height),
+        position[2],
+    ];
+    Some((position, eye))
+}
+
 fn camera_entity_transform(
     world: &WorldStore,
     partial_ticks: f32,
@@ -659,5 +675,14 @@ mod tests {
         assert!((third_person.pose.position[1] - 0.81).abs() < 1.0e-6);
         assert_eq!(third_person.pose.eye_height, 0.0);
         assert_eq!(third_person.eye, [24_000_000.9, first_person.eye[1], 1.25]);
+
+        // Vignette brightness and border warning read the camera entity's own
+        // position and eye height rather than the detached third-person camera.
+        let (entity_pos, entity_eye) =
+            camera_entity_position_and_eye_at_partial_tick(&world, 1.0).unwrap();
+        assert_eq!(entity_pos, [24_000_000.9, 0.0, 5.25]);
+        assert!((entity_eye[0] - 24_000_000.9).abs() < 1.0e-12);
+        assert!((entity_eye[1] - 1.62).abs() < 1.0e-5);
+        assert_eq!(entity_eye[2], 5.25);
     }
 }

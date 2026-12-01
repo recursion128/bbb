@@ -5,12 +5,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AudioCommand {
     PlayLocalSound(PlayLocalSoundCommand),
+    PlayUnderwaterAmbientAddition(PlayLocalSoundCommand),
     PlayPositionedSound(PlayPositionedSoundCommand),
+    PlayDirectionalSound(PlayDirectionalSoundCommand),
     PlayEntitySound(PlayEntitySoundCommand),
     PlayJukeboxSong(PlayJukeboxSongCommand),
     StopJukeboxSong(StopJukeboxSongCommand),
     StopSound(StopSoundCommand),
     StopManagedMusic,
+    StopUnderwaterAmbientAdditions,
     SetMusicGain(SetMusicGainCommand),
     SyncAmbientLoops(SyncAmbientLoopsCommand),
     TickEntitySoundPositions(TickEntitySoundPositionsCommand),
@@ -44,6 +47,17 @@ pub struct PlayPositionedSoundCommand {
     pub fixed_range: Option<f32>,
     #[serde(default)]
     pub distance_delay: bool,
+}
+
+/// Vanilla `DirectionalSoundInstance` (`DirectionalSoundInstance.java:24-35`):
+/// non-attenuated spatial sound tracked at `listener + direction_offset` after
+/// an optional tick delay (`ClientLevel.java:287-303`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayDirectionalSoundCommand {
+    pub command: PlayPositionedSoundCommand,
+    pub direction_offset: [f64; 3],
+    #[serde(default)]
+    pub delay_ticks: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

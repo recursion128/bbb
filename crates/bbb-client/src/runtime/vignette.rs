@@ -18,33 +18,34 @@ impl Default for VignetteRuntime {
 }
 
 impl VignetteRuntime {
-    /// Mirrors the `Gui.tick` camera branch. Raw GUI ticks continue while the
-    /// level tick-rate manager is frozen, and a missing camera leaves the
-    /// previous brightness untouched.
+    /// Mirrors the `Gui.tick` camera branch (`Gui.java:1031-1036`). Raw GUI ticks
+    /// continue while the level tick-rate manager is frozen, and a missing camera
+    /// leaves the previous brightness untouched.
     pub(super) fn advance(
         &mut self,
         ticks: u32,
         world: &WorldStore,
         sky_darken: u8,
-        camera_eye: Option<[f32; 3]>,
+        camera_entity_eye: Option<[f64; 3]>,
     ) {
-        let Some(camera_eye) =
-            camera_eye.filter(|position| position.iter().all(|coordinate| coordinate.is_finite()))
+        let Some(camera_entity_eye) = camera_entity_eye
+            .filter(|position| position.iter().all(|coordinate| coordinate.is_finite()))
         else {
             return;
         };
-        let target = vignette_target_brightness(world, camera_eye, sky_darken);
+        let target = vignette_target_brightness(world, camera_entity_eye, sky_darken);
         for _ in 0..ticks {
             self.brightness += (target - self.brightness) * VIGNETTE_BRIGHTNESS_SMOOTHING;
         }
     }
 
-    /// Mirrors `Gui.extractVignette`. The draw is hidden by F1 or by the
-    /// `vignette` option, while the smoothed tick state above remains live.
+    /// Mirrors `Gui.extractVignette` (`Gui.java:1038-1050`). The draw is hidden
+    /// by F1 or by the `vignette` option, while the smoothed tick state above
+    /// remains live.
     pub(super) fn extract(
         &self,
         world: &WorldStore,
-        camera_position: Option<[f32; 3]>,
+        camera_entity_position: Option<[f64; 3]>,
         hide_gui: bool,
         vignette_option: bool,
     ) -> Option<HudVignette> {
@@ -54,16 +55,16 @@ impl VignetteRuntime {
         Some(vignette_for_border(
             self.brightness,
             world.world_border(),
-            camera_position,
+            camera_entity_position,
         ))
     }
 }
 
-fn vignette_target_brightness(world: &WorldStore, camera_eye: [f32; 3], sky_darken: u8) -> f32 {
+fn vignette_target_brightness(world: &WorldStore, camera_entity_eye: [f64; 3], sky_darken: u8) -> f32 {
     let pos = BlockPos {
-        x: camera_eye[0].floor() as i32,
-        y: camera_eye[1].floor() as i32,
-        z: camera_eye[2].floor() as i32,
+        x: camera_entity_eye[0].floor() as i32,
+        y: camera_entity_eye[1].floor() as i32,
+        z: camera_entity_eye[2].floor() as i32,
     };
     let raw = max_local_raw_brightness(world, pos, sky_darken);
     let ambient_light = world
@@ -92,13 +93,13 @@ fn vanilla_lightmap_brightness(ambient_light: f32, raw_light: u8) -> f32 {
 fn vignette_for_border(
     brightness: f32,
     border: &WorldBorderState,
-    camera_position: Option<[f32; 3]>,
+    camera_entity_position: Option<[f64; 3]>,
 ) -> HudVignette {
     let brightness = brightness.clamp(0.0, 1.0);
-    let border_warning_strength = camera_position
+    let border_warning_strength = camera_entity_position
         .filter(|position| position.iter().all(|coordinate| coordinate.is_finite()))
         .map_or(0.0, |position| {
-            border_warning_strength(border, f64::from(position[0]), f64::from(position[2]))
+            border_warning_strength(border, position[0], position[2])
         });
     let color = if border_warning_strength > 0.0 {
         let red = brightness * (1.0 - border_warning_strength);

@@ -13,7 +13,7 @@ const CLOUD_TEXTURE: &str = "textures/environment/clouds.png";
 const CELESTIALS_ATLAS_NAME: &str = "celestials";
 const CELESTIALS_ATLAS_DEFINITION: &str = "atlases/celestials.json";
 const MISSING_TEXTURE_SPRITE_ID: &str = "minecraft:missingno";
-// Vanilla `AtlasManager.java:44` and `SkyRenderer.java:44, 125-126, 149-157`.
+// Vanilla `AtlasManager.java:44` and `SkyRenderer.java:44-45, 125-131, 149-157`.
 const CELESTIAL_SPRITES: &[(CelestialTextureKind, &str)] = &[
     (CelestialTextureKind::Sun, "minecraft:sun"),
     (CelestialTextureKind::MoonFull, "minecraft:moon/full_moon"),
@@ -42,6 +42,7 @@ const CELESTIAL_SPRITES: &[(CelestialTextureKind, &str)] = &[
         CelestialTextureKind::MoonWaxingGibbous,
         "minecraft:moon/waxing_gibbous",
     ),
+    (CelestialTextureKind::EndFlash, "minecraft:end_flash"),
 ];
 
 pub(crate) fn load_sky_textures(
@@ -336,7 +337,7 @@ mod tests {
         assert_eq!(images[2].kind, CelestialTextureKind::MoonWaningGibbous);
         assert_eq!(
             images.last().map(|image| image.kind),
-            Some(CelestialTextureKind::MoonWaxingGibbous)
+            Some(CelestialTextureKind::EndFlash)
         );
         assert!(images
             .iter()

@@ -894,6 +894,14 @@ define_startup_args! {
         default_value_t = 1.0
     )]
     pub(crate) client_screen_effect_scale: f32,
+    /// Scale multiplier for Darkness mob-effect lightmap pulsing (`0.0..=1.0`).
+    #[arg(
+        long = "darkness-effect-scale",
+        help_heading = "Video & Rendering",
+        default_value_t = 1.0,
+        value_parser = parse_client_darkness_effect_scale
+    )]
+    pub(crate) client_darkness_effect_scale: f32,
     /// Initial gameplay tutorial toast step.
     #[arg(
         long = "tutorial-step",
@@ -1368,6 +1376,7 @@ impl Args {
             client_vignette: true,
             client_attack_indicator: ClientAttackIndicatorArg::Crosshair,
             client_screen_effect_scale: 1.0,
+            client_darkness_effect_scale: 1.0,
             tutorial_step: TutorialStepArg::Movement,
             client_joined_first_server: false,
             render_distance_chunks: VANILLA_DEFAULT_RENDER_DISTANCE_CHUNKS,

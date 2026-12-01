@@ -1,4 +1,5 @@
 use super::*;
+use crate::environment_audio_runtime::EndFlashState;
 
 const VANILLA_OVERWORLD_AMBIENT_LIGHT_COLOR: [f32; 3] = rgb24(-16_119_286);
 const VANILLA_NETHER_SKY_LIGHT_COLOR: [f32; 3] = [122.0 / 255.0, 122.0 / 255.0, 1.0];
@@ -11,15 +12,11 @@ const VANILLA_WEATHER_RAIN_ALPHA: f32 = 0.3125;
 const VANILLA_WEATHER_THUNDER_ALPHA: f32 = 0.52734375;
 const VANILLA_WEATHER_RAIN_SKY_LIGHT_COLOR: i32 = argb_color(79, 122, 122, 255);
 const VANILLA_WEATHER_THUNDER_SKY_LIGHT_COLOR: i32 = argb_color(134, 122, 122, 255);
-const VANILLA_END_FLASH_INTERVAL_TICKS: i64 = 600;
-const VANILLA_END_FLASH_MAX_OFFSET_TICKS: i32 = 200;
-const VANILLA_END_FLASH_MIN_DURATION_TICKS: i32 = 100;
-const VANILLA_END_FLASH_MAX_DURATION_TICKS: i32 = 380;
 const VANILLA_BOSS_OVERLAY_DARKEN_IN_STEP: f32 = 0.05;
 const VANILLA_BOSS_OVERLAY_DARKEN_OUT_STEP: f32 = 0.0125;
 pub(super) const VANILLA_LIGHTMAP_RENDER_PARTIAL_TICK: f32 = 1.0;
 const VANILLA_NIGHT_VISION_FULL_STRENGTH_TICKS: i32 = 200;
-const VANILLA_DARKNESS_EFFECT_SCALE_OPTION: f32 = 1.0;
+pub(super) const VANILLA_DARKNESS_EFFECT_SCALE_OPTION: f32 = 1.0;
 const VANILLA_WATER_VISION_MAX_TICKS: i32 = 600;
 const VANILLA_WATER_VISION_FAST_RAMP_TICKS: f32 = 100.0;
 const VANILLA_WATER_VISION_SLOW_RAMP_TICKS: f32 = 500.0;
@@ -50,12 +47,30 @@ impl CameraSpinningEffectTickState {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn effect_for_world(
         self,
         world: &WorldStore,
         partial_tick: f32,
     ) -> Option<bbb_client_render::CameraSpinningEffect> {
+        self.effect_for_world_with_scale(world, partial_tick, 1.0)
+    }
+
+    /// Vanilla `GameRenderer.renderLevel` (`GameRenderer.java:690-702`) multiplies
+    /// the combined portal/nausea intensity by `screenEffectScale^2` and skips the
+    /// distortion transform when the scaled intensity is zero.
+    pub(super) fn effect_for_world_with_scale(
+        self,
+        world: &WorldStore,
+        partial_tick: f32,
+        screen_effect_scale: f32,
+    ) -> Option<bbb_client_render::CameraSpinningEffect> {
         let partial_tick = partial_tick.clamp(0.0, 1.0);
+        let scale = if screen_effect_scale.is_finite() {
+            screen_effect_scale.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let player = world.local_player();
         let portal_intensity = player.previous_portal_effect_intensity
             + (player.portal_effect_intensity - player.previous_portal_effect_intensity)
@@ -63,7 +78,7 @@ impl CameraSpinningEffectTickState {
         let nausea_intensity = local_player_effect(world, VANILLA_MOB_EFFECT_NAUSEA_ID)
             .map(|effect| effect.blend_factor(partial_tick))
             .unwrap_or(0.0);
-        let intensity = portal_intensity.max(nausea_intensity);
+        let intensity = portal_intensity.max(nausea_intensity) * (scale * scale);
         (intensity > 0.0).then_some(bbb_client_render::CameraSpinningEffect {
             intensity,
             angle_degrees: self.time_degrees + partial_tick * self.speed_degrees_per_tick,
@@ -76,9 +91,10 @@ pub(crate) struct LightmapTickState {
     random: LevelEventSoundRandomState,
     block_light_flicker: f32,
     brightness_factor: f32,
+    darkness_effect_scale: f32,
     client_tick_count: u64,
     water_vision_time: i32,
-    end_flash_state: EndFlashLightmapState,
+    end_flash_state: EndFlashState,
     boss_overlay_world_darkening: f32,
     boss_overlay_world_darkening_previous_frame: f32,
     rain_fog_multiplier: f32,
@@ -91,9 +107,10 @@ impl Default for LightmapTickState {
             random: LevelEventSoundRandomState::default(),
             block_light_flicker: 0.0,
             brightness_factor: VANILLA_DEFAULT_LIGHTMAP_BRIGHTNESS_FACTOR,
+            darkness_effect_scale: VANILLA_DARKNESS_EFFECT_SCALE_OPTION,
             client_tick_count: 0,
             water_vision_time: 0,
-            end_flash_state: EndFlashLightmapState::default(),
+            end_flash_state: EndFlashState::default(),
             boss_overlay_world_darkening: 0.0,
             boss_overlay_world_darkening_previous_frame: 0.0,
             rain_fog_multiplier: 0.0,
@@ -118,19 +135,16 @@ impl LightmapTickState {
         }
     }
 
+    pub(crate) fn with_darkness_effect_scale(mut self, scale: f32) -> Self {
+        self.darkness_effect_scale = sanitize_darkness_effect_scale(scale);
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn with_seed(seed: i64) -> Self {
         Self {
             random: LevelEventSoundRandomState::with_seed(seed),
-            block_light_flicker: 0.0,
-            brightness_factor: VANILLA_DEFAULT_LIGHTMAP_BRIGHTNESS_FACTOR,
-            client_tick_count: 0,
-            water_vision_time: 0,
-            end_flash_state: EndFlashLightmapState::default(),
-            boss_overlay_world_darkening: 0.0,
-            boss_overlay_world_darkening_previous_frame: 0.0,
-            rain_fog_multiplier: 0.0,
-            hide_lightning_flash: false,
+            ..Self::default()
         }
     }
 
@@ -138,15 +152,8 @@ impl LightmapTickState {
     pub(super) fn with_seed_and_brightness(seed: i64, brightness_factor: f32) -> Self {
         Self {
             random: LevelEventSoundRandomState::with_seed(seed),
-            block_light_flicker: 0.0,
             brightness_factor: sanitize_lightmap_brightness_factor(brightness_factor),
-            client_tick_count: 0,
-            water_vision_time: 0,
-            end_flash_state: EndFlashLightmapState::default(),
-            boss_overlay_world_darkening: 0.0,
-            boss_overlay_world_darkening_previous_frame: 0.0,
-            rain_fog_multiplier: 0.0,
-            hide_lightning_flash: false,
+            ..Self::default()
         }
     }
 
@@ -192,6 +199,7 @@ impl LightmapTickState {
                 darkness_effect_factor: local_player_effect(world, VANILLA_MOB_EFFECT_DARKNESS_ID)
                     .map(|effect| effect.blend_factor(VANILLA_LIGHTMAP_RENDER_PARTIAL_TICK))
                     .unwrap_or(0.0),
+                darkness_effect_scale: self.darkness_effect_scale,
                 night_vision_effect: local_player_effect(world, VANILLA_MOB_EFFECT_NIGHT_VISION_ID),
                 conduit_power_effect: local_player_effect(
                     world,
@@ -259,7 +267,7 @@ impl LightmapTickState {
         if world.level_info().map(vanilla_lightmap_dimension_kind)
             != Some(VanillaLightmapDimensionKind::End)
         {
-            self.end_flash_state = EndFlashLightmapState::default();
+            self.end_flash_state = EndFlashState::default();
             return;
         }
 
@@ -323,68 +331,19 @@ impl LightmapTickState {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct EndFlashLightmapState {
-    flash_seed: i64,
-    offset: i32,
-    duration: i32,
-    intensity: f32,
-    old_intensity: f32,
-}
-
-impl EndFlashLightmapState {
-    fn tick(&mut self, clock_time: i64) {
-        self.calculate_flash_parameters(clock_time);
-        self.old_intensity = self.intensity;
-        self.intensity = self.calculate_intensity(clock_time);
-    }
-
-    fn calculate_flash_parameters(&mut self, clock_time: i64) {
-        let new_seed = clock_time / VANILLA_END_FLASH_INTERVAL_TICKS;
-        if new_seed == self.flash_seed {
-            return;
-        }
-
-        let mut random = LevelEventSoundRandomState::with_seed(new_seed);
-        random.next_float();
-        self.offset = random_between_inclusive(&mut random, 0, VANILLA_END_FLASH_MAX_OFFSET_TICKS);
-        let max_duration = VANILLA_END_FLASH_MAX_DURATION_TICKS.min(600 - self.offset);
-        self.duration = random_between_inclusive(
-            &mut random,
-            VANILLA_END_FLASH_MIN_DURATION_TICKS,
-            max_duration,
-        );
-        self.flash_seed = new_seed;
-    }
-
-    fn calculate_intensity(&self, clock_time: i64) -> f32 {
-        if self.duration <= 0 {
-            return 0.0;
-        }
-
-        let clock_time_within_interval = clock_time % VANILLA_END_FLASH_INTERVAL_TICKS;
-        let offset = i64::from(self.offset);
-        let duration = i64::from(self.duration);
-        if clock_time_within_interval >= offset && clock_time_within_interval <= offset + duration {
-            ((clock_time_within_interval - offset) as f32 * std::f32::consts::PI
-                / self.duration as f32)
-                .sin()
-        } else {
-            0.0
-        }
-    }
-
-    fn intensity(&self, partial_tick: f32) -> f32 {
-        let partial_tick = sanitize_lightmap_partial_tick(partial_tick);
-        self.old_intensity + (self.intensity - self.old_intensity) * partial_tick
-    }
-}
-
 fn sanitize_lightmap_brightness_factor(factor: f32) -> f32 {
     if factor.is_finite() {
         factor.clamp(0.0, 1.0)
     } else {
         VANILLA_DEFAULT_LIGHTMAP_BRIGHTNESS_FACTOR
+    }
+}
+
+fn sanitize_darkness_effect_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.0, 1.0)
+    } else {
+        VANILLA_DARKNESS_EFFECT_SCALE_OPTION
     }
 }
 
@@ -395,22 +354,24 @@ pub(super) struct LocalPlayerLightmapEffects {
     pub(super) night_vision_factor: f32,
 }
 
+/// Vanilla `LightmapRenderStateExtractor.extract` (`LightmapRenderStateExtractor.java:68-80`).
 pub(super) fn local_player_lightmap_effects(
     brightness_factor: f32,
     camera_tick_count: u64,
     partial_tick: f32,
     darkness_effect_factor: f32,
+    darkness_effect_scale: f32,
     night_vision_effect: Option<MobEffectState>,
     conduit_power_effect: Option<MobEffectState>,
     water_vision: f32,
 ) -> LocalPlayerLightmapEffects {
     let partial_tick = sanitize_lightmap_partial_tick(partial_tick);
     let base_brightness = sanitize_lightmap_brightness_factor(brightness_factor);
-    let darkness_modifier =
-        darkness_effect_factor.clamp(0.0, 1.0) * VANILLA_DARKNESS_EFFECT_SCALE_OPTION;
+    let darkness_scale_option = sanitize_darkness_effect_scale(darkness_effect_scale);
+    let darkness_modifier = darkness_effect_factor.clamp(0.0, 1.0) * darkness_scale_option;
     let brightness_factor = (base_brightness - darkness_modifier).max(0.0);
     let darkness_scale = vanilla_darkness_scale(camera_tick_count, darkness_modifier, partial_tick)
-        * VANILLA_DARKNESS_EFFECT_SCALE_OPTION;
+        * darkness_scale_option;
     let water_vision = water_vision.clamp(0.0, 1.0);
     let night_vision_factor = if let Some(effect) = night_vision_effect {
         vanilla_night_vision_scale(effect, partial_tick)
@@ -570,14 +531,6 @@ pub(super) fn sanitize_weather_lightmap_level(level: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn random_between_inclusive(
-    random: &mut LevelEventSoundRandomState,
-    min: i32,
-    max_inclusive: i32,
-) -> i32 {
-    random.next_int_bound(max_inclusive - min + 1) + min
 }
 
 pub(super) fn dimension_lightmap_environment(

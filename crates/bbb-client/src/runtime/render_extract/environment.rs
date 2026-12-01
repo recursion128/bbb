@@ -36,6 +36,7 @@ pub(crate) fn lightmap_environment_for_world_at_tick(
             camera_tick_count,
             partial_tick,
             darkness_effect_factor,
+            darkness_effect_scale: 1.0,
             night_vision_effect,
             conduit_power_effect,
             water_vision: 0.0,
@@ -52,6 +53,7 @@ pub(crate) struct LightmapEffectInputs {
     pub(crate) camera_tick_count: u64,
     pub(crate) partial_tick: f32,
     pub(crate) darkness_effect_factor: f32,
+    pub(crate) darkness_effect_scale: f32,
     pub(crate) night_vision_effect: Option<MobEffectState>,
     pub(crate) conduit_power_effect: Option<MobEffectState>,
     pub(crate) water_vision: f32,
@@ -70,6 +72,7 @@ pub(crate) fn lightmap_environment_for_world_with_effects(
         camera_tick_count,
         partial_tick,
         darkness_effect_factor,
+        darkness_effect_scale,
         night_vision_effect,
         conduit_power_effect,
         water_vision,
@@ -85,6 +88,7 @@ pub(crate) fn lightmap_environment_for_world_with_effects(
         camera_tick_count,
         partial_tick,
         darkness_effect_factor,
+        darkness_effect_scale,
         night_vision_effect,
         conduit_power_effect,
         water_vision,
@@ -219,11 +223,30 @@ fn effective_weather_levels(world: &WorldStore) -> (f64, f64) {
     (rain, thunder)
 }
 
+#[cfg(test)]
 pub(crate) fn clear_color_for_world_with_environment_colors_and_water_vision(
     world: &WorldStore,
     colors: CameraEnvironmentColors,
     render_distance_chunks: u32,
     water_vision: f32,
+    hide_lightning_flash: bool,
+) -> ClearColor {
+    clear_color_for_world_with_environment_colors_and_effects(
+        world,
+        colors,
+        render_distance_chunks,
+        water_vision,
+        0.0,
+        hide_lightning_flash,
+    )
+}
+
+pub(crate) fn clear_color_for_world_with_environment_colors_and_effects(
+    world: &WorldStore,
+    colors: CameraEnvironmentColors,
+    render_distance_chunks: u32,
+    water_vision: f32,
+    boss_overlay_world_darkening: f32,
     hide_lightning_flash: bool,
 ) -> ClearColor {
     let day_time = world.world_time().map(|time| time.day_time).unwrap_or(6000);
@@ -277,6 +300,7 @@ pub(crate) fn clear_color_for_world_with_environment_colors_and_water_vision(
         clear,
         colors.fog_type,
         water_vision,
+        boss_overlay_world_darkening,
         colors.camera_eye_y,
         VANILLA_LIGHTMAP_RENDER_PARTIAL_TICK,
     )
@@ -287,6 +311,7 @@ pub(super) fn apply_camera_mob_effect_fog_color(
     clear: ClearColor,
     fog_type: CameraFogType,
     water_vision: f32,
+    boss_overlay_world_darkening: f32,
     camera_eye_y: Option<f32>,
     partial_tick: f32,
 ) -> ClearColor {
@@ -317,6 +342,21 @@ pub(super) fn apply_camera_mob_effect_fog_color(
     if darkness > 0.0 && !matches!(fog_type, CameraFogType::Lava | CameraFogType::PowderSnow) {
         let brightness = (1.0 - darkness.clamp(0.0, 1.0)).powi(2);
         color = argb_scale_rgb(color, brightness, brightness, brightness);
+    }
+    // Vanilla `FogRenderer.computeFogColor` (`FogRenderer.java:124-128`):
+    // blend fog RGB toward `RGB * (0.7, 0.6, 0.6)` before vision brightening.
+    let darken_world_amount = if boss_overlay_world_darkening.is_finite() {
+        boss_overlay_world_darkening.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if darken_world_amount > 0.0 {
+        color = argb_scale_rgb(
+            color,
+            1.0 - darken_world_amount * 0.3,
+            1.0 - darken_world_amount * 0.4,
+            1.0 - darken_world_amount * 0.4,
+        );
     }
 
     let brighten_factor = match fog_type {
@@ -352,9 +392,24 @@ pub(crate) fn sky_environment_for_world_at_camera(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn sky_environment_for_world_with_environment_colors(
     world: &WorldStore,
     colors: CameraEnvironmentColors,
+    hide_lightning_flash: bool,
+) -> SkyEnvironment {
+    sky_environment_for_world_with_environment_colors_at_partial_tick(
+        world,
+        colors,
+        VANILLA_LIGHTMAP_RENDER_PARTIAL_TICK,
+        hide_lightning_flash,
+    )
+}
+
+pub(crate) fn sky_environment_for_world_with_environment_colors_at_partial_tick(
+    world: &WorldStore,
+    colors: CameraEnvironmentColors,
+    partial_tick: f32,
     hide_lightning_flash: bool,
 ) -> SkyEnvironment {
     // `GameRenderer.renderLevel` passes `!shouldCreateBossFog` as
@@ -377,7 +432,28 @@ pub(crate) fn sky_environment_for_world_with_environment_colors(
         .unwrap_or(WorldSkybox::Overworld)
     {
         WorldSkybox::None => return SkyEnvironment::disabled(),
-        WorldSkybox::End => return SkyEnvironment::end(),
+        WorldSkybox::End => {
+            // Vanilla `SkyRenderer.extractRenderState` (`SkyRenderer.java:265-271`):
+            // End sky renders both the End skybox and the oriented End-flash sprite
+            // when the dimension has End flashes.
+            let mut sky = SkyEnvironment::end();
+            if world
+                .level_info()
+                .is_some_and(crate::environment_audio_runtime::level_has_end_flashes)
+            {
+                let clock_time = world.world_time().map(|time| time.day_time).unwrap_or(0);
+                let flash = crate::environment_audio_runtime::sample_end_flash_sky(
+                    clock_time,
+                    partial_tick,
+                );
+                sky = sky.with_end_flash(
+                    flash.intensity,
+                    flash.x_angle_degrees,
+                    flash.y_angle_degrees,
+                );
+            }
+            return sky;
+        }
         WorldSkybox::Overworld => {}
     }
     let dimension_kind = world
@@ -821,6 +897,7 @@ pub(crate) fn fog_environment_for_world_at_camera(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn fog_environment_for_world_with_environment_colors(
     world: &WorldStore,
     colors: CameraEnvironmentColors,
@@ -830,11 +907,35 @@ pub(crate) fn fog_environment_for_world_with_environment_colors(
     rain_fog_multiplier: f32,
     hide_lightning_flash: bool,
 ) -> FogEnvironment {
-    let fog_color = clear_color_for_world_with_environment_colors_and_water_vision(
+    fog_environment_for_world_with_environment_colors_and_boss_darkening(
+        world,
+        colors,
+        render_distance_chunks,
+        cloud_range_chunks,
+        water_vision,
+        rain_fog_multiplier,
+        0.0,
+        hide_lightning_flash,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fog_environment_for_world_with_environment_colors_and_boss_darkening(
+    world: &WorldStore,
+    colors: CameraEnvironmentColors,
+    render_distance_chunks: u32,
+    cloud_range_chunks: u32,
+    water_vision: f32,
+    rain_fog_multiplier: f32,
+    boss_overlay_world_darkening: f32,
+    hide_lightning_flash: bool,
+) -> FogEnvironment {
+    let fog_color = clear_color_for_world_with_environment_colors_and_effects(
         world,
         colors,
         render_distance_chunks,
         water_vision,
+        boss_overlay_world_darkening,
         hide_lightning_flash,
     );
     let color = [
@@ -853,9 +954,13 @@ pub(crate) fn fog_environment_for_world_with_environment_colors(
                 atmospheric_fog_distance_for_dimension(dimension_kind);
             environmental_start = colors.fog_start_distance.unwrap_or(environmental_start);
             environmental_end = colors.fog_end_distance.unwrap_or(environmental_end);
+            // Vanilla `AtmosphericFogEnvironment.setupFog`
+            // (`AtmosphericFogEnvironment.java:73`) caps `skyEnd` at the
+            // effective render distance in blocks before the boss-fog override.
             let mut sky_end = colors
                 .sky_fog_end_distance
-                .unwrap_or_else(|| atmospheric_sky_fog_end(render_distance_chunks));
+                .unwrap_or_else(|| atmospheric_sky_fog_end(render_distance_chunks))
+                .min(render_distance_chunks as f32 * 16.0);
             let mut cloud_end = colors
                 .cloud_fog_end_distance
                 .unwrap_or(VANILLA_DEFAULT_CLOUD_FOG_END_DISTANCE)
@@ -881,10 +986,17 @@ pub(crate) fn fog_environment_for_world_with_environment_colors(
             )
         }
         CameraFogType::Water => {
-            let environmental_end = colors
+            // Vanilla `WaterFogEnvironment.setupFog` (`WaterFogEnvironment.java:18-21`):
+            // apply local-player water-vision scaling only when the camera entity
+            // is the `LocalPlayer`.
+            let base_end = colors
                 .water_fog_end_distance
-                .unwrap_or(VANILLA_DEFAULT_WATER_FOG_END_DISTANCE)
-                * water_vision.max(0.25);
+                .unwrap_or(VANILLA_DEFAULT_WATER_FOG_END_DISTANCE);
+            let environmental_end = if world.local_player().camera.follows_player {
+                base_end * water_vision.max(0.25)
+            } else {
+                base_end
+            };
             FogEnvironment::world_with_visibility_ends(
                 color,
                 colors

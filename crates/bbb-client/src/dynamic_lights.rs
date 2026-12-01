@@ -2,10 +2,10 @@
 
 use bbb_client_render::item_model::NativeItemRuntime;
 use bbb_client_render::{
-    ArrowModelTexture, CameraPose, DynamicLightsMode, DynamicPointLight, EntityModelInstance,
-    EntityModelKind, MAX_DYNAMIC_POINT_LIGHTS,
+    ArrowModelTexture, CameraFrustum, CameraPose, DynamicLightsMode, DynamicPointLight,
+    EntityModelInstance, EntityModelKind, MAX_DYNAMIC_POINT_LIGHTS,
 };
-use bbb_client_world::{EntityRenderCandidateState, WorldStore};
+use bbb_client_world::{EntityRenderCandidateState, FxHashSet, WorldStore};
 use bbb_protocol::entity_types::vanilla_entity_type;
 use bbb_protocol::packets::ItemStackSummary;
 
@@ -78,6 +78,18 @@ fn dist_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DynamicLightCameraContext {
+    /// Active render camera pose used for distance ranking.
+    pub(crate) render_camera_pose: Option<CameraPose>,
+    /// Local player's interpolated world pose for held-item and burning lights.
+    pub(crate) local_player_pose: Option<CameraPose>,
+    /// Active view frustum used to cull off-screen emitters by their light radius.
+    pub(crate) frustum: Option<CameraFrustum>,
+    /// Effective terrain render distance in chunks.
+    pub(crate) render_distance_chunks: u32,
+}
+
 #[cfg(test)]
 pub(crate) fn extract_dynamic_point_lights(
     mode: DynamicLightsMode,
@@ -86,16 +98,22 @@ pub(crate) fn extract_dynamic_point_lights(
     entity_instances: &[EntityModelInstance],
     camera_pose: Option<CameraPose>,
 ) -> Vec<DynamicPointLight> {
-    extract_dynamic_point_lights_with_occluded(
+    extract_dynamic_point_lights_for_frame(
         mode,
         world,
         item_runtime,
         entity_instances,
         &[],
-        camera_pose,
+        DynamicLightCameraContext {
+            render_camera_pose: camera_pose,
+            local_player_pose: camera_pose,
+            frustum: None,
+            render_distance_chunks: 12,
+        },
     )
 }
 
+#[cfg(test)]
 pub(crate) fn extract_dynamic_point_lights_with_occluded(
     mode: DynamicLightsMode,
     world: &WorldStore,
@@ -104,10 +122,33 @@ pub(crate) fn extract_dynamic_point_lights_with_occluded(
     occluded_candidates: &[EntityRenderCandidateState],
     camera_pose: Option<CameraPose>,
 ) -> Vec<DynamicPointLight> {
+    extract_dynamic_point_lights_for_frame(
+        mode,
+        world,
+        item_runtime,
+        entity_instances,
+        occluded_candidates,
+        DynamicLightCameraContext {
+            render_camera_pose: camera_pose,
+            local_player_pose: camera_pose,
+            frustum: None,
+            render_distance_chunks: 12,
+        },
+    )
+}
+
+pub(crate) fn extract_dynamic_point_lights_for_frame(
+    mode: DynamicLightsMode,
+    world: &WorldStore,
+    item_runtime: Option<&NativeItemRuntime>,
+    entity_instances: &[EntityModelInstance],
+    all_candidates: &[EntityRenderCandidateState],
+    camera: DynamicLightCameraContext,
+) -> Vec<DynamicPointLight> {
     if !mode.is_enabled() {
         return Vec::new();
     }
-    let camera_eye = camera_pose.map_or([0.0; 3], |pose| {
+    let camera_eye = camera.render_camera_pose.map_or([0.0; 3], |pose| {
         [
             f64::from(pose.position[0]),
             f64::from(pose.position[1] + pose.eye_height),
@@ -116,7 +157,7 @@ pub(crate) fn extract_dynamic_point_lights_with_occluded(
     });
     let mut candidates: Vec<(f64, DynamicPointLight)> = Vec::new();
 
-    if let Some(pose) = camera_pose {
+    if let Some(pose) = camera.local_player_pose {
         let hand_light = best_light(
             world
                 .inventory()
@@ -154,10 +195,12 @@ pub(crate) fn extract_dynamic_point_lights_with_occluded(
     }
 
     let local_id = world.local_player_id();
+    let mut seen_entity_ids = FxHashSet::default();
     for instance in entity_instances {
         if Some(instance.entity_id) == local_id {
             continue;
         }
+        seen_entity_ids.insert(instance.entity_id);
         let hand_light = best_light(
             world
                 .held_item(instance.entity_id, false)
@@ -203,11 +246,10 @@ pub(crate) fn extract_dynamic_point_lights_with_occluded(
         };
 
         if let Some((radius, color, intensity)) = best_light(hand_light, inherent_light) {
-            let pos = [
-                f64::from(instance.position[0]),
-                f64::from(instance.position[1]) + 1.0,
-                f64::from(instance.position[2]),
-            ];
+            let base = instance
+                .precise_position
+                .unwrap_or_else(|| instance.position.map(f64::from));
+            let pos = [base[0], base[1] + 1.0, base[2]];
             candidates.push((
                 dist_sq(pos, camera_eye),
                 DynamicPointLight {
@@ -220,8 +262,9 @@ pub(crate) fn extract_dynamic_point_lights_with_occluded(
         }
     }
 
-    for candidate in occluded_candidates {
-        if Some(candidate.entity_id) == local_id {
+    let render_distance_blocks = f64::from(camera.render_distance_chunks.max(2)) * 16.0;
+    for candidate in all_candidates {
+        if Some(candidate.entity_id) == local_id || seen_entity_ids.contains(&candidate.entity_id) {
             continue;
         }
         let hand_light = best_light(
@@ -260,8 +303,21 @@ pub(crate) fn extract_dynamic_point_lights_with_occluded(
                 candidate.position.y + 1.0,
                 candidate.position.z,
             ];
+            let distance_sq = dist_sq(pos, camera_eye);
+            let max_distance = render_distance_blocks + f64::from(radius);
+            if camera.render_camera_pose.is_some() && distance_sq > max_distance * max_distance {
+                continue;
+            }
+            if let Some(frustum) = camera.frustum {
+                let r = f64::from(radius);
+                let min = [pos[0] - r, pos[1] - r, pos[2] - r];
+                let max = [pos[0] + r, pos[1] + r, pos[2] + r];
+                if !frustum.intersects_aabb(min, max) {
+                    continue;
+                }
+            }
             candidates.push((
-                dist_sq(pos, camera_eye),
+                distance_sq,
                 DynamicPointLight {
                     position: pos,
                     radius,
@@ -457,5 +513,158 @@ mod tests {
         assert_eq!(lights.len(), 1);
         assert_eq!(lights[0].position, [4.0, 65.0, 8.0]);
         assert_eq!(lights[0].radius, 13.0);
+    }
+
+    #[test]
+    fn local_player_light_uses_player_pose_in_third_person_and_ranks_by_camera() {
+        let mut world = WorldStore::new();
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 7,
+            uuid: uuid::Uuid::from_u128(7),
+            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+            position: bbb_protocol::packets::Vec3d {
+                x: 10.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        world.apply_login(&bbb_protocol::packets::PlayLogin {
+            player_id: 7,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".to_string()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 6,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+                dimension_type_id: 0,
+                dimension: "minecraft:overworld".to_string(),
+                seed: 0,
+                game_type: 0,
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            enforces_secure_chat: false,
+        });
+        // Set local player on fire (entity shared flags bit 0).
+        world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+            id: 7,
+            values: vec![bbb_protocol::packets::EntityDataValue {
+                data_id: 0,
+                serializer_id:
+                    bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                value: bbb_protocol::packets::EntityDataValueKind::Byte(1),
+            }],
+        });
+
+        let player_pose = CameraPose {
+            position: [10.0, 64.0, 0.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 1.62,
+        };
+        let detached_camera = CameraPose {
+            position: [10.0, 65.62, -4.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        };
+        let near_camera_blaze =
+            EntityModelInstance::new(99, EntityModelKind::Blaze, [10.0, 64.0, -3.5], 0.0);
+        let lights = extract_dynamic_point_lights_for_frame(
+            DynamicLightsMode::Fancy,
+            &world,
+            None,
+            &[near_camera_blaze],
+            &[],
+            DynamicLightCameraContext {
+                render_camera_pose: Some(detached_camera),
+                local_player_pose: Some(player_pose),
+                frustum: None,
+                render_distance_chunks: 12,
+            },
+        );
+        assert_eq!(lights.len(), 2);
+        // Blaze is nearer the detached camera, so it ranks first.
+        assert_eq!(lights[0].position, [10.0, 65.0, -3.5]);
+        // Local burning player light stays at the player pose, NOT the detached camera.
+        assert!((lights[1].position[0] - 10.0).abs() < 1.0e-5);
+        assert!((lights[1].position[1] - (64.0 + 1.62 * 0.65)).abs() < 1.0e-4);
+        assert!((lights[1].position[2] - 0.0).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn offscreen_emitter_within_light_radius_stays_lit_while_far_behind_camera_is_culled() {
+        let mut world = WorldStore::new();
+        let blaze_type =
+            bbb_protocol::entity_types::vanilla_entity_type_id_for_resource_id("minecraft:blaze")
+                .expect("vanilla blaze type");
+        // Camera at origin looking toward +Z (y_rot = 0).
+        let camera = CameraPose {
+            position: [0.0, 64.0, 0.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 1.62,
+        };
+        let frustum = CameraFrustum::from_pose(camera, 16.0 / 9.0, 70.0);
+        // Blaze just behind the camera (-3 Z): model outside frustum, but radius 13 illuminates view.
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 401,
+            uuid: uuid::Uuid::from_u128(401),
+            entity_type_id: blaze_type,
+            position: bbb_protocol::packets::Vec3d {
+                x: 0.0,
+                y: 64.0,
+                z: -3.0,
+            },
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        // Blaze far behind the camera (-40 Z): radius 13 cannot reach the frustum.
+        world.apply_add_entity(bbb_protocol::packets::AddEntity {
+            id: 402,
+            uuid: uuid::Uuid::from_u128(402),
+            entity_type_id: blaze_type,
+            position: bbb_protocol::packets::Vec3d {
+                x: 0.0,
+                y: 64.0,
+                z: -40.0,
+            },
+            delta_movement: bbb_protocol::packets::Vec3d::default(),
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        });
+        let all_candidates = world.entity_render_candidates_at_partial_tick(1.0);
+        let lights = extract_dynamic_point_lights_for_frame(
+            DynamicLightsMode::Fancy,
+            &world,
+            None,
+            &[],
+            &all_candidates,
+            DynamicLightCameraContext {
+                render_camera_pose: Some(camera),
+                local_player_pose: Some(camera),
+                frustum: Some(frustum),
+                render_distance_chunks: 12,
+            },
+        );
+        assert_eq!(lights.len(), 1);
+        assert_eq!(lights[0].position, [0.0, 65.0, -3.0]);
     }
 }

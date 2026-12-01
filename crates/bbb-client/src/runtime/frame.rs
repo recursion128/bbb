@@ -289,23 +289,19 @@ fn extract_camera_and_env<'a>(
             state.sky_darken,
         ))
     };
+    let vignette_entity_tick =
+        crate::camera_pose::camera_entity_position_and_eye_at_partial_tick(world, 1.0);
     if basics.advanced_ticks > 0 {
         context.hud_render_runtime.vignette.advance(
             basics.advanced_ticks,
             world,
             state.sky_darken,
-            render_camera_pose_from_world_at_partial_tick(
-                world,
-                1.0,
-                input.camera_type(),
-                view.camera_eye_height_ticks,
-            )
-            .map(camera_eye_position),
+            vignette_entity_tick.map(|(_, eye)| eye),
         );
     }
     let raw_vignette = context.hud_render_runtime.vignette.extract(
         world,
-        camera_pose.map(camera_eye_position),
+        vignette_entity_tick.map(|(position, _)| position),
         input.hide_gui(),
         context.vignette,
     );
@@ -345,7 +341,11 @@ fn extract_camera_and_env<'a>(
         camera_view_bob_effect_from_world(world, basics.entity_partial_tick, context.view_bobbing);
     let camera_spinning_effect = state
         .camera_spinning_ticks
-        .effect_for_world(world, basics.entity_partial_tick);
+        .effect_for_world_with_scale(
+            world,
+            basics.entity_partial_tick,
+            context.screen_effect_scale,
+        );
     // Vanilla `GameRenderer.extract` samples the current interpolated camera
     // once per rendered frame, after the client tick. FOV, color, fog, and sky
     // must consume this same `Camera.getFluidInCamera` result.
@@ -369,29 +369,33 @@ fn extract_camera_and_env<'a>(
         camera_pose,
         camera_fluid,
     );
-    let clear_color = clear_color_for_world_with_environment_colors_and_water_vision(
+    let boss_overlay_world_darkening = basics.lightmap_environment.boss_overlay_world_darkening;
+    let clear_color = clear_color_for_world_with_environment_colors_and_effects(
         world,
         camera_environment_colors,
         basics.render_distance_chunks,
         basics.water_vision,
+        boss_overlay_world_darkening,
         basics.hide_lightning_flash,
     );
     let fog_environment = if input.debug_fog_enabled() {
-        fog_environment_for_world_with_environment_colors(
+        fog_environment_for_world_with_environment_colors_and_boss_darkening(
             world,
             camera_environment_colors,
             basics.render_distance_chunks,
             context.cloud_range_chunks,
             basics.water_vision,
             basics.rain_fog_multiplier,
+            boss_overlay_world_darkening,
             basics.hide_lightning_flash,
         )
     } else {
         FogEnvironment::disabled()
     };
-    let sky_environment = sky_environment_for_world_with_environment_colors(
+    let sky_environment = sky_environment_for_world_with_environment_colors_at_partial_tick(
         world,
         camera_environment_colors,
+        basics.entity_partial_tick,
         basics.hide_lightning_flash,
     );
     let camera_fov =
@@ -1427,13 +1431,39 @@ fn submit_renderer_frame(
         context.terrain_upload,
         context.renderer,
     );
-    let dynamic_lights = crate::dynamic_lights::extract_dynamic_point_lights_with_occluded(
+    let dynamic_light_local_player_pose = if world.local_player().camera.follows_player {
+        camera.camera_entity_pose
+    } else {
+        world
+            .local_player_pose_at_partial_tick(basics.entity_partial_tick)
+            .map(|pose| CameraPose {
+                position: [
+                    pose.position.x as f32,
+                    pose.position.y as f32,
+                    pose.position.z as f32,
+                ],
+                y_rot: pose.y_rot,
+                x_rot: pose.x_rot,
+                eye_height: world.local_player_eye_height(pose) as f32,
+            })
+    };
+    let dynamic_light_frustum = camera.camera_pose.map(|pose| {
+        let aspect = basics.physical_surface_size.width.max(1) as f32
+            / basics.physical_surface_size.height.max(1) as f32;
+        bbb_client_render::CameraFrustum::from_pose(pose, aspect, camera.camera_fov_culling_degrees)
+    });
+    let dynamic_lights = crate::dynamic_lights::extract_dynamic_point_lights_for_frame(
         context.dynamic_lights_mode,
         world,
         context.item_runtime,
         &scene.entity_instances,
-        context.entity_render_extraction.occluded_candidates(),
-        camera.camera_pose,
+        context.entity_render_extraction.all_candidates(),
+        crate::dynamic_lights::DynamicLightCameraContext {
+            render_camera_pose: camera.camera_pose,
+            local_player_pose: dynamic_light_local_player_pose,
+            frustum: dynamic_light_frustum,
+            render_distance_chunks: basics.render_distance_chunks,
+        },
     );
     context
         .renderer

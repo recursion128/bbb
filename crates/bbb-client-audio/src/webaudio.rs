@@ -659,7 +659,24 @@ impl WebAudioRuntime {
                 false,
                 cmd.managed_music,
             ),
+            AudioCommand::PlayUnderwaterAmbientAddition(cmd) => {
+                let before = self.scheduler.playing.len();
+                self.play_local_sound_with_role(
+                    &cmd.sound,
+                    cmd.category.clone(),
+                    cmd.channel_gain,
+                    cmd.playback_rate,
+                    false,
+                    false,
+                    false,
+                )?;
+                if self.scheduler.playing.len() > before {
+                    self.scheduler.tag_last_voice_underwater_ambient_addition();
+                }
+                Ok(())
+            }
             AudioCommand::PlayPositionedSound(cmd) => self.play_positioned_sound(cmd),
+            AudioCommand::PlayDirectionalSound(cmd) => self.play_directional_sound(cmd),
             AudioCommand::PlayEntitySound(cmd) => self.play_spatial_sound(
                 &cmd.sound,
                 cmd.category.clone(),
@@ -703,6 +720,10 @@ impl WebAudioRuntime {
             }
             AudioCommand::StopManagedMusic => {
                 self.scheduler.stop_managed_music();
+                Ok(())
+            }
+            AudioCommand::StopUnderwaterAmbientAdditions => {
+                self.scheduler.stop_underwater_ambient_additions();
                 Ok(())
             }
             AudioCommand::SetMusicGain(cmd) => {
@@ -796,6 +817,45 @@ impl WebAudioRuntime {
             return Ok(());
         }
         self.play_positioned_sound_now(command)
+    }
+
+    fn play_directional_sound(
+        &mut self,
+        command: &crate::PlayDirectionalSoundCommand,
+    ) -> Result<()> {
+        if self.scheduler.enqueue_if_delayed_directional(command) {
+            return Ok(());
+        }
+        self.play_directional_sound_now(command)
+    }
+
+    fn play_directional_sound_now(
+        &mut self,
+        command: &crate::PlayDirectionalSoundCommand,
+    ) -> Result<()> {
+        let position = self
+            .scheduler
+            .directional_world_position(command.direction_offset);
+        let before = self.scheduler.playing.len();
+        self.play_spatial_sound(
+            &command.command.sound,
+            command.command.category.clone(),
+            None,
+            position,
+            command.command.gain,
+            command.command.channel_gain,
+            command.command.playback_rate,
+            command.command.fixed_range,
+            None,
+            false,
+            false,
+            false,
+        )?;
+        if self.scheduler.playing.len() > before {
+            self.scheduler
+                .tag_last_voice_directional_offset(command.direction_offset);
+        }
+        Ok(())
     }
 
     fn play_positioned_sound_now(&mut self, command: &PlayPositionedSoundCommand) -> Result<()> {
@@ -1470,9 +1530,13 @@ impl WebAudioRuntime {
         let ready = self
             .scheduler
             .step_entity_and_delayed_voices(command, |_| Ok(()))?;
+        let ready_directional = self.scheduler.advance_delayed_directional_sounds();
         self.expire_stale_pending_sounds();
         for cmd in ready {
             self.play_positioned_sound_now(&cmd)?;
+        }
+        for cmd in ready_directional {
+            self.play_directional_sound_now(&cmd)?;
         }
         Ok(())
     }

@@ -31,7 +31,9 @@ const END_SKY_VERTEX_COLOR: [f32; 4] = [40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0
 const CELESTIAL_HEIGHT: f32 = 100.0;
 const CELESTIAL_SUN_SIZE: f32 = 30.0;
 const CELESTIAL_MOON_SIZE: f32 = 20.0;
-const CELESTIAL_TEXTURE_COUNT: usize = 9;
+const END_FLASH_SCALE: f32 = 60.0;
+const END_FLASH_INTENSITY_EPSILON: f32 = 1.0e-5;
+const CELESTIAL_TEXTURE_COUNT: usize = 10;
 const STAR_RANDOM_SEED: i64 = 10_842;
 const STAR_SAMPLE_COUNT: usize = 1_500;
 const STAR_DISTANCE: f32 = 100.0;
@@ -366,6 +368,7 @@ pub enum CelestialTextureKind {
     MoonWaxingCrescent,
     MoonFirstQuarter,
     MoonWaxingGibbous,
+    EndFlash,
 }
 
 impl CelestialTextureKind {
@@ -379,6 +382,7 @@ impl CelestialTextureKind {
         Self::MoonWaxingCrescent,
         Self::MoonFirstQuarter,
         Self::MoonWaxingGibbous,
+        Self::EndFlash,
     ];
 
     fn index(self) -> usize {
@@ -392,6 +396,7 @@ impl CelestialTextureKind {
             Self::MoonWaxingCrescent => 6,
             Self::MoonFirstQuarter => 7,
             Self::MoonWaxingGibbous => 8,
+            Self::EndFlash => 9,
         }
     }
 }
@@ -419,6 +424,11 @@ pub struct SkyEnvironment {
     /// disc drawn after sun/moon/stars while the player's eye is under the
     /// level's horizon height.
     pub dark_disc: bool,
+    /// Vanilla `SkyRenderState.endFlashIntensity` / `endFlashXAngle` / `endFlashYAngle`
+    /// (`SkyRenderer.java:266-271`, `LevelRenderer.java:1194-1199`).
+    pub end_flash_intensity: f32,
+    pub end_flash_x_angle_degrees: f32,
+    pub end_flash_y_angle_degrees: f32,
 }
 
 impl Default for SkyEnvironment {
@@ -440,6 +450,9 @@ impl SkyEnvironment {
             star_angle_radians: 0.0,
             star_brightness: 0.0,
             dark_disc: false,
+            end_flash_intensity: 0.0,
+            end_flash_x_angle_degrees: 0.0,
+            end_flash_y_angle_degrees: 0.0,
         }
     }
 
@@ -455,6 +468,9 @@ impl SkyEnvironment {
             star_angle_radians: 0.0,
             star_brightness: 0.0,
             dark_disc: false,
+            end_flash_intensity: 0.0,
+            end_flash_x_angle_degrees: 0.0,
+            end_flash_y_angle_degrees: 0.0,
         }
     }
 
@@ -470,6 +486,9 @@ impl SkyEnvironment {
             star_angle_radians: 0.0,
             star_brightness: 0.0,
             dark_disc: false,
+            end_flash_intensity: 0.0,
+            end_flash_x_angle_degrees: 0.0,
+            end_flash_y_angle_degrees: 0.0,
         }
         .sanitized()
     }
@@ -503,6 +522,18 @@ impl SkyEnvironment {
         self.sanitized()
     }
 
+    pub fn with_end_flash(
+        mut self,
+        intensity: f32,
+        x_angle_degrees: f32,
+        y_angle_degrees: f32,
+    ) -> Self {
+        self.end_flash_intensity = intensity;
+        self.end_flash_x_angle_degrees = x_angle_degrees;
+        self.end_flash_y_angle_degrees = y_angle_degrees;
+        self.sanitized()
+    }
+
     pub fn sanitized(self) -> Self {
         Self {
             skybox: self.skybox,
@@ -525,6 +556,9 @@ impl SkyEnvironment {
             star_angle_radians: sanitize_radians(self.star_angle_radians),
             star_brightness: sanitize_unit(self.star_brightness),
             dark_disc: self.dark_disc,
+            end_flash_intensity: sanitize_unit(self.end_flash_intensity),
+            end_flash_x_angle_degrees: sanitize_degrees(self.end_flash_x_angle_degrees),
+            end_flash_y_angle_degrees: sanitize_degrees(self.end_flash_y_angle_degrees),
         }
     }
 
@@ -541,6 +575,12 @@ impl SkyEnvironment {
 
     pub fn end_sky_visible(self) -> bool {
         self.sanitized().skybox == SkyboxKind::End
+    }
+
+    pub fn end_flash_visible(self) -> bool {
+        let environment = self.sanitized();
+        environment.skybox == SkyboxKind::End
+            && environment.end_flash_intensity > END_FLASH_INTENSITY_EPSILON
     }
 
     pub fn celestials_visible(self) -> bool {
@@ -1095,6 +1135,17 @@ fn celestial_uvs(
     Some((sun_uv, moon_uv))
 }
 
+fn end_flash_uv(
+    environment: SkyEnvironment,
+    uvs: &[Option<SkyTextureUvRect>; CELESTIAL_TEXTURE_COUNT],
+) -> Option<SkyTextureUvRect> {
+    let environment = environment.sanitized();
+    if !environment.end_flash_visible() {
+        return None;
+    }
+    uvs[CelestialTextureKind::EndFlash.index()]
+}
+
 pub(crate) fn create_end_sky_texture_gpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1253,6 +1304,14 @@ fn celestial_model_transform(size: f32, angle_radians: f32) -> Mat4 {
         * Mat4::from_rotation_x(angle_radians)
         * Mat4::from_translation(Vec3::new(0.0, CELESTIAL_HEIGHT, 0.0))
         * Mat4::from_scale(Vec3::new(size, 1.0, size))
+}
+
+/// Vanilla `SkyRenderer.renderEndFlash` (`SkyRenderer.java:474-481`).
+fn end_flash_model_transform(x_angle_degrees: f32, y_angle_degrees: f32) -> Mat4 {
+    Mat4::from_rotation_y((180.0 - y_angle_degrees).to_radians())
+        * Mat4::from_rotation_x((-90.0 - x_angle_degrees).to_radians())
+        * Mat4::from_translation(Vec3::new(0.0, CELESTIAL_HEIGHT, 0.0))
+        * Mat4::from_scale(Vec3::new(END_FLASH_SCALE, 1.0, END_FLASH_SCALE))
 }
 
 fn star_vertices() -> Vec<SkyPositionVertex> {
@@ -1477,6 +1536,14 @@ fn sanitize_radians(value: f32) -> f32 {
     }
 }
 
+fn sanitize_degrees(value: f32) -> f32 {
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
 #[derive(Debug)]
 struct PackedCelestialAtlas {
     width: u32,
@@ -1598,6 +1665,9 @@ mod tests {
             star_angle_radians: f32::NAN,
             star_brightness: -1.0,
             dark_disc: false,
+            end_flash_intensity: 2.0,
+            end_flash_x_angle_degrees: f32::NAN,
+            end_flash_y_angle_degrees: f32::INFINITY,
         }
         .sanitized();
 
@@ -2231,6 +2301,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             resident::sky_passes(dusk),
             resident::SkyPasses {
                 end_sky: false,
+                end_flash: false,
                 disc: true,
                 sunrise: true,
                 celestials: true,
@@ -2247,6 +2318,22 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             resident::sky_passes(SkyEnvironment::end().with_star_state(0.0, 0.5)),
             resident::SkyPasses {
                 end_sky: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            resident::sky_passes(SkyEnvironment::end().with_end_flash(0.5, -25.0, 90.0)),
+            resident::SkyPasses {
+                end_sky: true,
+                end_flash: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            resident::sky_passes(SkyEnvironment::end().with_end_flash(1.0e-5, -25.0, 90.0)),
+            resident::SkyPasses {
+                end_sky: true,
+                end_flash: false,
                 ..Default::default()
             }
         );

@@ -3,7 +3,7 @@ use bbb_client_world::{
     AmbientLoopSoundState, BlockPos, EnvironmentBiomeSampling, LevelEventSoundRandomState,
     LocalPlayerAmbientAudioTickState, LocalPlayerBubbleColumnAudioTransition, LocalPlayerPoseState,
     LocalPlayerUnderwaterAudioTransition, LocalSoundEventState, SoundEventState, SoundHolderState,
-    TerrainLight, WorldStore,
+    TerrainLight, WorldLevelInfo, WorldStore,
 };
 use bbb_protocol::environment_audio::{
     AmbientMood as ClientAmbientMood, AmbientSounds as ClientAmbientSounds,
@@ -25,17 +25,169 @@ const UNDERWATER_ULTRA_RARE_ADDITION_SOUND: &str =
     "minecraft:ambient.underwater.loop.additions.ultra_rare";
 const BUBBLE_COLUMN_UPWARDS_INSIDE_SOUND: &str = "minecraft:block.bubble_column.upwards_inside";
 const BUBBLE_COLUMN_WHIRLPOOL_INSIDE_SOUND: &str = "minecraft:block.bubble_column.whirlpool_inside";
+const END_FLASH_SOUND: &str = "minecraft:weather.end_flash";
 
-/// Non-serializable owner of Vanilla LocalPlayer ambient-sound handler state.
+/// Vanilla `EndFlashState.SOUND_DELAY_IN_TICKS` (`EndFlashState.java:7`).
+pub(crate) const VANILLA_END_FLASH_SOUND_DELAY_TICKS: u32 = 30;
+const VANILLA_END_FLASH_INTERVAL_TICKS: i64 = 600;
+const VANILLA_END_FLASH_MAX_OFFSET_TICKS: i32 = 200;
+const VANILLA_END_FLASH_MIN_DURATION_TICKS: i32 = 100;
+const VANILLA_END_FLASH_MAX_DURATION_TICKS: i32 = 380;
+
+/// Single production owner for Vanilla `EndFlashState` (`EndFlashState.java:6-60`),
+/// shared by End lightmap brightening, End sky flash rendering, and delayed
+/// directional thunder playback.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct EndFlashState {
+    flash_seed: i64,
+    offset: i32,
+    duration: i32,
+    intensity: f32,
+    old_intensity: f32,
+    x_angle: f32,
+    y_angle: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct EndFlashSkySample {
+    pub(crate) intensity: f32,
+    pub(crate) x_angle_degrees: f32,
+    pub(crate) y_angle_degrees: f32,
+}
+
+impl EndFlashState {
+    pub(crate) fn tick(&mut self, clock_time: i64) {
+        self.calculate_flash_parameters(clock_time);
+        self.old_intensity = self.intensity;
+        self.intensity = self.calculate_intensity(clock_time);
+    }
+
+    fn calculate_flash_parameters(&mut self, clock_time: i64) {
+        let new_seed = clock_time / VANILLA_END_FLASH_INTERVAL_TICKS;
+        if new_seed == self.flash_seed {
+            return;
+        }
+
+        let mut random = LevelEventSoundRandomState::with_seed(new_seed);
+        random.next_float();
+        self.offset = random_between_inclusive(&mut random, 0, VANILLA_END_FLASH_MAX_OFFSET_TICKS);
+        let max_duration = VANILLA_END_FLASH_MAX_DURATION_TICKS.min(600 - self.offset);
+        self.duration = random_between_inclusive(
+            &mut random,
+            VANILLA_END_FLASH_MIN_DURATION_TICKS,
+            max_duration,
+        );
+        self.x_angle = random_between(&mut random, -60.0, 10.0);
+        self.y_angle = random_between(&mut random, -180.0, 180.0);
+        self.flash_seed = new_seed;
+    }
+
+    fn calculate_intensity(&self, clock_time: i64) -> f32 {
+        if self.duration <= 0 {
+            return 0.0;
+        }
+
+        let clock_time_within_interval = clock_time % VANILLA_END_FLASH_INTERVAL_TICKS;
+        let offset = i64::from(self.offset);
+        let duration = i64::from(self.duration);
+        if clock_time_within_interval >= offset && clock_time_within_interval <= offset + duration {
+            ((clock_time_within_interval - offset) as f32 * std::f32::consts::PI
+                / self.duration as f32)
+                .sin()
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn x_angle(&self) -> f32 {
+        self.x_angle
+    }
+
+    pub(crate) fn y_angle(&self) -> f32 {
+        self.y_angle
+    }
+
+    pub(crate) fn intensity(&self, partial_tick: f32) -> f32 {
+        let partial_tick = if partial_tick.is_finite() {
+            partial_tick.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.old_intensity + (self.intensity - self.old_intensity) * partial_tick
+    }
+
+    pub(crate) fn flash_started_this_tick(&self) -> bool {
+        self.intensity > 0.0 && self.old_intensity <= 0.0
+    }
+}
+
+/// Samples the deterministic Vanilla `EndFlashState` at `(clock_time, partial_tick)`
+/// for sky rendering (`SkyRenderer.java:265-271`).
+pub(crate) fn sample_end_flash_sky(clock_time: i64, partial_tick: f32) -> EndFlashSkySample {
+    let mut state = EndFlashState::default();
+    if clock_time > 0 {
+        state.tick(clock_time - 1);
+    }
+    state.tick(clock_time);
+    EndFlashSkySample {
+        intensity: state.intensity(partial_tick),
+        x_angle_degrees: state.x_angle(),
+        y_angle_degrees: state.y_angle(),
+    }
+}
+
+/// Computes Vanilla `DirectionalSoundInstance.setPosition` offset:
+/// `Vec3.directionFromRotation(xAngle, yAngle).scale(10.0)`
+/// (`DirectionalSoundInstance.java:24-29`, `Vec3.java:263-269`).
+pub(crate) fn end_flash_direction_offset(x_angle_degrees: f32, y_angle_degrees: f32) -> [f64; 3] {
+    let y_rad = -y_angle_degrees * (std::f32::consts::PI / 180.0) - std::f32::consts::PI;
+    let x_rad = -x_angle_degrees * (std::f32::consts::PI / 180.0);
+    let y_cos = y_rad.cos();
+    let y_sin = y_rad.sin();
+    let x_cos = -x_rad.cos();
+    let x_sin = x_rad.sin();
+    [
+        f64::from(y_sin * x_cos) * 10.0,
+        f64::from(x_sin) * 10.0,
+        f64::from(y_cos * x_cos) * 10.0,
+    ]
+}
+
+pub(crate) fn level_has_end_flashes(level: &WorldLevelInfo) -> bool {
+    if let Some(dimension_type) = level.dimension_type_name.as_deref() {
+        return dimension_type == "minecraft:the_end";
+    }
+    level.dimension_type_id == 2 || level.dimension == "minecraft:the_end"
+}
+
+fn random_between_inclusive(
+    random: &mut LevelEventSoundRandomState,
+    min: i32,
+    max_inclusive: i32,
+) -> i32 {
+    random.next_int_bound(max_inclusive - min + 1) + min
+}
+
+fn random_between(random: &mut LevelEventSoundRandomState, min: f32, max_exclusive: f32) -> f32 {
+    random.next_float() * (max_exclusive - min) + min
+}
+
+/// Non-serializable owner of Vanilla LocalPlayer ambient-sound handler state
+/// and ClientLevel End-flash directional thunder state.
 #[derive(Debug, Default)]
 pub(crate) struct EnvironmentAudioRuntime {
     local_player_identity: Option<(u64, u64, usize)>,
     previous_loop_sound: Option<ClientSoundEventHolder>,
     loop_sounds: Vec<LoopSound>,
     underwater_loops: Vec<UnderwaterLoopSound>,
+    underwater_addition_active: bool,
     last_synced_loops: Option<Vec<AmbientLoopSoundState>>,
     moodiness: f32,
     random: LevelEventSoundRandomState,
+    end_flash_level_identity: Option<(u64, u64)>,
+    end_flash_state: Option<EndFlashState>,
+    last_end_flash_day_time: Option<i64>,
+    end_flash_random: LevelEventSoundRandomState,
 }
 
 #[derive(Debug)]
@@ -79,12 +231,18 @@ impl EnvironmentAudioRuntime {
             self.previous_loop_sound = None;
             self.loop_sounds.clear();
             self.underwater_loops.clear();
+            if self.underwater_addition_active {
+                audio.stop_underwater_ambient_additions();
+                self.underwater_addition_active = false;
+            }
             self.last_synced_loops = None;
             self.moodiness = 0.0;
             self.random = LevelEventSoundRandomState::default();
             audio.sync_ambient_loops(&[]);
             self.last_synced_loops = Some(Vec::new());
         }
+
+        self.advance_end_flash_audio(world, connection_generation, local_player_ticks, audio);
 
         let mut ambient_ticks = world.take_pending_local_player_ambient_audio_ticks();
         for _ in ambient_ticks.len() as u32..local_player_ticks {
@@ -98,6 +256,68 @@ impl EnvironmentAudioRuntime {
             };
             self.tick(world, player, ambient_tick, audio);
         }
+    }
+
+    /// Vanilla `ClientLevel.tick` (`ClientLevel.java:287-304`): advances the
+    /// End-flash clock state and schedules `minecraft:weather.end_flash` 30
+    /// ticks after flash onset in the flash's sky direction.
+    fn advance_end_flash_audio(
+        &mut self,
+        world: &WorldStore,
+        connection_generation: u64,
+        ticks: u32,
+        audio: &mut dyn AudioEventSink,
+    ) {
+        let level_identity = (connection_generation, world.client_level_generation());
+        if self.end_flash_level_identity != Some(level_identity) {
+            self.end_flash_level_identity = Some(level_identity);
+            self.end_flash_state = None;
+            self.last_end_flash_day_time = None;
+            self.end_flash_random = LevelEventSoundRandomState::default();
+        }
+
+        if !world.level_info().is_some_and(level_has_end_flashes) {
+            self.end_flash_state = None;
+            self.last_end_flash_day_time = None;
+            return;
+        }
+        if ticks == 0 {
+            return;
+        }
+
+        let day_time = world.world_time().map(|time| time.day_time).unwrap_or(0);
+        let end_flash = self.end_flash_state.get_or_insert_with(EndFlashState::default);
+        let stepped_sequential = self
+            .last_end_flash_day_time
+            .is_some_and(|prev| day_time > prev && day_time - prev <= i64::from(ticks));
+        let mut tick_clock = |clock_time: i64| {
+            end_flash.tick(clock_time);
+            if end_flash.flash_started_this_tick() {
+                let state = LocalSoundEventState {
+                    sound: builtin_sound_holder(END_FLASH_SOUND),
+                    source: SoundSource::Weather.as_str().to_string(),
+                    volume: 1.0,
+                    pitch: 1.0,
+                    seed: self.end_flash_random.next_long(),
+                };
+                audio.play_directional_sound(
+                    &state,
+                    end_flash_direction_offset(end_flash.x_angle(), end_flash.y_angle()),
+                    VANILLA_END_FLASH_SOUND_DELAY_TICKS,
+                );
+            }
+        };
+        if stepped_sequential {
+            let prev = self.last_end_flash_day_time.unwrap_or(day_time);
+            for clock_time in (prev + 1)..=day_time {
+                tick_clock(clock_time);
+            }
+        } else {
+            for _ in 0..ticks {
+                tick_clock(day_time);
+            }
+        }
+        self.last_end_flash_day_time = Some(day_time);
     }
 
     fn tick(
@@ -183,8 +403,15 @@ impl EnvironmentAudioRuntime {
             if let Some(sound) = sound {
                 let seed = world.next_sound_seed();
                 let state = world.record_local_sound(local_ambient_sound(sound, seed));
-                audio.play_local_sound(&state);
+                audio.play_underwater_ambient_addition(&state);
+                self.underwater_addition_active = true;
             }
+        } else if self.underwater_addition_active {
+            // Vanilla `UnderwaterAmbientSoundInstances.SubSound.tick`
+            // (`UnderwaterAmbientSoundInstances.java:22-26`) stops active
+            // underwater addition clips as soon as the player surfaces.
+            audio.stop_underwater_ambient_additions();
+            self.underwater_addition_active = false;
         }
     }
 
@@ -546,6 +773,9 @@ mod tests {
     #[derive(Default)]
     struct RecordingAudio {
         local: Vec<LocalSoundEventState>,
+        underwater_additions: Vec<LocalSoundEventState>,
+        underwater_addition_stops: u32,
+        directional: Vec<(LocalSoundEventState, [f64; 3], u32)>,
         positioned: Vec<SoundEventState>,
         loop_syncs: Vec<Vec<AmbientLoopSoundState>>,
     }
@@ -561,6 +791,25 @@ mod tests {
 
         fn play_local_sound(&mut self, state: &LocalSoundEventState) {
             self.local.push(state.clone());
+        }
+
+        fn play_underwater_ambient_addition(&mut self, state: &LocalSoundEventState) {
+            self.local.push(state.clone());
+            self.underwater_additions.push(state.clone());
+        }
+
+        fn stop_underwater_ambient_additions(&mut self) {
+            self.underwater_addition_stops += 1;
+        }
+
+        fn play_directional_sound(
+            &mut self,
+            state: &LocalSoundEventState,
+            direction_offset: [f64; 3],
+            delay_ticks: u32,
+        ) {
+            self.directional
+                .push((state.clone(), direction_offset, delay_ticks));
         }
 
         fn play_positioned_sound(&mut self, state: &SoundEventState) {
@@ -1409,5 +1658,116 @@ mod tests {
         assert!((actual.x - expected[0]).abs() < 1.0e-12);
         assert!((actual.y - expected[1]).abs() < 1.0e-12);
         assert!((actual.z - expected[2]).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn underwater_ambient_additions_stop_on_surface_and_player_replacement() {
+        let mut runtime = EnvironmentAudioRuntime::default();
+        let mut world = WorldStore::default();
+        let mut audio = RecordingAudio::default();
+
+        // Advance underwater ticks until an addition fires.
+        for _ in 0..500 {
+            runtime.apply_underwater_tick(
+                &mut world,
+                LocalPlayerAmbientAudioTickState {
+                    position: ProtocolVec3d::default(),
+                    underwater: true,
+                    underwater_transition: None,
+                    bubble_column_position: ProtocolVec3d::default(),
+                    bubble_column_transition: None,
+                },
+                &mut audio,
+            );
+            if !audio.underwater_additions.is_empty() {
+                break;
+            }
+        }
+        assert!(!audio.underwater_additions.is_empty());
+        assert_eq!(audio.underwater_addition_stops, 0);
+
+        // Surfacing stops the active underwater addition immediately.
+        runtime.apply_underwater_tick(
+            &mut world,
+            LocalPlayerAmbientAudioTickState {
+                position: ProtocolVec3d::default(),
+                underwater: false,
+                underwater_transition: Some(LocalPlayerUnderwaterAudioTransition::Exit),
+                bubble_column_position: ProtocolVec3d::default(),
+                bubble_column_transition: None,
+            },
+            &mut audio,
+        );
+        assert_eq!(audio.underwater_addition_stops, 1);
+
+        // Replacement of the local player also stops an active addition.
+        runtime.underwater_addition_active = true;
+        runtime.advance_for_ticks(&mut world, 99, 0, &mut audio);
+        assert_eq!(audio.underwater_addition_stops, 2);
+        assert!(!runtime.underwater_addition_active);
+    }
+
+    #[test]
+    fn end_flash_onset_schedules_delayed_directional_weather_sound() {
+        let mut runtime = EnvironmentAudioRuntime::default();
+        let mut world = WorldStore::default();
+        world.apply_login(&PlayLogin {
+            player_id: 1,
+            hardcore: false,
+            levels: vec!["minecraft:the_end".to_string()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 6,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: CommonPlayerSpawnInfo {
+                dimension_type_id: 2,
+                dimension: "minecraft:the_end".to_string(),
+                seed: 0,
+                game_type: 0,
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 0,
+            },
+            enforces_secure_chat: false,
+        });
+        let mut audio = RecordingAudio::default();
+
+        // Find the exact onset tick in seed interval 1 (ticks 600..1200).
+        let mut reference = EndFlashState::default();
+        let mut expected_angles = None;
+        for clock_time in 600..1200 {
+            world.apply_world_time(bbb_protocol::packets::PlayTime {
+                game_time: clock_time,
+                clock_updates: vec![bbb_protocol::packets::ClockUpdate {
+                    clock_id: 1,
+                    total_ticks: clock_time,
+                    partial_tick: 0.0,
+                    rate: 1.0,
+                }],
+            });
+            runtime.advance_for_ticks(&mut world, 1, 1, &mut audio);
+            reference.tick(clock_time);
+            if reference.flash_started_this_tick() {
+                expected_angles = Some((reference.x_angle(), reference.y_angle()));
+            }
+        }
+
+        let (x_angle, y_angle) = expected_angles.expect("interval 1 has a flash onset");
+        assert_eq!(audio.directional.len(), 1);
+        let (state, offset, delay_ticks) = &audio.directional[0];
+        assert_eq!(state.sound.location.as_deref(), Some(END_FLASH_SOUND));
+        assert_eq!(state.source, SoundSource::Weather.as_str());
+        assert_eq!(*delay_ticks, VANILLA_END_FLASH_SOUND_DELAY_TICKS);
+        let expected_offset = end_flash_direction_offset(x_angle, y_angle);
+        for axis in 0..3 {
+            assert!((offset[axis] - expected_offset[axis]).abs() < 1.0e-12);
+        }
+        let len = (offset[0].powi(2) + offset[1].powi(2) + offset[2].powi(2)).sqrt();
+        assert!((len - 10.0).abs() < 1.0e-5);
     }
 }

@@ -55,6 +55,7 @@ impl SkyDraw {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct SkyPasses {
     pub(super) end_sky: bool,
+    pub(super) end_flash: bool,
     pub(super) disc: bool,
     pub(super) sunrise: bool,
     pub(super) celestials: bool,
@@ -67,6 +68,7 @@ pub(super) fn sky_passes(environment: SkyEnvironment) -> SkyPasses {
     if environment.end_sky_visible() {
         return SkyPasses {
             end_sky: true,
+            end_flash: environment.end_flash_visible(),
             ..SkyPasses::default()
         };
     }
@@ -77,6 +79,7 @@ pub(super) fn sky_passes(environment: SkyEnvironment) -> SkyPasses {
     }
     SkyPasses {
         end_sky: false,
+        end_flash: false,
         disc,
         sunrise,
         celestials: environment.celestials_visible(),
@@ -92,6 +95,7 @@ pub(crate) struct SkyGpu {
     pub(crate) celestial_layout: wgpu::BindGroupLayout,
     passes: SkyPasses,
     celestial_uvs_resident: Option<[SkyTextureUvRect; 2]>,
+    end_flash_uv_resident: Option<SkyTextureUvRect>,
     disc: SkyDraw,
     dark_disc: SkyDraw,
     sunrise: wgpu::Buffer,
@@ -99,6 +103,7 @@ pub(crate) struct SkyGpu {
     sun: SkyDraw,
     moon: SkyDraw,
     end_sky: SkyDraw,
+    end_flash: SkyDraw,
 }
 
 impl SkyGpu {
@@ -162,12 +167,20 @@ impl SkyGpu {
                 &end_sky_vertices(),
                 white,
             ),
+            end_flash: SkyDraw::new(
+                device,
+                &dynamic_layout,
+                "bbb-end-flash-vertices",
+                &empty_quad,
+                white,
+            ),
             environment,
             dynamic_layout,
             end_sky_texture_layout,
             celestial_layout,
             passes: SkyPasses::default(),
             celestial_uvs_resident: None,
+            end_flash_uv_resident: None,
         }
     }
 
@@ -198,7 +211,9 @@ impl SkyGpu {
         self.stars.dynamic.invalidate();
         self.sun.dynamic.invalidate();
         self.moon.dynamic.invalidate();
+        self.end_flash.dynamic.invalidate();
         self.celestial_uvs_resident = None;
+        self.end_flash_uv_resident = None;
         self.stage_environment(device, uploads, atlas);
     }
 
@@ -241,6 +256,32 @@ impl SkyGpu {
         atlas: Option<&CelestialAtlasGpu>,
     ) {
         let environment = self.environment;
+        if environment.end_flash_visible() {
+            let previous_uv = self.end_flash_uv_resident;
+            self.end_flash_uv_resident =
+                atlas.and_then(|atlas| end_flash_uv(environment, &atlas.uvs));
+            if let Some(uv) = self.end_flash_uv_resident {
+                if previous_uv != Some(uv) {
+                    let vertices = celestial_quad_vertices(uv, CelestialUvOrientation::Sun);
+                    uploads.write(
+                        device,
+                        &self.end_flash.vertex_buffer,
+                        0,
+                        bytemuck::cast_slice(&vertices),
+                    );
+                }
+                self.end_flash.dynamic.set(
+                    device,
+                    uploads,
+                    end_flash_model_transform(
+                        environment.end_flash_x_angle_degrees,
+                        environment.end_flash_y_angle_degrees,
+                    ),
+                    [environment.end_flash_intensity; 4],
+                );
+            }
+            return;
+        }
         if !environment.celestials_visible() {
             return;
         }
@@ -311,6 +352,15 @@ impl SkyGpu {
             if let Some(texture) = end_sky_texture {
                 set_pipeline(pass, &pipelines.end_sky);
                 self.end_sky.draw(pass, 2, Some(&texture.bind_group));
+                draws += 1;
+            }
+            if let (true, Some(_), Some(atlas)) = (
+                passes.end_flash,
+                self.end_flash_uv_resident,
+                celestial_atlas,
+            ) {
+                set_pipeline(pass, &pipelines.celestial);
+                self.end_flash.draw(pass, 2, Some(&atlas.bind_group));
                 draws += 1;
             }
             return (switches, draws);

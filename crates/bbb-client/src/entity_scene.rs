@@ -437,6 +437,11 @@ impl EntityRenderExtractionScratch {
         &self.render_survivors
     }
 
+    pub(crate) fn all_candidates(&self) -> &[EntityRenderCandidateState] {
+        &self.candidates
+    }
+
+    #[cfg(test)]
     pub(crate) fn occluded_candidates(&self) -> &[EntityRenderCandidateState] {
         &self.occluded_survivors
     }

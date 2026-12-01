@@ -32,10 +32,10 @@ pub use command::{
     AudioCommand, AudioDeviceObservation, AudioDevicePoll, AudioDeviceReloadReason,
     AudioDeviceSnapshot, AudioFileProbe, AudioListenerState, AudioPlaybackEvent,
     AudioPreloadObservation, AudioPreloadRequest, AudioResidencyObservation, AudioVolumeSettings,
-    EntitySoundPosition, PlayEntitySoundCommand, PlayJukeboxSongCommand, PlayLocalSoundCommand,
-    PlayPositionedSoundCommand, ResolvedSound, SetMusicGainCommand, StopJukeboxSongCommand,
-    StopSoundCommand, SyncAmbientLoopsCommand, TickEntitySoundPositionsCommand,
-    TickableEntitySoundUpdate,
+    EntitySoundPosition, PlayDirectionalSoundCommand, PlayEntitySoundCommand,
+    PlayJukeboxSongCommand, PlayLocalSoundCommand, PlayPositionedSoundCommand, ResolvedSound,
+    SetMusicGainCommand, StopJukeboxSongCommand, StopSoundCommand, SyncAmbientLoopsCommand,
+    TickEntitySoundPositionsCommand, TickableEntitySoundUpdate,
 };
 
 #[cfg(feature = "device")]

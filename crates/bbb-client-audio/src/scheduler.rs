@@ -67,6 +67,12 @@ pub(crate) struct DelayedPositionedSound {
     pub(crate) remaining_ticks: u32,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DelayedDirectionalSound {
+    pub(crate) command: crate::PlayDirectionalSoundCommand,
+    pub(crate) remaining_ticks: u32,
+}
+
 pub(crate) struct ScheduledVoice<H> {
     pub(crate) event_id: String,
     pub(crate) sound_name: String,
@@ -78,6 +84,8 @@ pub(crate) struct ScheduledVoice<H> {
     pub(crate) tickable: bool,
     pub(crate) ambient_loop: bool,
     pub(crate) managed_music: bool,
+    pub(crate) underwater_ambient_addition: bool,
+    pub(crate) directional_offset: Option<[f64; 3]>,
     pub(crate) base_channel_gain: f32,
     pub(crate) playback_rate: f32,
     pub(crate) minimum_delete_tick: u64,
@@ -109,6 +117,7 @@ pub(crate) struct PreparedVoiceLaunch {
 pub(crate) struct VoiceScheduler<H> {
     pub(crate) listener_position: [f64; 3],
     pub(crate) delayed_positioned: Vec<DelayedPositionedSound>,
+    pub(crate) delayed_directional: Vec<DelayedDirectionalSound>,
     pub(crate) playing: Vec<ScheduledVoice<H>>,
     pub(crate) music_gain: f32,
     pub(crate) channel_limits: AudioChannelLimits,
@@ -123,6 +132,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
         Self {
             listener_position: [0.0; 3],
             delayed_positioned: Vec::new(),
+            delayed_directional: Vec::new(),
             playing: Vec::new(),
             music_gain: 1.0,
             channel_limits,
@@ -135,6 +145,7 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
 
     pub(crate) fn reset_generation(&mut self) {
         self.delayed_positioned.clear();
+        self.delayed_directional.clear();
         self.playback_events.clear();
         self.music_gain = 1.0;
         self.stop_and_clear_playing();
@@ -293,12 +304,77 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
             tickable,
             ambient_loop,
             managed_music,
+            underwater_ambient_addition: false,
+            directional_offset: None,
             base_channel_gain,
             playback_rate,
             minimum_delete_tick: self
                 .tick_count
                 .saturating_add(MINIMUM_SOURCE_LIFETIME_TICKS),
         });
+    }
+
+    pub(crate) fn tag_last_voice_underwater_ambient_addition(&mut self) {
+        if let Some(sound) = self.playing.last_mut() {
+            sound.underwater_ambient_addition = true;
+        }
+    }
+
+    /// Vanilla `UnderwaterAmbientSoundInstances.SubSound.tick`
+    /// (`UnderwaterAmbientSoundInstances.java:22-26`): stop active underwater
+    /// additions when the player leaves water or is replaced.
+    pub(crate) fn stop_underwater_ambient_additions(&mut self) {
+        for sound in &mut self.playing {
+            if sound.underwater_ambient_addition {
+                sound.handle.stop();
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_if_delayed_directional(
+        &mut self,
+        command: &crate::PlayDirectionalSoundCommand,
+    ) -> bool {
+        self.retain_active_sounds();
+        if command.delay_ticks > 0 {
+            self.delayed_directional.push(DelayedDirectionalSound {
+                command: command.clone(),
+                remaining_ticks: command.delay_ticks,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn tag_last_voice_directional_offset(&mut self, offset: [f64; 3]) {
+        if let Some(sound) = self.playing.last_mut() {
+            sound.directional_offset = Some(offset);
+        }
+    }
+
+    pub(crate) fn directional_world_position(&self, offset: [f64; 3]) -> [f64; 3] {
+        [
+            self.listener_position[0] + offset[0],
+            self.listener_position[1] + offset[1],
+            self.listener_position[2] + offset[2],
+        ]
+    }
+
+    pub(crate) fn advance_delayed_directional_sounds(
+        &mut self,
+    ) -> Vec<crate::PlayDirectionalSoundCommand> {
+        let mut ready = Vec::new();
+        let mut pending = Vec::with_capacity(self.delayed_directional.len());
+        for mut sound in self.delayed_directional.drain(..) {
+            if sound.remaining_ticks <= 1 {
+                ready.push(sound.command);
+            } else {
+                sound.remaining_ticks -= 1;
+                pending.push(sound);
+            }
+        }
+        self.delayed_directional = pending;
+        ready
     }
 
     pub(crate) fn stop_managed_music(&mut self) {
@@ -312,11 +388,19 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
     pub(crate) fn stop_sounds(&mut self, command: &StopSoundCommand) {
         if stop_command_is_stop_all(command) {
             self.delayed_positioned.clear();
+            self.delayed_directional.clear();
             self.music_gain = 1.0;
             self.stop_and_clear_playing();
             return;
         }
         stop_delayed_positioned_sounds(&mut self.delayed_positioned, command);
+        self.delayed_directional.retain(|delayed| {
+            !stop_filter_matches(
+                &delayed.command.command.sound.event_id,
+                &delayed.command.command.category,
+                command,
+            )
+        });
         for sound in &mut self.playing {
             if stop_filter_matches(&sound.event_id, &sound.category, command) {
                 sound.handle.stop();
@@ -400,8 +484,16 @@ impl<H: VoiceHandle> VoiceScheduler<H> {
             );
         }
 
+        let listener_position = self.listener_position;
         for sound in &mut self.playing {
             pre_tick_voice(&mut sound.handle)?;
+            if let Some(offset) = sound.directional_offset {
+                sound.set_position([
+                    listener_position[0] + offset[0],
+                    listener_position[1] + offset[1],
+                    listener_position[2] + offset[2],
+                ]);
+            }
             if !has_entity_voices {
                 continue;
             }
@@ -1196,5 +1288,125 @@ mod tests {
             scheduler.active_music_sound_name(),
             Some("minecraft:music.game")
         );
+    }
+
+    #[test]
+    fn underwater_ambient_additions_stop_without_stopping_other_ambient_sounds() {
+        let mut scheduler =
+            VoiceScheduler::<MockVoiceHandle>::new(AudioChannelLimits::from_mono_sources(256));
+        let make_handle = || MockVoiceHandle {
+            active: true,
+            streaming: false,
+            volume: 1.0,
+            rate: 1.0,
+            position: [0.0; 3],
+        };
+        scheduler.push_voice(
+            &test_resolved_sound("minecraft:ambient.underwater.loop.additions"),
+            AudioCategory::Ambient,
+            None,
+            [0.0; 3],
+            None,
+            make_handle(),
+            false,
+            false,
+            false,
+            1.0,
+            1.0,
+        );
+        scheduler.tag_last_voice_underwater_ambient_addition();
+        scheduler.push_voice(
+            &test_resolved_sound("minecraft:ambient.cave"),
+            AudioCategory::Ambient,
+            None,
+            [0.0; 3],
+            None,
+            make_handle(),
+            false,
+            false,
+            false,
+            1.0,
+            1.0,
+        );
+
+        scheduler.stop_underwater_ambient_additions();
+        assert!(!scheduler.playing[0].handle.is_active());
+        assert!(scheduler.playing[1].handle.is_active());
+    }
+
+    #[test]
+    fn delayed_directional_sound_fires_after_delay_and_tracks_listener_offset() {
+        let mut scheduler =
+            VoiceScheduler::<MockVoiceHandle>::new(AudioChannelLimits::from_mono_sources(256));
+        let cmd = crate::PlayDirectionalSoundCommand {
+            command: PlayPositionedSoundCommand {
+                sound: test_resolved_sound("minecraft:weather.end_flash"),
+                category: AudioCategory::Weather,
+                position: [0.0; 3],
+                packet_volume: 1.0,
+                packet_pitch: 1.0,
+                gain: 1.0,
+                channel_gain: 1.0,
+                playback_rate: 1.0,
+                seed: 7,
+                fixed_range: None,
+                distance_delay: false,
+            },
+            direction_offset: [3.0, 4.0, -5.0],
+            delay_ticks: 2,
+        };
+        assert!(scheduler.enqueue_if_delayed_directional(&cmd));
+
+        assert!(scheduler.advance_delayed_directional_sounds().is_empty());
+        let due = scheduler.advance_delayed_directional_sounds();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].direction_offset, [3.0, 4.0, -5.0]);
+
+        let initial_pos = scheduler.directional_world_position([3.0, 4.0, -5.0]);
+        assert_eq!(initial_pos, [3.0, 4.0, -5.0]);
+        scheduler.listener_position = [10.0, 64.0, 20.0];
+        assert_eq!(
+            scheduler.directional_world_position([3.0, 4.0, -5.0]),
+            [13.0, 68.0, 15.0]
+        );
+
+        scheduler.push_voice(
+            &cmd.command.sound,
+            AudioCategory::Weather,
+            None,
+            [13.0, 68.0, 15.0],
+            None,
+            MockVoiceHandle {
+                active: true,
+                streaming: false,
+                volume: 1.0,
+                rate: 1.0,
+                position: [13.0, 68.0, 15.0],
+            },
+            false,
+            false,
+            false,
+            1.0,
+            1.0,
+        );
+        scheduler.tag_last_voice_directional_offset([3.0, 4.0, -5.0]);
+
+        scheduler.listener_position = [25.0, 70.0, -2.0];
+        scheduler
+            .step_entity_and_delayed_voices(
+                &TickEntitySoundPositionsCommand {
+                    listener: Some(crate::AudioListenerState {
+                        position: [25.0, 70.0, -2.0],
+                        y_rot: 0.0,
+                        x_rot: 0.0,
+                    }),
+                    entities: Vec::new(),
+                    tickable_sounds: Vec::new(),
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(scheduler.playing[0].position, [28.0, 74.0, -7.0]);
+        assert_eq!(scheduler.playing[0].handle.position, [28.0, 74.0, -7.0]);
     }
 }

@@ -2049,3 +2049,24 @@ fn hud_debug_overlay_projects_custom_looking_at_fluid_tags() {
     );
     assert!(overlay.right_lines.is_empty());
 }
+
+#[test]
+fn camera_spinning_effect_scales_by_squared_screen_effect_scale_and_omits_at_zero() {
+    let mut world = world_with_dimension(0, "minecraft:overworld");
+    attach_lightmap_local_player(&mut world, 42);
+    assert!(world.apply_update_mob_effect(mob_effect(42, VANILLA_MOB_EFFECT_NAUSEA_ID, 200)));
+    let mut spinning = CameraSpinningEffectTickState::default();
+    spinning.advance_for_world(1, &world);
+
+    let full = spinning
+        .effect_for_world_with_scale(&world, 1.0, 1.0)
+        .expect("full scale produces spinning effect");
+    let half = spinning
+        .effect_for_world_with_scale(&world, 1.0, 0.5)
+        .expect("half scale produces quarter-intensity spinning effect");
+    assert!((half.intensity - full.intensity * 0.25).abs() < 1.0e-6);
+    assert_eq!(
+        spinning.effect_for_world_with_scale(&world, 1.0, 0.0),
+        None
+    );
+}

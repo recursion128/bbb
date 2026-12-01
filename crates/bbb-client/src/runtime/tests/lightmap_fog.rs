@@ -1499,3 +1499,115 @@ fn hud_pause_screen_projects_disconnect_hover_and_disabled_after_click() {
     assert!(!screen.disconnect_hovered);
     assert!(!screen.disconnect_enabled);
 }
+
+#[test]
+fn darkness_effect_scale_scales_gamma_reduction_and_lightmap_pulse() {
+    let mut world = world_with_dimension(0, "minecraft:overworld");
+    attach_lightmap_local_player(&mut world, 42);
+    assert!(world.apply_update_mob_effect(mob_effect(42, VANILLA_MOB_EFFECT_DARKNESS_ID, 260)));
+
+    let mut zero = LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(0.0);
+    zero.advance_for_world(10, &world);
+    let zero_env = zero.environment_for_world(&world);
+    assert!((zero_env.brightness_factor - 0.8).abs() < 1.0e-6);
+    assert_eq!(zero_env.darkness_scale, 0.0);
+
+    let mut half = LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(0.5);
+    half.advance_for_world(10, &world);
+    let half_env = half.environment_for_world(&world);
+    assert!((half_env.brightness_factor - 0.3).abs() < 1.0e-6);
+
+    let mut full = LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(1.0);
+    full.advance_for_world(10, &world);
+    let full_env = full.environment_for_world(&world);
+    assert_eq!(full_env.brightness_factor, 0.0);
+    assert!((half_env.darkness_scale - full_env.darkness_scale * 0.25).abs() < 1.0e-6);
+}
+
+#[test]
+fn boss_overlay_world_darkening_darkens_clear_and_fog_color_before_brightening() {
+    let world = world_with_dimension(0, "minecraft:overworld");
+    let colors = CameraEnvironmentColors {
+        fog_type: CameraFogType::Atmospheric,
+        fog_color: Some([200, 100, 100]),
+        sky_color: Some([200, 100, 100]),
+        ..CameraEnvironmentColors::default()
+    };
+    let base = clear_color_for_world_with_environment_colors_and_effects(
+        &world, colors, 12, 0.0, 0.0, false,
+    );
+    let darkened = clear_color_for_world_with_environment_colors_and_effects(
+        &world, colors, 12, 0.0, 1.0, false,
+    );
+    assert!((darkened.r - base.r * 0.7).abs() < 0.02);
+    assert!((darkened.g - base.g * 0.6).abs() < 0.02);
+    assert!((darkened.b - base.b * 0.6).abs() < 0.02);
+
+    let fog = fog_environment_for_world_with_environment_colors_and_boss_darkening(
+        &world, colors, 12, 128, 0.0, 0.0, 1.0, false,
+    );
+    assert!((fog.color[0] - darkened.r as f32).abs() < 1.0e-5);
+    assert!((fog.color[1] - darkened.g as f32).abs() < 1.0e-5);
+    assert!((fog.color[2] - darkened.b as f32).abs() < 1.0e-5);
+}
+
+#[test]
+fn water_fog_skips_local_player_water_vision_when_spectating_mob() {
+    let mut world = world_with_dimension(0, "minecraft:overworld");
+    world.apply_add_entity(test_add_entity(100, VANILLA_ENTITY_TYPE_CREEPER_ID));
+    let colors = CameraEnvironmentColors {
+        fog_type: CameraFogType::Water,
+        water_fog_start_distance: Some(-8.0),
+        water_fog_end_distance: Some(96.0),
+        ..CameraEnvironmentColors::default()
+    };
+
+    let self_fog =
+        fog_environment_for_world_with_environment_colors(&world, colors, 12, 128, 0.0, 0.0, false);
+    assert!((self_fog.environmental_end - 24.0).abs() < 1.0e-5);
+
+    assert!(world.apply_set_camera(bbb_protocol::packets::SetCamera { camera_id: 100 }));
+    let spectated_fog =
+        fog_environment_for_world_with_environment_colors(&world, colors, 12, 128, 0.0, 0.0, false);
+    assert!((spectated_fog.environmental_end - 96.0).abs() < 1.0e-5);
+}
+
+#[test]
+fn atmospheric_sky_fog_end_caps_at_effective_render_distance_before_boss_fog() {
+    let world = world_with_dimension(0, "minecraft:overworld");
+    let colors = CameraEnvironmentColors {
+        fog_type: CameraFogType::Atmospheric,
+        sky_fog_end_distance: Some(512.0),
+        ..CameraEnvironmentColors::default()
+    };
+    let fog =
+        fog_environment_for_world_with_environment_colors(&world, colors, 4, 128, 0.0, 0.0, false);
+    assert!((fog.sky_end - 64.0).abs() < 1.0e-5);
+}
+
+#[test]
+fn end_sky_environment_projects_end_flash_intensity_and_orientation() {
+    let mut world = world_with_dimension(2, "minecraft:the_end");
+    let mut flash = crate::environment_audio_runtime::EndFlashState::default();
+    let mut active_tick = None;
+    for clock_time in 600..1200 {
+        flash.tick(clock_time);
+        if flash.intensity(1.0) > 0.25 {
+            active_tick = Some((clock_time, flash.intensity(1.0), flash.x_angle(), flash.y_angle()));
+            break;
+        }
+    }
+    let (clock_time, expected_intensity, expected_x, expected_y) =
+        active_tick.expect("interval 1 reaches peak flash intensity");
+    set_world_end_clock_time(&mut world, clock_time);
+    let sky = sky_environment_for_world_with_environment_colors_at_partial_tick(
+        &world,
+        CameraEnvironmentColors::default(),
+        1.0,
+        false,
+    );
+    assert!(sky.end_flash_visible());
+    assert!((sky.end_flash_intensity - expected_intensity).abs() < 1.0e-6);
+    assert!((sky.end_flash_x_angle_degrees - expected_x).abs() < 1.0e-6);
+    assert!((sky.end_flash_y_angle_degrees - expected_y).abs() < 1.0e-6);
+}

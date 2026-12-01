@@ -167,6 +167,13 @@ pub(super) fn bind_stored_client_options(
         parse_client_screen_effect_scale
     );
     parsed!(
+        "client_darkness_effect_scale",
+        "darknessEffectScale",
+        Double,
+        client_darkness_effect_scale,
+        parse_client_darkness_effect_scale
+    );
+    parsed!(
         "client_chat_visibility",
         "chatVisibility",
         EnumId,
@@ -865,6 +872,17 @@ pub(super) fn parse_client_screen_effect_scale(value: &str) -> std::result::Resu
         Ok(scale)
     } else {
         Err("screen effect scale must be between 0.0 and 1.0".to_string())
+    }
+}
+
+pub(super) fn parse_client_darkness_effect_scale(value: &str) -> std::result::Result<f32, String> {
+    let scale = value
+        .parse::<f32>()
+        .map_err(|err| format!("darkness effect scale must be a number: {err}"))?;
+    if scale.is_finite() && (0.0..=1.0).contains(&scale) {
+        Ok(scale)
+    } else {
+        Err("darkness effect scale must be between 0.0 and 1.0".to_string())
     }
 }
 

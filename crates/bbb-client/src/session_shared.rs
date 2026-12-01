@@ -714,7 +714,8 @@ pub(crate) fn build_simulation_core_and_render_state(
         lightmap_ticks: LightmapTickState::with_brightness_factor_and_hide_lightning_flash(
             args.client_gamma,
             args.hide_lightning_flash,
-        ),
+        )
+        .with_darkness_effect_scale(args.client_darkness_effect_scale),
         level_event_sound_random,
         environment_audio: EnvironmentAudioRuntime::default(),
         environment_animate: EnvironmentAnimateRuntime::default(),
