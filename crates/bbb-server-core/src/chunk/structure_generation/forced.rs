@@ -154,7 +154,7 @@ impl StructureGenerationContext<'_> {
                     chunk_x,
                     chunk_z,
                     self.sea_level,
-                    self.dimension_shape.min_y,
+                    self.generator_min_y(),
                     biome_at,
                 ))
             }

@@ -308,13 +308,11 @@ pub struct DecodedStructureSet {
 impl DecodedStructureSet {
     pub fn decode(value: &Json, path: &str) -> Result<Self> {
         let obj = Obj::of(value)?;
+        // `StructureSet.java:13-19` uses `listOf()`, accepting empty structure sets.
         let structures = obj.req("structures", |val| {
             let Json::Array(values) = val else {
-                return fail("must be a non-empty list");
+                return fail("must be a list");
             };
-            if values.is_empty() {
-                return fail("must be a non-empty list");
-            }
             let mut total = 0_i32;
             let mut out = Vec::with_capacity(values.len());
             for (index, item) in values.iter().enumerate() {

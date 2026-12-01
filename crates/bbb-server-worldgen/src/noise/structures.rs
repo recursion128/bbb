@@ -682,6 +682,9 @@ impl NoiseStructurePlan {
         source_z: i32,
     ) -> Option<Vec<String>> {
         let set = self.set(set_id)?;
+        if set.structures.is_empty() {
+            return Some(Vec::new());
+        }
         if set.structures.len() == 1 {
             return Some(vec![set.structures[0].structure.clone()]);
         }

@@ -58,6 +58,53 @@ impl NoiseStructurePlan {
             .collect()
     }
 
+    /// Runs the stronghold random-spread half of `createStructures`
+    /// (`ChunkGenerator.java:476-589`, `StrongholdStructure.java:19-44`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_missing_random_spread_stronghold_starts(
+        &self,
+        set_id: &str,
+        level_seed: i64,
+        chunk_x: i32,
+        chunk_z: i32,
+        existing_starts: &[StrongholdStructureStart],
+        sea_level: i32,
+        min_y: i32,
+        mut biome_at: impl FnMut(BlockPos) -> Option<String>,
+    ) -> Vec<StrongholdStructureStart> {
+        let Some(set) = self.set(set_id) else {
+            return Vec::new();
+        };
+        if set.structures.iter().any(|selection| {
+            existing_starts
+                .iter()
+                .any(|start| start.structure_id() == selection.structure)
+        }) {
+            return Vec::new();
+        }
+        let Some(attempts) =
+            self.random_spread_attempt_order(set_id, level_seed, chunk_x, chunk_z)
+        else {
+            return Vec::new();
+        };
+        attempts
+            .into_iter()
+            .find_map(|structure_id| {
+                self.stronghold_generation_start(
+                    &structure_id,
+                    level_seed,
+                    chunk_x,
+                    chunk_z,
+                    sea_level,
+                    min_y,
+                    &mut biome_at,
+                    true,
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// `PlaceCommand.placeStructure` (`PlaceCommand.java:277-294`).
     #[allow(clippy::too_many_arguments)]
     pub fn generate_forced_stronghold_start(

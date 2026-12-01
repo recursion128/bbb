@@ -624,7 +624,7 @@ fn structures_ignore_extra_fields_reject_wrong_types_and_accept_inline_holders()
     );
     assert!(overworld_plan_result(&bad_spread).is_err());
 
-    let mut bad_freq = startup;
+    let mut bad_freq = startup.clone();
     mutate_registry_source(
         &mut bad_freq,
         STRUCTURE_SET_REGISTRY,
@@ -634,4 +634,24 @@ fn structures_ignore_extra_fields_reject_wrong_types_and_accept_inline_holders()
         },
     );
     assert!(overworld_plan_result(&bad_freq).is_err());
+}
+
+#[test]
+fn empty_structure_set_is_excluded_from_plan_but_keeps_registry_id() {
+    let mut startup = startup();
+    mutate_registry_source(
+        &mut startup,
+        STRUCTURE_SET_REGISTRY,
+        "minecraft:villages",
+        |json| {
+            json["structures"] = serde_json::json!([]);
+        },
+    );
+    let plan = overworld_plan(&startup);
+    assert!(plan.set("minecraft:villages").is_none());
+    // Pillager outposts reference `minecraft:villages` in their exclusion zone.
+    assert!(plan.set("minecraft:pillager_outposts").is_some());
+    assert!(plan
+        .is_random_spread_structure_chunk("minecraft:pillager_outposts", 0, 0, 0)
+        .is_some());
 }

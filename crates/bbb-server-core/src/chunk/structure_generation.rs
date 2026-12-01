@@ -1,7 +1,7 @@
 //! Generator-independent structure starts over actual terrain and biome sources.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bbb_protocol::heightmap_types::{
     VANILLA_HEIGHTMAP_OCEAN_FLOOR_WG_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_WG_ID,
@@ -74,6 +74,15 @@ pub(crate) struct StructureGenerationContext<'a> {
 }
 
 impl StructureGenerationContext<'_> {
+    // `ChunkGenerator.getMinY()` (`NoiseBasedChunkGenerator.java:483-485`,
+    // `FlatLevelSource.java:140-142`, `DebugLevelSource.java:130-132`).
+    pub(super) fn generator_min_y(&self) -> i32 {
+        match &self.terrain {
+            StructureTerrain::Noise(program) => program.min_y(),
+            StructureTerrain::Flat(_) | StructureTerrain::Debug => 0,
+        }
+    }
+
     // WorldGenerationContext.java:10-12: generation height and dimension bounds differ.
     fn generation_bounds(&self) -> (i32, i32) {
         let (min_y, height) = match &self.terrain {

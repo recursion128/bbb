@@ -9,8 +9,7 @@
 use crate::noise::scattered::HorizontalDirection;
 use crate::noise::structure_pieces::{CachedStartBoundingBox, JigsawBoundingBox};
 use crate::noise::structures::{
-    NoiseStructureDefinition, NoiseStructurePlacement, NoiseStructureSet,
-    StructureTerrainAdjustment,
+    NoiseStructureDefinition, NoiseStructureSet, StructureTerrainAdjustment,
 };
 
 pub mod geometry;
@@ -25,14 +24,14 @@ pub const STRONGHOLD_TYPE_ID: &str = "minecraft:stronghold";
 pub const STRONGHOLD_ID: &str = "minecraft:stronghold";
 pub const STRONGHOLD_SET_ID: &str = "minecraft:strongholds";
 
+// `ChunkGenerator.java:476-589`, `StrongholdStructure.java:19-44`:
+// placement runs before structure dispatch, so strongholds work under both
+// concentric-ring and random-spread sets.
 pub fn owns_set<'a>(
     set: &NoiseStructureSet,
     definitions: impl IntoIterator<Item = Option<&'a NoiseStructureDefinition>>,
 ) -> bool {
-    matches!(
-        set.placement,
-        NoiseStructurePlacement::ConcentricRings { .. }
-    ) && !set.structures.is_empty()
+    !set.structures.is_empty()
         && definitions.into_iter().all(|definition| {
             definition.is_some_and(|definition| definition.type_id == STRONGHOLD_TYPE_ID)
         })

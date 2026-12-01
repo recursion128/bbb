@@ -79,18 +79,9 @@ impl StructureGenerationContext<'_> {
         plan: &NoiseStructurePlan,
         path: &str,
     ) -> SaveResult<()> {
+        // `StructureSet.java:12-19`, `ChunkGenerator.java:503-545`: repeated
+        // structure entries are allowed and each entry contributes its weight.
         for set in plan.sets() {
-            let mut ids = BTreeSet::new();
-            if set
-                .structures
-                .iter()
-                .any(|selection| !ids.insert(selection.structure.as_str()))
-            {
-                return Err(invalid_schema(
-                    path,
-                    format!("set {} repeats a structure holder", set.id),
-                ));
-            }
             for selection in &set.structures {
                 plan.single_selection_owner(set, selection)
                     .filter(|owner| {

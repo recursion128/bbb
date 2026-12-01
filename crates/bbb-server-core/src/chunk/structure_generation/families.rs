@@ -159,21 +159,37 @@ impl StructureGenerationContext<'_> {
             .iter()
             .filter(|set| plan.structure_start_owner(set) == StructureStartSetOwner::Stronghold)
         {
-            let Some(positions) = ring_positions.get(&set.id) else {
-                continue;
+            let generated = match &set.placement {
+                NoiseStructurePlacement::ConcentricRings { .. } => {
+                    let Some(positions) = ring_positions.get(&set.id) else {
+                        continue;
+                    };
+                    let rings = positions.iter().copied().collect::<Vec<_>>();
+                    plan.generate_missing_concentric_ring_stronghold_starts(
+                        &set.id,
+                        self.world_seed,
+                        chunk_x,
+                        chunk_z,
+                        &current,
+                        &rings,
+                        self.sea_level,
+                        self.generator_min_y(),
+                        |position| self.biome_name_at(position),
+                    )
+                }
+                NoiseStructurePlacement::RandomSpread { .. } => {
+                    plan.generate_missing_random_spread_stronghold_starts(
+                        &set.id,
+                        self.world_seed,
+                        chunk_x,
+                        chunk_z,
+                        &current,
+                        self.sea_level,
+                        self.generator_min_y(),
+                        |position| self.biome_name_at(position),
+                    )
+                }
             };
-            let rings = positions.iter().copied().collect::<Vec<_>>();
-            let generated = plan.generate_missing_concentric_ring_stronghold_starts(
-                &set.id,
-                self.world_seed,
-                chunk_x,
-                chunk_z,
-                &current,
-                &rings,
-                self.sea_level,
-                self.dimension_shape.min_y,
-                |position| self.biome_name_at(position),
-            );
             current.extend(generated);
         }
         current.split_off(existing_starts.len())
