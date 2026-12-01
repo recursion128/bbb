@@ -157,6 +157,8 @@ impl WorldStore {
         let _ = self
             .entities
             .sync_fishing_hook_from_metadata_update(id, &updated_values);
+        self.entities
+            .sync_display_interpolation_from_metadata_update(id, &updated_values);
         let _ = self.entities.refresh_client_position_from_entity_data(id);
         let minecart_command_block_updated = self
             .entities

@@ -1135,6 +1135,20 @@ impl EntityStore {
             .then_some((entity.identity.entity_type_id, entity.identity.uuid))
     }
 
+    pub(crate) fn sync_display_interpolation_from_metadata_update(
+        &mut self,
+        id: i32,
+        updated_values: &[ProtocolEntityDataValue],
+    ) {
+        let Some(entity) = self.record_mut(id) else {
+            return;
+        };
+        let entity_type_id = entity.identity.entity_type_id;
+        if let Some(display) = entity.family.display_mut() {
+            display.on_synced_data_updated(entity_type_id, updated_values);
+        }
+    }
+
     /// The item a humanoid entity holds in its main (`off_hand = false`) or off hand (vanilla
     /// `EntityEquipment` `MainHand`/`OffHand` slot), or `None` for an empty hand / no equipment.
     /// Drives the third-person held-item render.

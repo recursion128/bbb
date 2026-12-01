@@ -166,6 +166,11 @@ impl EntityStore {
                     // before the consolidated animation query.
                     self.advance_villager_unhappy_counter(entity_id);
                 }
+                if let Some(entity) = self.record_mut(entity_id) {
+                    if let Some(display) = entity.family.display_mut() {
+                        display.advance_tick(entity_type_id, &entity.metadata.data_values);
+                    }
+                }
                 // `AbstractMinecart.tick` runs `NewMinecartBehavior.tick`
                 // before any concrete minecart subclass work. TNT smoke and
                 // every later animation therefore observe the post-lerp pose.

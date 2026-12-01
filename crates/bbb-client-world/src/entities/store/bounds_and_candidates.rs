@@ -847,7 +847,13 @@ impl EntityStore {
         let identity = &entity.identity;
         let transform = entity.transform;
         let metadata = &entity.metadata;
-        display_entity_render_source(identity, transform, metadata, partial_ticks)
+        display_entity_render_source(
+            identity,
+            transform,
+            metadata,
+            entity.family.display(),
+            partial_ticks,
+        )
     }
 
     pub(crate) fn fishing_hook_render_source_at_partial_tick(

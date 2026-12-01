@@ -14,6 +14,7 @@ use super::client_movement::{
     fishing_hook_movement_from_uuid,
 };
 use super::content_facts::{entity_is_living, entity_metadata_is_living};
+use super::display::{is_display_entity_type, EntityDisplayInterpolation};
 use super::projectiles::{
     entity_abstract_arrow_runtime_from_state, initial_hurting_projectile_state,
     initial_projectile_lifecycle,
@@ -721,6 +722,7 @@ pub(crate) enum EntityFamilyRuntime {
     ExperienceOrb(Box<EntityExperienceOrbFamily>),
     FishingHook(Box<EntityFishingHookFamily>),
     CollisionOnly(Box<EntityClientMovementCollisionFacts>),
+    Display(Box<EntityDisplayInterpolation>),
 }
 
 impl EntityFamilyRuntime {
@@ -776,6 +778,8 @@ impl EntityFamilyRuntime {
             }))
         } else if client_movement_uses_collision_facts(entity_type_id) {
             Self::CollisionOnly(Box::default())
+        } else if is_display_entity_type(entity_type_id) {
+            Self::Display(Box::default())
         } else {
             let lifecycle =
                 initial_projectile_lifecycle(entity_type_id, owner.uuid, owner.is_player);
@@ -791,6 +795,20 @@ impl EntityFamilyRuntime {
     pub(crate) fn living(&self) -> Option<&EntityLiving> {
         match self {
             Self::Living { living, .. } => Some(living),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn display(&self) -> Option<&EntityDisplayInterpolation> {
+        match self {
+            Self::Display(display) => Some(display),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn display_mut(&mut self) -> Option<&mut EntityDisplayInterpolation> {
+        match self {
+            Self::Display(display) => Some(display),
             _ => None,
         }
     }
