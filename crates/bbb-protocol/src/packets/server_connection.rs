@@ -46,7 +46,7 @@ pub enum StatusServerbound {
     Ping { time: i64 },
 }
 
-/// Serverbound login packets defined by Vanilla 26.1 (`GameProtocols.LOGIN`).
+/// Serverbound login packets defined by Vanilla 26.1 (`LoginProtocols.SERVERBOUND_TEMPLATE`, `LoginProtocols.java:13-20`).
 ///
 /// Online encryption and custom query/cookie responses decode into structured
 /// variants so the offline-only server listener can answer or reject them
@@ -69,7 +69,7 @@ pub enum LoginServerbound {
     },
 }
 
-/// Serverbound configuration packets defined by Vanilla 26.1 (`GameProtocols.CONFIGURATION`).
+/// Serverbound configuration packets defined by Vanilla 26.1 (`ConfigurationProtocols.SERVERBOUND_TEMPLATE`, `ConfigurationProtocols.java:33-45`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigurationServerbound {
     ClientInformation(ClientInformation),
