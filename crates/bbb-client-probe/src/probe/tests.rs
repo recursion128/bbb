@@ -1332,3 +1332,202 @@ fn publish_shared_flags(world: &mut WorldStore, entity_id: i32, flags: i8) {
         }],
     }));
 }
+
+#[tokio::test]
+async fn hold_session_reports_remote_play_disconnect_as_incomplete_hold() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client_task = tokio::spawn(async move {
+        RawConnection::connect(&addr.to_string(), None)
+            .await
+            .unwrap()
+    });
+    let (server_stream, _) = listener.accept().await.unwrap();
+    let mut server = RawConnection::from_stream(server_stream, None);
+    let client = client_task.await.unwrap();
+
+    let mut probe = ProbeContext::new(client);
+    probe.state = ConnectionState::Play;
+
+    let mut enc = bbb_protocol::codec::Encoder::new();
+    // Play Disconnect carries an NBT text component (TAG_String = 8).
+    enc.write_u8(8);
+    let msg = b"Server closed";
+    enc.write_u16(msg.len() as u16);
+    enc.write_bytes(msg);
+    server
+        .send_packet(bbb_protocol::ids::play::CLIENTBOUND_DISCONNECT, &enc.into_inner())
+        .await
+        .unwrap();
+
+    let report = hold_session(&mut probe, Duration::from_secs(2), Some(1234))
+        .await
+        .expect("remote disconnect during hold should return an incomplete HoldReport");
+    assert!(!report.completed);
+    assert_eq!(report.packets, 1);
+    assert_eq!(report.join_to_first_terrain_micros, Some(1234));
+    assert_eq!(report.disconnect_reason.as_deref(), Some("Server closed"));
+}
+
+#[tokio::test]
+async fn observed_block_events_preserve_sound_timestamps_and_lid_cursor_past_ring_rollover() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client_task = tokio::spawn(async move {
+        RawConnection::connect(&addr.to_string(), None)
+            .await
+            .unwrap()
+    });
+    let (_server_stream, _) = listener.accept().await.unwrap();
+    let client = client_task.await.unwrap();
+    let mut probe = ProbeContext::new(client);
+
+    let chest_block_id = bbb_protocol::block_types::vanilla_block_type_for_resource_id("minecraft:chest")
+        .expect("chest block id")
+        .id;
+    let note_block_id =
+        bbb_protocol::block_types::vanilla_block_type_for_resource_id("minecraft:note_block")
+            .expect("note block id")
+            .id;
+
+    // Exceed WorldStore's 256-entry block_events ring buffer before recording another sound + block event.
+    for i in 0..260u16 {
+        probe
+            .apply_observed_play_packet(packets::PlayClientbound::BlockEvent(packets::BlockEvent {
+                pos: BlockPos {
+                    x: i32::from(i),
+                    y: 64,
+                    z: 0,
+                },
+                b0: 1,
+                b1: (i % 2) as u8,
+                block_id: chest_block_id,
+            }))
+            .await
+            .unwrap();
+    }
+    assert_eq!(probe.world.block_events().len(), 256);
+    assert_eq!(probe.observed_block_events.len(), 260);
+
+    // Emit one server-sent sound, then one more note-block event after rollover.
+    probe
+        .apply_observed_play_packet(packets::PlayClientbound::Sound(packets::SoundEvent {
+            sound: packets::SoundEventHolder::Direct {
+                location: "minecraft:block.note_block.harp".to_string(),
+                fixed_range: None,
+            },
+            source: packets::SoundSource::Records,
+            position: packets::Vec3d {
+                x: 0.5,
+                y: 65.5,
+                z: 0.5,
+            },
+            volume: 3.0,
+            pitch: 1.0,
+            seed: 0,
+        }))
+        .await
+        .unwrap();
+    let cursor_before_final = probe.observed_block_events.len();
+    let plan = test_replay_plan();
+    probe
+        .apply_observed_play_packet(packets::PlayClientbound::BlockEvent(packets::BlockEvent {
+            pos: plan.note_block,
+            b0: 0,
+            b1: 0,
+            block_id: note_block_id,
+        }))
+        .await
+        .unwrap();
+
+    assert_eq!(probe.observed_block_events.len(), cursor_before_final + 1);
+    let report = observe_interaction_replay(
+        &probe.world,
+        plan,
+        &[],
+        &probe.wire_positioned_sounds,
+        &probe.observed_block_events,
+        &probe.spawned_entities,
+        &probe.taken_item_entities,
+    );
+    let last = report.block_events.last().unwrap();
+    assert!(last.at_note_block);
+    assert_eq!(last.positioned_sounds_before, 1);
+    assert_eq!(report.block_events[0].positioned_sounds_before, 0);
+}
+
+#[tokio::test]
+async fn apply_observed_play_packet_tracks_spawn_and_item_metadata_without_scanning_world() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client_task = tokio::spawn(async move {
+        RawConnection::connect(&addr.to_string(), None)
+            .await
+            .unwrap()
+    });
+    let (_server_stream, _) = listener.accept().await.unwrap();
+    let client = client_task.await.unwrap();
+    let mut probe = ProbeContext::new(client);
+
+    let item_entity_type_id = bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ITEM_ID;
+    probe
+        .apply_observed_play_packet(packets::PlayClientbound::AddEntity(packets::AddEntity {
+            id: 501,
+            uuid: Uuid::from_u128(501),
+            entity_type_id: item_entity_type_id,
+            position: packets::Vec3d {
+                x: 3.25,
+                y: 65.5,
+                z: -4.75,
+            },
+            delta_movement: packets::Vec3d {
+                x: 0.1,
+                y: 0.2,
+                z: -0.1,
+            },
+            x_rot: 0.0,
+            y_rot: 0.0,
+            y_head_rot: 0.0,
+            data: 0,
+        }))
+        .await
+        .unwrap();
+
+    let recorded = probe
+        .spawned_entities
+        .get(&501)
+        .expect("AddEntity must record spawn snapshot");
+    assert_eq!(recorded.position, [3.25, 65.5, -4.75]);
+    assert!(recorded.item.is_none());
+
+    let item_data_id =
+        bbb_client_world::vanilla_entity_metadata_item_entity_stack_accessor_for_entity_type(
+            item_entity_type_id,
+        )
+        .expect("item entity stack metadata id");
+    probe
+        .apply_observed_play_packet(packets::PlayClientbound::SetEntityData(
+            packets::SetEntityData {
+                id: 501,
+                values: vec![packets::EntityDataValue {
+                    data_id: item_data_id,
+                    serializer_id:
+                        bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_ITEM_STACK_ID,
+                    value: packets::EntityDataValueKind::ItemStack(ItemStackSummary {
+                        item_id: Some(VANILLA_ITEM_STONE_ID),
+                        count: 5,
+                        component_patch: Default::default(),
+                    }),
+                }],
+            },
+        ))
+        .await
+        .unwrap();
+
+    let updated = probe.spawned_entities.get(&501).unwrap();
+    assert_eq!(
+        updated.item.as_ref().and_then(|stack| stack.item_id),
+        Some(VANILLA_ITEM_STONE_ID)
+    );
+    assert_eq!(updated.item.as_ref().map(|stack| stack.count), Some(5));
+}

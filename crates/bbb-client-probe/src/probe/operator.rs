@@ -363,7 +363,7 @@ async fn join_operator_session(
     damage: &mut DamageLegObserver,
 ) -> Result<()> {
     let mut play_bundle = PlayPacketBundleAssembler::default();
-    while !(probe.player_loaded_sent && !probe.world.commands().nodes.is_empty()) {
+    while !(probe.player_loaded_for_current_level() && !probe.world.commands().nodes.is_empty()) {
         pump_once(probe, &mut play_bundle, damage)
             .await?
             .context("the operator session ended before it finished joining")?;

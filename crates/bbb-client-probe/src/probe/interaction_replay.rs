@@ -1093,7 +1093,7 @@ pub(super) fn observe_interaction_replay(
     plan: InteractionReplayPlan,
     command_suggestions: &[CommandSuggestionObservation],
     positioned_sounds: &[SoundEventState],
-    block_event_sounds_before: &[usize],
+    observed_block_events: &[ObservedBlockEvent],
     spawned_entities: &BTreeMap<i32, SpawnedEntitySnapshot>,
     taken_item_entities: &BTreeSet<i32>,
 ) -> InteractionReplayReport {
@@ -1151,25 +1151,17 @@ pub(super) fn observe_interaction_replay(
             ..plan.redstone_wire_base
         })
     });
-    let block_events = world
-        .block_events()
+    let block_events = observed_block_events
         .iter()
-        .enumerate()
-        .map(|(index, event)| BlockEventObservation {
+        .map(|observed| BlockEventObservation {
             block_name: world
                 .registries()
-                .block_name_by_registry_id(event.block_id)
+                .block_name_by_registry_id(observed.event.block_id)
                 .map(str::to_string),
-            param_a: event.b0,
-            param_b: event.b1,
-            at_note_block: event.pos == plan.note_block,
-            // An event the caller never stamped is one that arrived outside
-            // the session loop this observation is taken in, so every sound
-            // the loop saw came first.
-            positioned_sounds_before: block_event_sounds_before
-                .get(index)
-                .copied()
-                .unwrap_or(positioned_sounds.len()),
+            param_a: observed.event.b0,
+            param_b: observed.event.b1,
+            at_note_block: observed.event.pos == plan.note_block,
+            positioned_sounds_before: observed.positioned_sounds_before,
         })
         .collect();
     // `Level.playSeededSound` is handed the block's centre

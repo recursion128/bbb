@@ -78,7 +78,8 @@ impl ProbeContext {
                     .apply_store_cookie(key, payload_len, stored_cookie_count);
             }
             ConfigurationPacketStep::Transfer(update) => {
-                self.world.apply_transfer(update);
+                self.world.apply_transfer(update.clone());
+                self.handle_transfer(update).await?;
             }
             ConfigurationPacketStep::CodeOfConduct { text } => {
                 self.world.apply_code_of_conduct(text);
@@ -869,6 +870,60 @@ mod tests {
         assert_eq!(report.last_unsupported_packet_id, Some(0x7f));
         assert_eq!(report.last_unsupported_packet_len, Some(12));
         assert_eq!(report.world_counters.custom_payload_packets, 0);
+    }
+
+    #[tokio::test]
+    async fn probe_configuration_transfer_reconnects_with_transfer_intent_and_carries_cookies() {
+        use bbb_client_net::ConnectionOptions;
+        use bbb_protocol::packets::{decode_client_intention, ClientIntent};
+
+        let (client, _server) = raw_connection_pair().await;
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let options =
+            ConnectionOptions::offline(format!("127.0.0.1:{target_port}"), "transfer-probe")
+                .unwrap();
+        let mut probe = ProbeContext::with_connection_options(client, options);
+        probe.state = ConnectionState::Configuration;
+        probe
+            .session
+            .store_cookie("bbb:cfg".to_string(), b"carry".to_vec());
+        probe.world.apply_custom_payload(CustomPayload {
+            id: "minecraft:brand".to_string(),
+            payload: CustomPayloadBody::Brand {
+                brand: "source-server".to_string(),
+            },
+        });
+
+        let accept_task = tokio::spawn(async move {
+            let (stream, _) = target_listener.accept().await.unwrap();
+            let mut peer = RawConnection::from_stream(stream, None);
+            let (id, payload) = peer.read_packet().await.unwrap();
+            decode_client_intention(id, &payload).unwrap()
+        });
+
+        probe
+            .handle_configuration_packet(ConfigurationClientbound::Transfer(Transfer {
+                host: "127.0.0.1".into(),
+                port: i32::from(target_port),
+            }))
+            .await
+            .unwrap();
+        probe.conn.flush().await.unwrap();
+
+        let handshake = accept_task.await.unwrap();
+        assert_eq!(handshake.intent, ClientIntent::Transfer);
+        assert_eq!(handshake.port, target_port);
+        assert_eq!(probe.state, ConnectionState::Login);
+        assert_eq!(
+            probe
+                .session
+                .server_cookies
+                .get("bbb:cfg")
+                .map(Vec::as_slice),
+            Some(b"carry".as_slice())
+        );
+        assert!(probe.world.server_brand().is_none());
     }
 
     async fn raw_connection_pair() -> (RawConnection, RawConnection) {

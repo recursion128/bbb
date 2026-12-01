@@ -1447,10 +1447,14 @@ async fn probe_player_position_echoes_unchanged_mounted_pose() {
 }
 
 #[tokio::test]
-async fn probe_player_position_currently_sends_loaded_after_first_sync_only() {
+async fn probe_player_loaded_waits_for_level_load_readiness_and_resends_after_ordinary_respawn() {
     let (client, mut server) = raw_connection_pair().await;
     let mut probe = ProbeContext::new(client);
 
+    probe
+        .handle_play_packet(PlayClientbound::Login(protocol_play_login(42)))
+        .await
+        .unwrap();
     probe
         .handle_play_packet(PlayClientbound::PlayerPosition(PlayerPositionUpdate {
             id: 17,
@@ -1490,14 +1494,49 @@ async fn probe_player_position_currently_sends_loaded_after_first_sync_only() {
     assert_eq!(decoder.read_u8().unwrap(), 0);
     assert!(decoder.is_empty());
 
+    // Position sync alone must NOT send PlayerLoaded before LevelChunksLoadStart and player chunk decode.
+    assert!(!probe.player_loaded_for_current_level());
+    assert!(
+        timeout(Duration::from_millis(50), server.read_packet())
+            .await
+            .is_err(),
+        "PlayerLoaded must wait for server loading signal and decoded player chunk"
+    );
+
+    probe
+        .handle_play_packet(PlayClientbound::GameEvent(GameEvent {
+            event_id:
+                bbb_protocol::game_event_types::VANILLA_CLIENT_GAME_EVENT_LEVEL_CHUNKS_LOAD_START_ID,
+            param: 0.0,
+        }))
+        .await
+        .unwrap();
+    assert!(!probe.player_loaded_for_current_level());
+    assert!(
+        timeout(Duration::from_millis(50), server.read_packet())
+            .await
+            .is_err(),
+        "PlayerLoaded must wait until the player's chunk is decoded"
+    );
+
+    // Player is at (1.25, 64.5, -8.75) -> chunk (0, -1).
+    let mut player_chunk = synthetic_probe_level_chunk_packet();
+    player_chunk.x = 0;
+    player_chunk.z = -1;
+    probe
+        .handle_play_packet(PlayClientbound::LevelChunkWithLight(player_chunk))
+        .await
+        .unwrap();
+
     let (packet_id, payload) = timeout(Duration::from_secs(1), server.read_packet())
         .await
-        .expect("current player-loaded approximation should fire after first position sync")
+        .expect("PlayerLoaded should fire once the player chunk decodes after load start")
         .unwrap();
     assert_eq!(packet_id, ids::play::SERVERBOUND_PLAYER_LOADED);
     assert!(payload.is_empty());
-    assert!(probe.player_loaded_sent);
+    assert!(probe.player_loaded_for_current_level());
 
+    // Subsequent position sync in the same load must not re-emit PlayerLoaded.
     probe
         .handle_play_packet(PlayClientbound::PlayerPosition(PlayerPositionUpdate {
             id: 18,
@@ -1541,8 +1580,72 @@ async fn probe_player_position_currently_sends_loaded_after_first_sync_only() {
         timeout(Duration::from_millis(50), server.read_packet())
             .await
             .is_err(),
-        "current player-loaded approximation should only fire once"
+        "PlayerLoaded should only fire once per level load"
     );
+
+    // An ordinary same-dimension Respawn starts a new level load and must send PlayerLoaded again.
+    probe
+        .handle_play_packet(PlayClientbound::Respawn(Respawn {
+            common_spawn_info: CommonPlayerSpawnInfo {
+                dimension_type_id: 0,
+                dimension: "minecraft:overworld".to_string(),
+                seed: 0,
+                game_type: 0,
+                previous_game_type: 0,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            data_to_keep: 0,
+        }))
+        .await
+        .unwrap();
+    assert!(!probe.player_loaded_for_current_level());
+
+    probe
+        .handle_play_packet(PlayClientbound::PlayerPosition(PlayerPositionUpdate {
+            id: 19,
+            position: ProtocolVec3d {
+                x: 2.0,
+                y: 70.0,
+                z: -9.0,
+            },
+            delta_movement: ProtocolVec3d::default(),
+            y_rot: 100.0,
+            x_rot: 5.0,
+            relatives_mask: 0,
+        }))
+        .await
+        .unwrap();
+    let (packet_id, _) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .expect("respawn teleport ack should be sent")
+        .unwrap();
+    assert_eq!(packet_id, ids::play::SERVERBOUND_ACCEPT_TELEPORTATION);
+    let (packet_id, _) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .expect("respawn move player pos/rot ack should be sent")
+        .unwrap();
+    assert_eq!(packet_id, ids::play::SERVERBOUND_MOVE_PLAYER_POS_ROT);
+    assert!(!probe.player_loaded_for_current_level());
+
+    probe
+        .handle_play_packet(PlayClientbound::GameEvent(GameEvent {
+            event_id:
+                bbb_protocol::game_event_types::VANILLA_CLIENT_GAME_EVENT_LEVEL_CHUNKS_LOAD_START_ID,
+            param: 0.0,
+        }))
+        .await
+        .unwrap();
+    let (packet_id, payload) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .expect("PlayerLoaded should fire again after an ordinary same-dimension respawn")
+        .unwrap();
+    assert_eq!(packet_id, ids::play::SERVERBOUND_PLAYER_LOADED);
+    assert!(payload.is_empty());
+    assert!(probe.player_loaded_for_current_level());
 
     assert_eq!(
         probe.player_position_state.position,
@@ -1554,6 +1657,35 @@ async fn probe_player_position_currently_sends_loaded_after_first_sync_only() {
     );
     assert_eq!(probe.player_position_state.y_rot, 100.0);
     assert_eq!(probe.player_position_state.x_rot, 5.0);
+}
+
+#[tokio::test]
+async fn probe_sends_perform_respawn_when_immediate_respawn_is_enabled() {
+    let (client, mut server) = raw_connection_pair().await;
+    let mut probe = ProbeContext::new(client);
+    let mut login = protocol_play_login(42);
+    login.show_death_screen = false;
+    probe
+        .handle_play_packet(PlayClientbound::Login(login))
+        .await
+        .unwrap();
+
+    probe
+        .handle_play_packet(PlayClientbound::PlayerCombatKill(PlayerCombatKill {
+            player_id: 42,
+            message: bbb_protocol::RichTextComponent::plain("fell out of the world"),
+        }))
+        .await
+        .unwrap();
+
+    let (packet_id, payload) = timeout(Duration::from_secs(1), server.read_packet())
+        .await
+        .expect("immediate respawn should send ServerboundClientCommand(PERFORM_RESPAWN)")
+        .unwrap();
+    assert_eq!(packet_id, ids::play::SERVERBOUND_CLIENT_COMMAND);
+    let mut decoder = Decoder::new(&payload);
+    assert_eq!(decoder.read_var_i32().unwrap(), 0);
+    assert!(decoder.is_empty());
 }
 
 #[tokio::test]

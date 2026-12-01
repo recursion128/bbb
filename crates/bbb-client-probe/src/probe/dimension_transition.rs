@@ -258,11 +258,13 @@ pub(super) async fn run(
 }
 
 async fn settle_initial_batch(probe: &mut ProbeContext, packets_seen: &mut usize) -> Result<()> {
-    if probe.chunk_delivery.report().completed_a_batch && probe.player_loaded_sent {
+    if probe.chunk_delivery.report().completed_a_batch && probe.player_loaded_for_current_level() {
         return Ok(());
     }
     let mut bundle = PlayPacketBundleAssembler::default();
-    while !(probe.chunk_delivery.report().completed_a_batch && probe.player_loaded_sent) {
+    while !(probe.chunk_delivery.report().completed_a_batch
+        && probe.player_loaded_for_current_level())
+    {
         pump_without_observation(probe, &mut bundle, packets_seen).await?;
     }
     Ok(())
@@ -380,12 +382,11 @@ impl LegObserver {
 
     fn before(
         &mut self,
-        probe: &mut ProbeContext,
+        _probe: &mut ProbeContext,
         packet: &packets::PlayClientbound,
     ) -> Result<()> {
         if let packets::PlayClientbound::Respawn(respawn) = packet {
             self.observe_respawn(&respawn.common_spawn_info.dimension, respawn.data_to_keep)?;
-            probe.player_loaded_sent = false;
         }
         Ok(())
     }
@@ -507,7 +508,7 @@ impl LegObserver {
             }
             _ => {}
         }
-        if self.complete && !probe.player_loaded_sent {
+        if self.complete && !probe.player_loaded_for_current_level() {
             bail!(
                 "dimension probe {} completed chunks before sending PlayerLoaded",
                 self.target

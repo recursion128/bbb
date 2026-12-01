@@ -7,8 +7,9 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use bbb_client_assets::KnownPacksManager;
 use bbb_client_world::{
-    block_name_is_air, BlockPos, ChunkPos, LevelEventSoundRandomState, LocalPlayerPoseState,
-    SoundEventState, WorldStore,
+    block_name_is_air, BlockEventRecord, BlockPos, ChunkPos, ChunkState,
+    LevelEventSoundRandomState, LocalPlayerPoseState, SoundEventState, WorldLevelLoadPhase,
+    WorldStore,
 };
 use bbb_protocol::{
     data_component_types::VANILLA_DATA_COMPONENT_CUSTOM_DATA_TYPE_ID,
@@ -130,12 +131,16 @@ mod login;
 mod operator;
 mod play;
 
+/// Vanilla `LevelLoadTracker.CLIENT_WAIT_TIMEOUT` (`LevelLoadTracker.java:108-125`).
+const LEVEL_LOAD_CLIENT_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
 struct ProbeContext {
     session: ClientProtocolSession,
     world: WorldStore,
     started_at: std::time::Instant,
     transfer_options: Option<ConnectionOptions>,
-    player_loaded_sent: bool,
+    level_load_observed: Option<(u64, usize)>,
+    level_load_timeout_after: Option<std::time::Instant>,
     level_event_sound_random: LevelEventSoundRandomState,
     unsupported_packets: usize,
     last_unsupported_packet_state: Option<ConnectionState>,
@@ -150,29 +155,29 @@ struct ProbeContext {
     /// is where its report is parked until the main session is finished with.
     operator_session: Option<OperatorSessionReport>,
     chunk_delivery: ChunkDeliveryObserver,
-    /// Every `ClientboundSoundPacket` this session has been handed, in arrival
-    /// order.
+    /// Every positioned sound `WorldStore` emitted while applying play packets,
+    /// in arrival order.
     positioned_sounds: Vec<SoundEventState>,
-    /// The subset of [`positioned_sounds`] a server actually sent, in arrival
-    /// order.
+    /// The subset of [`positioned_sounds`] a server actually sent via
+    /// `ClientboundSoundPacket`, in arrival order.
     ///
     /// The two are not the same list. `positioned_sounds` is everything the
-    /// world model produced a positioned sound for, and some of those are the
-    /// client's own work: a note block's, for one, is synthesised out of
-    /// `ClientboundBlockEventPacket` rather than received. A differential that
-    /// read the whole list would be comparing this client against itself and
-    /// would report two servers as agreeing about a sound neither of them
-    /// sent, so what a *server* owes is tracked separately — by which packet
-    /// was being applied when the sound appeared.
+    /// world model produced a positioned sound for, including locally
+    /// synthesized audio such as explosion sounds (`ClientboundExplodePacket`)
+    /// and level-event sounds, whereas note-block notes arrive as server-sent
+    /// `ClientboundSoundPacket` (`NoteBlock.java:171`, `ClientLevel.java:573`,
+    /// `ServerLevel.java:1043`). A differential that read the whole list would
+    /// compare this client against itself for locally synthesized sounds, so
+    /// what a *server* sent on the wire is tracked separately by packet kind.
     ///
     /// [`positioned_sounds`]: ProbeContext::positioned_sounds
     wire_positioned_sounds: Vec<SoundEventState>,
-    /// One entry per block event this session has been handed, in the same
-    /// order, holding how many server-sent sounds had arrived before it. The
-    /// world keeps the events themselves; this is the arrival fact it cannot
-    /// know, and it only tracks the session's own loop — the observations that
-    /// read it are all taken there.
-    block_event_sounds_before: Vec<usize>,
+    /// Every accepted `ClientboundBlockEventPacket` observed by this session in
+    /// arrival order, paired with how many server-sent sounds had arrived
+    /// before it. Kept unbounded per session so `WorldStore`'s 256-entry ring
+    /// rollover or level transitions cannot drift timestamps or drop lid
+    /// events.
+    observed_block_events: Vec<ObservedBlockEvent>,
     /// Every entity the server has introduced to this session, frozen at the
     /// packet that introduced it.
     ///
@@ -201,6 +206,19 @@ struct ProbeContext {
     container_menu: Option<crate::types::ContainerMenuReport>,
     first_chunk_summary: Option<ChunkProbeSummary>,
     first_chunk_center_block: Option<bbb_client_world::BlockProbe>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ObservedBlockEvent {
+    pub(super) event: BlockEventRecord,
+    pub(super) positioned_sounds_before: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpawnTrackingUpdate {
+    None,
+    Added(i32),
+    EntityData(i32),
 }
 
 /// One entity as the packet that introduced it described it, plus the stack
@@ -360,7 +378,8 @@ impl ProbeContext {
             world: WorldStore::new(),
             started_at: std::time::Instant::now(),
             transfer_options: None,
-            player_loaded_sent: false,
+            level_load_observed: None,
+            level_load_timeout_after: None,
             level_event_sound_random: LevelEventSoundRandomState::with_seed(0),
             unsupported_packets: 0,
             last_unsupported_packet_state: None,
@@ -375,7 +394,7 @@ impl ProbeContext {
             chunk_delivery: ChunkDeliveryObserver::default(),
             positioned_sounds: Vec::new(),
             wire_positioned_sounds: Vec::new(),
-            block_event_sounds_before: Vec::new(),
+            observed_block_events: Vec::new(),
             spawned_entities: BTreeMap::new(),
             taken_item_entities: BTreeSet::new(),
             drop_pickup_deadline: None,
@@ -395,16 +414,85 @@ impl ProbeContext {
         ctx
     }
 
-    /// Applies one play packet and records the two arrival facts the world
-    /// model cannot: which positioned sounds came off the wire, and how many of
-    /// them had arrived before each block event.
-    ///
-    /// Both are decided per packet, which is the finest grain there is. A
-    /// sound packet is the only thing that produces a sound a server sent —
-    /// everything else the world model emits a positioned sound for, the
-    /// client produced itself — and one packet is never both a sound and a
-    /// block event, so a sound from the same tick is either already counted or
-    /// still to come.
+    pub(super) fn player_loaded_for_current_level(&self) -> bool {
+        self.world.level_load().phase == WorldLevelLoadPhase::ClientLoaded
+    }
+
+    pub(super) fn reset_level_load_tracking(&mut self) {
+        self.level_load_observed = None;
+        self.level_load_timeout_after = None;
+    }
+
+    /// Reconnects to a transfer target when connection options are configured,
+    /// resetting connection-scoped world state while retaining cookies and
+    /// resource packs (`ClientCommonPacketListenerImpl.java:304-315`).
+    pub(super) async fn handle_transfer(&mut self, transfer: packets::Transfer) -> Result<()> {
+        if let Some(options) = self.transfer_options.clone() {
+            self.session
+                .reconnect_for_transfer(&options, transfer)
+                .await?;
+            self.world.begin_connection_session(true);
+            self.world.clear_client_level();
+            self.reset_level_load_tracking();
+            if let Some(capture) = self.configuration_capture.as_mut() {
+                *capture = Default::default();
+            }
+        } else {
+            self.session.conn.exit_play_phase();
+        }
+        Ok(())
+    }
+
+    /// Mirrors Vanilla `LevelLoadTracker.tickClient` (`LevelLoadTracker.java:108-125`),
+    /// using the decoded player chunk as the headless readiness signal once
+    /// `LEVEL_CHUNKS_LOAD_START` has transitioned the load to `WaitingForPlayerChunk`.
+    pub(super) async fn maybe_complete_level_load(&mut self) -> Result<()> {
+        let now = std::time::Instant::now();
+        let load = (
+            self.world.client_level_generation(),
+            self.world.level_load().starts,
+        );
+        if self.level_load_observed != Some(load) {
+            self.level_load_observed = Some(load);
+            self.level_load_timeout_after = matches!(
+                self.world.level_load().phase,
+                WorldLevelLoadPhase::WaitingForServer | WorldLevelLoadPhase::WaitingForPlayerChunk
+            )
+            .then(|| now + LEVEL_LOAD_CLIENT_WAIT_TIMEOUT);
+        }
+        if self.world.level_load().phase != WorldLevelLoadPhase::WaitingForPlayerChunk {
+            return Ok(());
+        }
+        let timed_out = self
+            .level_load_timeout_after
+            .is_some_and(|timeout| now > timeout);
+        let player_shortcut_ready = self.world.local_player_is_spectator()
+            || self.world.local_player_is_dead()
+            || self
+                .world
+                .local_player_pose()
+                .is_some_and(|pose| !self.world.dimension().contains_y(pose.position.y.floor() as i32));
+        let player_chunk_decoded = self.world.local_player_pose().is_some_and(|pose| {
+            let chunk = ChunkPos {
+                x: (pose.position.x.floor() as i32).div_euclid(16),
+                z: (pose.position.z.floor() as i32).div_euclid(16),
+            };
+            self.world
+                .probe_chunk(chunk)
+                .is_some_and(|column| column.state == ChunkState::Decoded)
+        });
+        if !timed_out && !player_shortcut_ready && !player_chunk_decoded {
+            return Ok(());
+        }
+        self.session.send_play_player_loaded().await?;
+        self.world.complete_client_level_load(timed_out);
+        self.level_load_timeout_after = None;
+        Ok(())
+    }
+
+    /// Applies one play packet and records the arrival facts the world model
+    /// cannot retain unboundedly: server-sent positioned sounds, block events
+    /// paired with the sound count before each arrived, and spawn snapshots.
     async fn apply_observed_play_packet(
         &mut self,
         packet: packets::PlayClientbound,
@@ -413,59 +501,78 @@ impl ProbeContext {
         if let packets::PlayClientbound::TakeItemEntity(take) = &packet {
             self.taken_item_entities.insert(take.item_id);
         }
+        let block_event = match &packet {
+            packets::PlayClientbound::BlockEvent(event) => Some(BlockEventRecord {
+                pos: event.pos,
+                b0: event.b0,
+                b1: event.b1,
+                block_id: event.block_id,
+            }),
+            _ => None,
+        };
+        let spawn_tracking = match &packet {
+            packets::PlayClientbound::AddEntity(spawn) => SpawnTrackingUpdate::Added(spawn.id),
+            packets::PlayClientbound::SetEntityData(update) => {
+                SpawnTrackingUpdate::EntityData(update.id)
+            }
+            _ => SpawnTrackingUpdate::None,
+        };
+        let add_applied_before = self.world.counters().entity_add_updates_applied;
         let sounds_before = self.positioned_sounds.len();
         let first_chunk = self.handle_play_packet(packet).await?;
         if from_the_wire {
             self.wire_positioned_sounds
                 .extend_from_slice(&self.positioned_sounds[sounds_before..]);
         }
-        let arrived = self.world.block_events().len();
-        let sounds = self.wire_positioned_sounds.len();
-        while self.block_event_sounds_before.len() < arrived {
-            self.block_event_sounds_before.push(sounds);
+        if let Some(event) = block_event {
+            if self
+                .world
+                .registries()
+                .block_name_by_registry_id(event.block_id)
+                .is_some()
+            {
+                self.observed_block_events.push(ObservedBlockEvent {
+                    event,
+                    positioned_sounds_before: self.wire_positioned_sounds.len(),
+                });
+            }
         }
-        self.record_spawned_entities();
-        Ok(first_chunk)
-    }
-
-    /// Snapshots every entity the world model has learned about that this
-    /// session has not already recorded, and completes the stack of one it
-    /// has.
-    ///
-    /// Running per packet is what makes the position the spawn position: the
-    /// spawn packet is applied on its own, so the entity is recorded before
-    /// anything that could move it has been read. Nothing is ever revisited
-    /// afterwards except the stack, which arrives one packet later and can
-    /// only be filled in once.
-    ///
-    /// `probe_entities` leaves out the session's own avatar. It never arrives
-    /// as a spawn — the login names it — and everything the differential asks
-    /// about it is asked of the player observations instead.
-    fn record_spawned_entities(&mut self) {
-        for state in self.world.probe_entities() {
-            let item = item_entity_stack(&state);
-            match self.spawned_entities.entry(state.id) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(SpawnedEntitySnapshot {
-                        entity_type_id: state.entity_type_id,
-                        uuid: state.uuid,
-                        position: [state.position.x, state.position.y, state.position.z],
-                        delta_movement: [
-                            state.delta_movement.x,
-                            state.delta_movement.y,
-                            state.delta_movement.z,
-                        ],
-                        item,
-                    });
+        match spawn_tracking {
+            SpawnTrackingUpdate::None => {}
+            SpawnTrackingUpdate::Added(entity_id) => {
+                if self.world.counters().entity_add_updates_applied > add_applied_before
+                    && Some(entity_id) != self.world.local_player_id()
+                {
+                    if let Some(state) = self.world.probe_entity(entity_id) {
+                        let item = item_entity_stack(&state);
+                        self.spawned_entities.insert(
+                            state.id,
+                            SpawnedEntitySnapshot {
+                                entity_type_id: state.entity_type_id,
+                                uuid: state.uuid,
+                                position: [state.position.x, state.position.y, state.position.z],
+                                delta_movement: [
+                                    state.delta_movement.x,
+                                    state.delta_movement.y,
+                                    state.delta_movement.z,
+                                ],
+                                item,
+                            },
+                        );
+                    }
                 }
-                std::collections::btree_map::Entry::Occupied(mut slot) => {
-                    let recorded = slot.get_mut();
+            }
+            SpawnTrackingUpdate::EntityData(entity_id) => {
+                if let Some(recorded) = self.spawned_entities.get_mut(&entity_id) {
                     if recorded.item.is_none() {
-                        recorded.item = item;
+                        if let Some(state) = self.world.probe_entity(entity_id) {
+                            recorded.item = item_entity_stack(&state);
+                        }
                     }
                 }
             }
         }
+        Ok(first_chunk)
     }
 
     /// Waits bounded ticks after drop completion for `ClientboundTakeItemEntityPacket`
@@ -770,7 +877,7 @@ async fn run_probe_inner(options: ProbeOptions, progress: ProbeProgress) -> Resu
                         plan,
                         &command_suggestions,
                         &probe.wire_positioned_sounds,
-                        &probe.block_event_sounds_before,
+                        &probe.observed_block_events,
                         &probe.spawned_entities,
                         &probe.taken_item_entities,
                     );
@@ -941,6 +1048,7 @@ async fn hold_session(
     let mut play_bundle = PlayPacketBundleAssembler::default();
     let mut packets = 0usize;
     let mut completed = true;
+    let mut disconnect_reason = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -961,21 +1069,38 @@ async fn hold_session(
             break;
         };
         packets += 1;
-        match probe.session.decode_packet(packet_id, &payload)? {
+        let step_result = match probe.session.decode_packet(packet_id, &payload)? {
             DecodedClientboundPacket::Login(packet) => {
                 play_bundle = PlayPacketBundleAssembler::default();
-                probe.handle_login_packet(packet).await?;
+                probe.handle_login_packet(packet).await
             }
             DecodedClientboundPacket::Configuration(packet) => {
                 play_bundle = PlayPacketBundleAssembler::default();
-                probe.handle_configuration_packet(packet).await?;
+                probe.handle_configuration_packet(packet).await
             }
             DecodedClientboundPacket::Play(packet) => {
                 if let Some(batch) = play_bundle.push(packet)? {
+                    let mut result = Ok(());
                     for packet in batch {
-                        probe.handle_play_packet(packet).await?;
+                        if let Err(err) = probe.handle_play_packet(packet).await {
+                            result = Err(err);
+                            break;
+                        }
                     }
+                    result
+                } else {
+                    Ok(())
                 }
+            }
+        };
+        if let Err(error) = step_result {
+            match error.downcast::<bbb_client_net::session::RemoteDisconnectError>() {
+                Ok(remote) => {
+                    completed = false;
+                    disconnect_reason = Some(remote.reason.summary());
+                    break;
+                }
+                Err(other) => return Err(other),
             }
         }
     }
@@ -984,6 +1109,7 @@ async fn hold_session(
         join_to_first_terrain_micros,
         packets,
         completed,
+        disconnect_reason,
     })
 }
 
@@ -1879,7 +2005,7 @@ async fn run_peer_session(
         // so a step sent any earlier
         // would be dropped and the primary would wait on a change that never
         // comes.
-        while probe.player_loaded_sent {
+        while probe.player_loaded_for_current_level() {
             let Some(&step) = pending_steps.front() else {
                 break;
             };
@@ -2170,7 +2296,7 @@ async fn run_refusal_session(
         // The packet goes out only once the session is a joined, loaded one,
         // so what it proves is about the handler rather than about a
         // half-finished login.
-        if !observation.reached_play && probe.player_loaded_sent {
+        if !observation.reached_play && probe.player_loaded_for_current_level() {
             let (id, payload) = case.packet()?;
             probe.conn.send_packet(id, &payload).await?;
             observation.reached_play = true;

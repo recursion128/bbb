@@ -56,6 +56,10 @@ pub struct HoldReport {
     /// The session reached the end of the hold. False means the server ended it
     /// early, which is what a capacity or timeout regression looks like.
     pub completed: bool,
+    /// Summary of the server-sent disconnect packet when the hold ended via an
+    /// explicit remote disconnect rather than socket EOF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnect_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

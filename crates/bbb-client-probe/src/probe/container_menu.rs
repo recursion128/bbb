@@ -62,7 +62,7 @@ pub(super) async fn run(
             .map(|message| message.display_sequence)
             .max()
             .unwrap_or(0),
-        block_events_read: probe.world.block_events().len(),
+        block_events_read: probe.observed_block_events.len(),
         published_lids: BTreeMap::new(),
         sequence: 0,
     };
@@ -393,9 +393,12 @@ impl Session {
     /// The lid crossings the block events that arrived since the last step
     /// carry.
     fn lid_events(&mut self, probe: &ProbeContext) -> Vec<String> {
-        let events = probe.world.block_events();
-        let crossings = lid_crossings(&events[self.block_events_read..], &mut self.published_lids);
-        self.block_events_read = events.len();
+        let events = &probe.observed_block_events[self.block_events_read..];
+        let crossings = lid_crossings(
+            events.iter().map(|observed| &observed.event),
+            &mut self.published_lids,
+        );
+        self.block_events_read = probe.observed_block_events.len();
         crossings
     }
 }
@@ -407,8 +410,8 @@ impl Session {
 /// itself every five ticks through `ChestBlock.tick`,
 /// so an open chest republishes its count for as long as it is open and only
 /// the first of those is the crossing the differential names.
-fn lid_crossings(
-    events: &[BlockEventRecord],
+fn lid_crossings<'a>(
+    events: impl IntoIterator<Item = &'a BlockEventRecord>,
     published: &mut BTreeMap<BlockPos, (u8, u8)>,
 ) -> Vec<String> {
     let mut crossings = Vec::new();

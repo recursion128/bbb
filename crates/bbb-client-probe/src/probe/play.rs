@@ -26,6 +26,7 @@ struct ProbePlayEffects {
     removed_vehicle_teleport: Option<RemovedPlayerVehicleTeleportRecovery>,
     inserted_chunk_pos: Option<ChunkPos>,
     chat_disconnect: Option<ChatDisconnectReason>,
+    perform_respawn: bool,
     /// Positioned sounds are the only visible result of some server
     /// mechanisms, so the probe keeps every one it is handed.
     positioned_sounds: Vec<SoundEventState>,
@@ -40,6 +41,7 @@ impl ProbePlayEffects {
             removed_vehicle_teleport: None,
             inserted_chunk_pos: None,
             chat_disconnect: None,
+            perform_respawn: false,
             positioned_sounds: Vec::new(),
         }
     }
@@ -87,6 +89,10 @@ impl PlayApplyEffects for ProbePlayEffects {
 
     fn positioned_sound(&mut self, state: &SoundEventState) {
         self.positioned_sounds.push(state.clone());
+    }
+
+    fn perform_respawn(&mut self) {
+        self.perform_respawn = true;
     }
 }
 
@@ -140,101 +146,94 @@ impl ProbeContext {
                 .send_play_player_pos_rot(recovery.player_pose.position_state(), false, false)
                 .await?;
         }
+        if effects.perform_respawn {
+            let (id, payload) = packets::encode_play_perform_respawn();
+            self.session.conn.send_packet(id, &payload).await?;
+        }
 
-        let Some(packet) = connection_packet else {
-            return Ok(effects.inserted_chunk_pos);
-        };
-        match self
-            .session
-            .step_play_packet(packet, ServerResourcePackPolicy::Decline)
-            .await?
-        {
-            PlayPacketStep::Handled => {}
-            PlayPacketStep::PlayerRotation(_) => {
-                let pose = self.world.local_player_pose().ok_or_else(|| {
-                    anyhow::anyhow!("canonical player pose missing after rotation correction")
-                })?;
-                self.session
-                    .acknowledge_player_rotation(pose.y_rot, pose.x_rot)
-                    .await?;
-            }
-            PlayPacketStep::ChunkBatchStart => {
-                self.chunk_delivery.on_batch_start();
-            }
-            PlayPacketStep::ChunkBatchFinished { batch_size } => {
-                self.chunk_delivery.on_batch_finished(batch_size);
-            }
-            PlayPacketStep::CookieRequest {
-                key,
-                response_payload_present,
-            } => {
-                self.world
-                    .apply_cookie_request(key, response_payload_present);
-            }
-            PlayPacketStep::StoreCookie {
-                key,
-                payload_len,
-                stored_cookie_count,
-            } => {
-                self.world
-                    .apply_store_cookie(key, payload_len, stored_cookie_count);
-            }
-            PlayPacketStep::StartConfiguration => {
-                self.session
-                    .acknowledge_start_configuration_with_chat(
-                        self.world.take_pending_player_chat_acknowledgement(),
-                    )
-                    .await?;
-                self.player_loaded_sent = false;
-                self.world.begin_registry_configuration();
-                self.world.clear_client_level();
-            }
-            PlayPacketStep::ResourcePackPush { update, action } => {
-                // The world push apply already ran in apply_play_packet.
-                self.world.apply_resource_pack_response(
-                    update.id,
-                    action.expect("the headless probe declines valid pack requests"),
-                );
-            }
-            PlayPacketStep::PlayerPosition(update) => {
-                self.player_position_state = self
-                    .world
-                    .local_player_pose()
-                    .map(|pose| pose.position_state())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("canonical player pose missing after position correction")
+        if let Some(packet) = connection_packet {
+            match self
+                .session
+                .step_play_packet(packet, ServerResourcePackPolicy::Decline)
+                .await?
+            {
+                PlayPacketStep::Handled => {}
+                PlayPacketStep::PlayerRotation(_) => {
+                    let pose = self.world.local_player_pose().ok_or_else(|| {
+                        anyhow::anyhow!("canonical player pose missing after rotation correction")
                     })?;
-                self.session
-                    .send_teleport_acknowledgement(update.id)
-                    .await?;
-                if !self.player_loaded_sent {
-                    self.session.send_play_player_loaded().await?;
-                    self.player_loaded_sent = true;
-                }
-            }
-            PlayPacketStep::Transfer(transfer) => {
-                // `apply_play_packet` already recorded the transfer target on `self.world`.
-                if let Some(options) = self.transfer_options.clone() {
                     self.session
-                        .reconnect_for_transfer(&options, transfer)
+                        .acknowledge_player_rotation(pose.y_rot, pose.x_rot)
                         .await?;
+                }
+                PlayPacketStep::ChunkBatchStart => {
+                    self.chunk_delivery.on_batch_start();
+                }
+                PlayPacketStep::ChunkBatchFinished { batch_size } => {
+                    self.chunk_delivery.on_batch_finished(batch_size);
+                }
+                PlayPacketStep::CookieRequest {
+                    key,
+                    response_payload_present,
+                } => {
+                    self.world
+                        .apply_cookie_request(key, response_payload_present);
+                }
+                PlayPacketStep::StoreCookie {
+                    key,
+                    payload_len,
+                    stored_cookie_count,
+                } => {
+                    self.world
+                        .apply_store_cookie(key, payload_len, stored_cookie_count);
+                }
+                PlayPacketStep::StartConfiguration => {
+                    self.session
+                        .acknowledge_start_configuration_with_chat(
+                            self.world.take_pending_player_chat_acknowledgement(),
+                        )
+                        .await?;
+                    self.reset_level_load_tracking();
                     self.world.begin_registry_configuration();
                     self.world.clear_client_level();
-                    self.player_loaded_sent = false;
-                } else {
-                    self.session.conn.exit_play_phase();
+                }
+                PlayPacketStep::ResourcePackPush { update, action } => {
+                    // The world push apply already ran in apply_play_packet.
+                    self.world.apply_resource_pack_response(
+                        update.id,
+                        action.expect("the headless probe declines valid pack requests"),
+                    );
+                }
+                PlayPacketStep::PlayerPosition(update) => {
+                    self.player_position_state = self
+                        .world
+                        .local_player_pose()
+                        .map(|pose| pose.position_state())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "canonical player pose missing after position correction"
+                            )
+                        })?;
+                    self.session
+                        .send_teleport_acknowledgement(update.id)
+                        .await?;
+                }
+                PlayPacketStep::Transfer(transfer) => {
+                    // `apply_play_packet` already recorded the transfer target on `self.world`.
+                    self.handle_transfer(transfer).await?;
+                }
+                PlayPacketStep::Unknown { packet_id, len } => {
+                    self.record_unsupported_packet(self.state, packet_id, len);
+                }
+                other => {
+                    debug_assert!(
+                        false,
+                        "unexpected connection packet returned by apply_play_packet: {other:?}"
+                    );
                 }
             }
-            PlayPacketStep::Unknown { packet_id, len } => {
-                self.record_unsupported_packet(self.state, packet_id, len);
-            }
-            other => {
-                debug_assert!(
-                    false,
-                    "unexpected connection packet returned by apply_play_packet: {other:?}"
-                );
-            }
         }
+        self.maybe_complete_level_load().await?;
         Ok(effects.inserted_chunk_pos)
     }
 }
