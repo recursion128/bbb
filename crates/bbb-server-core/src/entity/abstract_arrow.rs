@@ -949,9 +949,6 @@ fn on_hit_entity(
                 trident: true,
             },
         );
-        reverse(entity, store);
-        entity.set_delta_movement(entity.delta_movement().multiply(0.02, 0.2, 0.02));
-        play_sound(entity, store, "minecraft:item.trident.hit", 1.0);
         return;
     }
     let arrow = state_mut(&mut entity.data).expect("arrow state");

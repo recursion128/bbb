@@ -394,7 +394,7 @@ fn resolve_target(
         uuid,
         position: entity.position(),
         height: entity.bb_height(),
-        alive: entity.is_alive(),
+        alive: entity.is_alive_with_health(),
         spectator: false,
     })
 }

@@ -2,7 +2,6 @@
 //! crossbow's aim (`CrossbowItem.java:107-169`): drawing ammo, the spread of
 //! a volley and the projectile each drawn stack becomes, for players and mobs.
 
-use bbb_facts::persistent_registry_facts_26_1::vanilla_persistent_registry_tag_members_26_1;
 use bbb_protocol::data_component_types::{
     VANILLA_DATA_COMPONENT_CHARGED_PROJECTILES_TYPE_ID,
     VANILLA_DATA_COMPONENT_INTANGIBLE_PROJECTILE_TYPE_ID,
@@ -11,7 +10,6 @@ use bbb_protocol::entity_types::{
     VANILLA_ENTITY_TYPE_ARROW_ID, VANILLA_ENTITY_TYPE_SPECTRAL_ARROW_ID,
 };
 use bbb_protocol::packets::Vec3d;
-use bbb_protocol::PersistentRegistryTagMembers;
 use bbb_server_types::geometry::Vec3Ops;
 use bbb_server_types::item_stack::RuntimeItemStack;
 use uuid::Uuid;
@@ -27,17 +25,14 @@ use crate::item_durability::ValueContext;
 use crate::random::GameRandom;
 use crate::world::ValueEffectLevel;
 
-/// `ItemTags.ARROWS` membership.
-pub(crate) fn is_arrow(stack: &RuntimeItemStack) -> bool {
-    let Some(resource_id) = stack.item_resource_id() else {
-        return false;
-    };
-    match vanilla_persistent_registry_tag_members_26_1("minecraft:item", "minecraft:arrows") {
-        PersistentRegistryTagMembers::Present(members) => {
-            members.iter().any(|member| member == resource_id)
-        }
-        _ => false,
-    }
+/// `ItemTags.ARROWS` membership (`ProjectileWeaponItem.java:20`).
+pub(crate) fn is_arrow(
+    stack: &RuntimeItemStack,
+    tags: &crate::registry_tags::RegistryTagSnapshot,
+) -> bool {
+    stack
+        .item_resource_id()
+        .is_some_and(|resource_id| tags.contains("minecraft:item", "minecraft:arrows", resource_id))
 }
 
 pub(crate) fn is_firework(stack: &RuntimeItemStack) -> bool {

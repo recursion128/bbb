@@ -216,7 +216,9 @@ pub(crate) fn apply_crossbow_charge(
             if !charged_projectiles(&stack).is_empty() {
                 return;
             }
-            let Some(mut held) = held_projectile(entity, true) else {
+            let Some(mut held) =
+                held_projectile(entity, true, crate::registry_tags::RegistryTagSnapshot::builtin())
+            else {
                 return;
             };
             let drawn = draw(
@@ -257,11 +259,15 @@ pub(crate) fn apply_crossbow_charge(
 
 /// `Monster.getProjectile` over `ProjectileWeaponItem.getHeldProjectile`:
 /// a supported projectile in either hand, off hand first, else a plain arrow.
-fn held_projectile(entity: &Entity, firework: bool) -> Option<RuntimeItemStack> {
+fn held_projectile(
+    entity: &Entity,
+    firework: bool,
+    tags: &crate::registry_tags::RegistryTagSnapshot,
+) -> Option<RuntimeItemStack> {
     [EquipmentSlot::OffHand, EquipmentSlot::MainHand]
         .into_iter()
         .filter_map(|slot| item_in(entity, slot))
-        .find(|stack| is_arrow(stack) || (firework && is_firework(stack)))
+        .find(|stack| is_arrow(stack, tags) || (firework && is_firework(stack)))
         .map(|stack| stack.with_count(1))
         .or_else(|| plain_stack("minecraft:arrow", 1))
 }
@@ -290,7 +296,14 @@ pub(crate) fn ranged_attack(
         | VANILLA_ENTITY_TYPE_PARCHED_ID
         | VANILLA_ENTITY_TYPE_WITHER_SKELETON_ID
         | VANILLA_ENTITY_TYPE_ILLUSIONER_ID => {
-            bow_attack(entity, store, target, power, &level.value_effect_level())
+            bow_attack(
+                entity,
+                store,
+                target,
+                power,
+                level.tags(),
+                &level.value_effect_level(),
+            )
         }
         VANILLA_ENTITY_TYPE_PILLAGER_ID | VANILLA_ENTITY_TYPE_PIGLIN_ID => {
             crossbow_attack(entity, store, level, target)
@@ -359,12 +372,13 @@ fn bow_attack(
     store: &mut EntityStore,
     target: RangedTarget,
     power: f32,
+    tags: &crate::registry_tags::RegistryTagSnapshot,
     value_level: &crate::world::ValueEffectLevel<'_>,
 ) {
     let Some(weapon) = weapon(entity, "minecraft:bow").filter(|stack| !stack.is_empty()) else {
         return;
     };
-    let Some(mut item) = held_projectile(entity, false) else {
+    let Some(mut item) = held_projectile(entity, false, tags) else {
         return;
     };
     let effect = match entity.entity_type_id() {
@@ -686,7 +700,7 @@ pub(crate) fn cast_spell(
         Spell::SummonVex => summon_vexes(entity, store),
         Spell::Wololo => {
             if let Some(sheep) = cast.sheep.and_then(|id| store.get_mut(id)) {
-                if sheep.is_alive() {
+                if sheep.is_alive_with_health() {
                     crate::entity::sheep::set_spawn_color(sheep, RED);
                 }
             }

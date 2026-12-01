@@ -70,13 +70,53 @@ impl ServerWorld {
         registry_tags: &EntityRegistryTagView,
         events: &mut Vec<WorldEvent>,
     ) -> Result<()> {
+        self.player_melee_attack_with_part(connection_id, target, None, registry_tags, events)
+    }
+
+    /// `Player.attack` (`Player.java:951-1004`) targeting an `EnderDragonPart`
+    /// (`EnderDragonPart.java:17,52-55`): the part is non-living for critical
+    /// hits, knockback, and damage stats/particles, while damage and
+    /// `itemAttackInteraction` (`Player.java:1088-1091`) resolve the parent dragon.
+    pub(super) fn player_melee_attack_dragon_part(
+        &mut self,
+        connection_id: ConnectionId,
+        dragon_entity_id: i32,
+        part: (
+            i32,
+            crate::entity::ender_dragon::DragonPart,
+            bbb_server_types::geometry::Aabb,
+        ),
+        registry_tags: &EntityRegistryTagView,
+        events: &mut Vec<WorldEvent>,
+    ) -> Result<()> {
+        self.player_melee_attack_with_part(
+            connection_id,
+            MeleeTarget::Stored(dragon_entity_id),
+            Some(part),
+            registry_tags,
+            events,
+        )
+    }
+
+    fn player_melee_attack_with_part(
+        &mut self,
+        connection_id: ConnectionId,
+        target: MeleeTarget,
+        dragon_part: Option<(
+            i32,
+            crate::entity::ender_dragon::DragonPart,
+            bbb_server_types::geometry::Aabb,
+        )>,
+        registry_tags: &EntityRegistryTagView,
+        events: &mut Vec<WorldEvent>,
+    ) -> Result<()> {
         let dimension = self.levels[connection_id].dimension;
         if let MeleeTarget::Stored(id) = target {
             if self.level_by_id(&dimension).entities.get(id).is_none() {
                 return Ok(());
             }
         }
-        self.player_melee_attack_inner(connection_id, target, registry_tags, events)
+        self.player_melee_attack_inner(connection_id, target, dragon_part, registry_tags, events)
             .map(|_| ())
     }
 
@@ -84,6 +124,11 @@ impl ServerWorld {
         &mut self,
         connection_id: ConnectionId,
         target: MeleeTarget,
+        dragon_part: Option<(
+            i32,
+            crate::entity::ender_dragon::DragonPart,
+            bbb_server_types::geometry::Aabb,
+        )>,
         registry_tags: &EntityRegistryTagView,
         events: &mut Vec<WorldEvent>,
     ) -> Result<Option<()>> {
@@ -103,27 +148,52 @@ impl ServerWorld {
         let y_rot = player.rotation().y_rot;
         let x_rot = player.rotation().x_rot;
         // Player.java:982-994: the original target survives logically even if hurt removes its store entry.
-        let (hurt_mob, old_health, can_deflect) = match target {
+        let (
+            target_is_living,
+            item_hurt_living,
+            hurt_mob,
+            old_health,
+            can_deflect,
+            primary_target_bounds,
+            pre_hit_stored_target,
+        ) = match target {
             MeleeTarget::Stored(entity_id) => {
-                let Some(target) = self.level_by_id(&dimension).entities.get(entity_id) else {
+                let Some(entity) = self.level_by_id(&dimension).entities.get(entity_id) else {
                     return Ok(Some(()));
                 };
-                let can_deflect = crate::entity::hurting_projectile::can_deflect_by_player_attack_with_registry_tag_view(
-                    target,
-                    registry_tags,
-                );
+                let can_deflect = dragon_part.is_none()
+                    && crate::entity::hurting_projectile::can_deflect_by_player_attack_with_registry_tag_view(
+                        entity,
+                        registry_tags,
+                    );
+                let entity_is_living = entity.living().is_some();
+                let target_is_living = dragon_part.is_none() && entity_is_living;
+                let primary_bounds = dragon_part
+                    .map(|(_, _, bounds)| bounds)
+                    .unwrap_or_else(|| entity.bounding_box());
+                let captured = (!entity_is_living).then(|| entity.clone());
                 (
-                    target.living().map(|_| (target.id(), target.uuid())),
-                    target.living().map(|living| living.health()),
+                    target_is_living,
+                    entity_is_living,
+                    target_is_living.then(|| (entity.id(), entity.uuid())),
+                    target_is_living
+                        .then(|| entity.living().map(|living| living.health()))
+                        .flatten(),
                     can_deflect,
+                    Some(primary_bounds),
+                    captured,
                 )
             }
             MeleeTarget::Session(target_id) => {
                 let target = self.levels.player_at(target_id);
                 (
+                    true,
+                    true,
                     Some((target.entity_id(), target.profile.uuid)),
                     Some(target.damage.health),
                     false,
+                    target.bounding_box().ok(),
+                    None,
                 )
             }
         };
@@ -169,7 +239,7 @@ impl ServerWorld {
             base_damage +=
                 self.player_attack_damage_bonus(connection_id, &dimension, target, &damage_type);
             let critical_attack = full_strength_attack
-                && self.player_can_critical_attack(connection_id, hurt_mob.is_some());
+                && self.player_can_critical_attack(connection_id, target_is_living);
             if critical_attack {
                 base_damage *= 1.5;
             }
@@ -184,15 +254,27 @@ impl ServerWorld {
                 MeleeTarget::Session(target_id) => Some(self.levels[target_id].delta_movement()),
                 MeleeTarget::Stored(_) => None,
             };
-            let target_body = hurt_mob.and_then(|_| self.melee_target_body(&dimension, target));
-            match self.player_melee_hurt(
+            let target_body =
+                item_hurt_living.then(|| self.melee_target_body(&dimension, target)).flatten();
+            if let (Some((_, part, _)), MeleeTarget::Stored(dragon_id)) = (dragon_part, target) {
+                if let Some(dragon) = self.level_mut_by_id(&dimension).entities.get_mut(dragon_id) {
+                    crate::entity::ender_dragon::set_hit_part(dragon, Some(part));
+                }
+            }
+            let hurt_result = self.player_melee_hurt(
                 connection_id,
                 target,
                 &damage_type,
                 total_damage,
                 registry_tags,
                 events,
-            )? {
+            );
+            if let (Some(_), MeleeTarget::Stored(dragon_id)) = (dragon_part, target) {
+                if let Some(dragon) = self.level_mut_by_id(&dimension).entities.get_mut(dragon_id) {
+                    crate::entity::ender_dragon::set_hit_part(dragon, None);
+                }
+            }
+            match hurt_result? {
                 MeleeHurt::Refused => return Ok(None),
                 MeleeHurt::NotHurt => {
                     self.play_server_side_sound(
@@ -214,10 +296,11 @@ impl ServerWorld {
                         attribute_knockback,
                     ) / 2.0
                         + if knockback_attack { 0.5 } else { 0.0 };
-                    self.player_cause_extra_knockback(
+                    self.player_cause_extra_knockback_with_part(
                         connection_id,
                         &dimension,
                         target,
+                        dragon_part.is_some(),
                         knockback,
                         old_movement,
                         events,
@@ -227,6 +310,8 @@ impl ServerWorld {
                             .player_sweep_attack(
                                 connection_id,
                                 target,
+                                dragon_part.map(|(part_id, _, _)| part_id),
+                                primary_target_bounds,
                                 &damage_type,
                                 (base_damage, attack_strength_scale),
                                 registry_tags,
@@ -236,9 +321,12 @@ impl ServerWorld {
                     {
                         return Ok(None);
                     }
-                    let target_entity_id = match target {
-                        MeleeTarget::Stored(entity_id) => entity_id,
-                        MeleeTarget::Session(target_id) => self.levels[target_id].entity_id(),
+                    let target_entity_id = match (dragon_part, target) {
+                        (Some((part_id, _, _)), _) => part_id,
+                        (None, MeleeTarget::Stored(entity_id)) => entity_id,
+                        (None, MeleeTarget::Session(target_id)) => {
+                            self.levels[target_id].entity_id()
+                        }
                     };
                     self.player_attack_visual_effects(
                         connection_id,
@@ -263,6 +351,32 @@ impl ServerWorld {
                             weapon_reference.clone(),
                             events,
                         )?;
+                    } else {
+                        // `Player.itemAttackInteraction` (`Player.java:1099-1101`):
+                        // post-attack weapon enchantments still run on non-living targets
+                        // (such as boats), even if the hit removed the entity.
+                        let damage_types = std::sync::Arc::clone(&self.cold.damage_types);
+                        if let Some(facts) = damage_types
+                            .iter()
+                            .find(|facts| facts.resource_id == damage_type)
+                        {
+                            let attacker = Some(SourceEntity::Session(connection_id));
+                            let source = PlayerHurtSource {
+                                damage_type: facts,
+                                causing: attacker,
+                                direct: attacker,
+                            };
+                            self.do_post_attack_effects_with_item_and_captured_victim_checked(
+                                &dimension,
+                                target,
+                                pre_hit_stored_target.as_ref(),
+                                source,
+                                EquipmentSlot::MainHand,
+                                weapon_reference.clone(),
+                                events,
+                            )
+                            .map_err(bbb_server_types::ServerWorldError::InvalidConfiguration)?;
+                        }
                     }
                     if let Some(old_health) = old_health {
                         if self.levels.player(connection_id).is_some() {
@@ -625,10 +739,32 @@ impl ServerWorld {
         old_movement: Option<Vec3d>,
         events: &mut Vec<WorldEvent>,
     ) {
+        self.player_cause_extra_knockback_with_part(
+            connection_id,
+            dimension,
+            target,
+            false,
+            amount,
+            old_movement,
+            events,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn player_cause_extra_knockback_with_part(
+        &mut self,
+        connection_id: ConnectionId,
+        dimension: &LevelId,
+        target: MeleeTarget,
+        is_dragon_part: bool,
+        amount: f32,
+        old_movement: Option<Vec3d>,
+        events: &mut Vec<WorldEvent>,
+    ) {
         if amount > 0.0 {
             let (sin, cos) = y_rot_sin_cos(self.levels[connection_id].rotation().y_rot);
             match target {
-                MeleeTarget::Stored(entity_id) => {
+                MeleeTarget::Stored(entity_id) if !is_dragon_part => {
                     let entities = &mut self.level_mut_by_id(dimension).entities;
                     if let Some(mut entity) = entities.detach(entity_id) {
                         if entity.living().is_some() {
@@ -644,6 +780,7 @@ impl ServerWorld {
                         entities.attach(entity);
                     }
                 }
+                MeleeTarget::Stored(_) => {}
                 MeleeTarget::Session(target_id) => {
                     self.player_knockback(target_id, f64::from(amount), sin, -cos);
                 }
@@ -680,10 +817,13 @@ impl ServerWorld {
     /// `Player.doSweepAttack` (`Player.java:1148-1171`). Stored bodies are
     /// visited in section order, then sessions; the section slot of a session
     /// among stored bodies is not tracked.
+    #[allow(clippy::too_many_arguments)]
     fn player_sweep_attack(
         &mut self,
         connection_id: ConnectionId,
         target: MeleeTarget,
+        dragon_part_id: Option<i32>,
+        fallback_target_bounds: Option<bbb_server_types::geometry::Aabb>,
         damage_type: &str,
         (base_damage, attack_strength_scale): (f32, f32),
         registry_tags: &EntityRegistryTagView,
@@ -704,13 +844,19 @@ impl ServerWorld {
             .bounding_box()
             .map_or(0.0, |aabb| aabb.max_y - aabb.min_y);
         let entities = &self.level_by_id(&dimension).entities;
-        let target_box = match target {
-            MeleeTarget::Stored(entity_id) => entities.get(entity_id).map(Entity::bounding_box),
-            MeleeTarget::Session(target_id) => self.levels[target_id].bounding_box().ok(),
-        };
+        let target_box = if let Some(part_id) = dragon_part_id {
+            crate::entity::ender_dragon::part_by_id(entities, part_id).map(|(_, _, bounds)| bounds)
+        } else {
+            match target {
+                MeleeTarget::Stored(entity_id) => entities.get(entity_id).map(Entity::bounding_box),
+                MeleeTarget::Session(target_id) => self.levels[target_id].bounding_box().ok(),
+            }
+        }
+        .or(fallback_target_bounds);
         let Some(target_box) = target_box else {
             return Ok(Some(()));
         };
+        let excluded_target = dragon_part_id.map_or(target, MeleeTarget::Stored);
         let area = target_box.inflate(1.0, 0.25, 1.0);
         let mut nearby: Vec<MeleeTarget> = entities
             .ids_in_box_sections(area)
@@ -721,7 +867,7 @@ impl ServerWorld {
                 };
                 entity.living().is_some()
                     && entity.bounding_box().intersects(area)
-                    && MeleeTarget::Stored(id) != target
+                    && MeleeTarget::Stored(id) != excluded_target
                     && !self.player_allied_to_stored(
                         player_uuid,
                         player_team,

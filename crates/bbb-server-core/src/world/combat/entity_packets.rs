@@ -243,29 +243,22 @@ impl ServerWorld {
                                 .player_may_interact_block(connection_id, entity.block_position())
                     }) => {}
             Target::Stored(entity_id) => {
-                let dimension = player.dimension;
-                let set_part = |world: &mut Self, part| {
-                    if let Some(dragon) = world
-                        .level_mut_by_id(&dimension)
-                        .entities
-                        .get_mut(entity_id)
-                    {
-                        crate::entity::ender_dragon::set_hit_part(dragon, part);
-                    }
-                };
-                if let Some((_, part, _)) = dragon_part {
-                    set_part(self, Some(part));
+                if let Some((_, part, bounds)) = dragon_part {
+                    self.player_melee_attack_dragon_part(
+                        connection_id,
+                        entity_id,
+                        (packet.entity_id, part, bounds),
+                        &registry_tags,
+                        events,
+                    )?;
+                } else {
+                    self.player_melee_attack(
+                        connection_id,
+                        MeleeTarget::Stored(entity_id),
+                        &registry_tags,
+                        events,
+                    )?;
                 }
-                let attacked = self.player_melee_attack(
-                    connection_id,
-                    MeleeTarget::Stored(entity_id),
-                    &registry_tags,
-                    events,
-                );
-                if dragon_part.is_some() {
-                    set_part(self, None);
-                }
-                attacked?
             }
             Target::Hanging(entity_id) => {
                 if !self.player_attack_hanging_skip(connection_id, entity_id, &registry_tags)? {

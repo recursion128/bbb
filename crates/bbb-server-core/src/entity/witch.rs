@@ -267,7 +267,7 @@ pub(crate) fn before_ai_step(
     store: &mut EntityStore,
     level: &mut LevelCtx<'_, '_>,
 ) -> bool {
-    if entity.entity_type_id() != VANILLA_ENTITY_TYPE_WITCH_ID || !entity.is_alive() {
+    if entity.entity_type_id() != VANILLA_ENTITY_TYPE_WITCH_ID || !entity.is_alive_with_health() {
         return true;
     }
     let id = entity.id();

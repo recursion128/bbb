@@ -232,7 +232,7 @@ impl SpellGoal {
             .filter(|&id| {
                 targets.store().get(id).is_some_and(|entity| {
                     entity.entity_type_id() == entity_type_id
-                        && entity.is_alive()
+                        && entity.is_alive_with_health()
                         && entity.bounding_box().intersects(search)
                         && entity.position().distance_to_sqr(position) <= 256.0
                 })

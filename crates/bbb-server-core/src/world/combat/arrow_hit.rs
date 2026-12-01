@@ -131,6 +131,11 @@ impl ServerWorld {
                     hit.arrow_entity_id,
                     pickup,
                 );
+            } else if hit.trident {
+                trident_rebound(
+                    &mut self.level_mut_by_id(&dimension).entities,
+                    hit.arrow_entity_id,
+                );
             }
             return Some(());
         }
@@ -216,6 +221,9 @@ impl ServerWorld {
             }
         }
         let store = &mut self.level_mut_by_id(&dimension).entities;
+        if hit.trident {
+            trident_rebound(store, hit.arrow_entity_id);
+        }
         if let Some((resource_id, pitch)) = hit.hit_sound {
             if let Some(arrow) = store
                 .get(hit.arrow_entity_id)
@@ -521,4 +529,21 @@ fn bounce(
         );
     }
     store.remove(arrow_entity_id, crate::entity::RemovalReason::Discarded);
+}
+
+/// `ThrownTrident.onHitEntity` rebound and hit sound (`ThrownTrident.java:146-148`).
+fn trident_rebound(store: &mut crate::entity::store::EntityStore, trident_entity_id: i32) {
+    let _ = store.with_entity_mut(trident_entity_id, |trident, store| {
+        crate::entity::abstract_arrow::reverse(trident, store);
+        trident.set_delta_movement(trident.delta_movement().multiply(0.02, 0.2, 0.02));
+        if !trident.is_silent() {
+            store.play_entity_sound(PendingEntitySound {
+                position: trident.position(),
+                resource_id: "minecraft:item.trident.hit".to_owned(),
+                source: bbb_protocol::packets::SoundSource::Neutral,
+                volume: 1.0,
+                pitch: 1.0,
+            });
+        }
+    });
 }

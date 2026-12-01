@@ -336,24 +336,41 @@ fn part_box(state: &EnderDragonState, part: DragonPart) -> Aabb {
     state.part(part).bounding_box()
 }
 
+/// Outcome of `EnderDragon.hurt` before `reallyHurt` (`EnderDragon.java:444-476`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum DragonHurt {
+    Refused,
+    AcceptedNoDamage,
+    Damage(f32),
+}
+
 /// `EnderDragon.hurt(level, part, source, damage)` (`EnderDragon.java:444-476`)
-/// up to `reallyHurt`: `None` refuses the hurt.
+/// up to `reallyHurt`.
 pub(crate) fn hurt_damage(
     entity: &mut Entity,
     damage: f32,
     reaches_dragon: bool,
     direct_is_arrow_or_wind_charge: bool,
-) -> Option<f32> {
-    let state = state_mut(entity)?;
+) -> DragonHurt {
+    let Some(state) = state_mut(entity) else {
+        return DragonHurt::Refused;
+    };
     let part = state.hit_part.take().unwrap_or(DragonPart::Body);
     if state.phase == DragonPhase::Dying {
-        return None;
+        return DragonHurt::Refused;
     }
     let mut damage = state.phase.on_hurt(damage, direct_is_arrow_or_wind_charge);
     if part != DragonPart::Head {
         damage = damage / 4.0 + damage.min(1.0);
     }
-    (damage >= 0.01 && reaches_dragon).then_some(damage)
+    if damage < 0.01 {
+        return DragonHurt::Refused;
+    }
+    if reaches_dragon {
+        DragonHurt::Damage(damage)
+    } else {
+        DragonHurt::AcceptedNoDamage
+    }
 }
 
 /// The rest of `EnderDragon.hurt` after `reallyHurt` (`EnderDragon.java:461-473`).

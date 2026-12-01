@@ -174,7 +174,29 @@ impl ServerWorld {
         weapon_reference: Option<super::EquipmentReference>,
         events: &mut Vec<WorldEvent>,
     ) -> Result<(), String> {
-        if !self.post_attack_victim_exists(dimension, victim) {
+        self.do_post_attack_effects_with_item_and_captured_victim_checked(
+            dimension,
+            victim,
+            None,
+            source,
+            weapon_slot,
+            weapon_reference,
+            events,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn do_post_attack_effects_with_item_and_captured_victim_checked(
+        &mut self,
+        dimension: &LevelId,
+        victim: MeleeTarget,
+        captured_victim: Option<&crate::entity::Entity>,
+        source: PlayerHurtSource<'_>,
+        weapon_slot: EquipmentSlot,
+        weapon_reference: Option<super::EquipmentReference>,
+        events: &mut Vec<WorldEvent>,
+    ) -> Result<(), String> {
+        if captured_victim.is_none() && !self.post_attack_victim_exists(dimension, victim) {
             return Ok(());
         }
         let Some(attacker) = source.causing else {
@@ -247,6 +269,7 @@ impl ServerWorld {
                 EnchantmentTarget::Attacker,
                 &mut item,
                 victim,
+                captured_victim,
                 source,
                 events,
             )?;
@@ -287,6 +310,7 @@ impl ServerWorld {
                         EnchantmentTarget::Victim,
                         &mut item,
                         victim,
+                        None,
                         source,
                         events,
                     )?;
@@ -354,6 +378,7 @@ impl ServerWorld {
                 EnchantmentTarget::Attacker,
                 &mut item,
                 victim,
+                None,
                 source,
                 events,
             )?;
@@ -521,6 +546,7 @@ impl ServerWorld {
         for_target: EnchantmentTarget,
         item: &mut EnchantedItem,
         victim: MeleeTarget,
+        captured_victim: Option<&crate::entity::Entity>,
         source: PlayerHurtSource<'_>,
         events: &mut Vec<WorldEvent>,
     ) -> Result<(), String> {
@@ -532,16 +558,17 @@ impl ServerWorld {
             .as_ref()
             .map_err(Clone::clone)?;
         for entry in entries.iter().filter(|entry| entry.enchanted == for_target) {
-            if !self.post_attack_victim_exists(dimension, victim) {
+            if captured_victim.is_none() && !self.post_attack_victim_exists(dimension, victim) {
                 return Ok(());
             }
             let matched = match &entry.requirements {
                 None => Ok(true),
-                Some(condition) => self.enchanted_damage_condition(
+                Some(condition) => self.enchanted_damage_condition_with_victim(
                     dimension,
                     enchantment_id,
                     level,
                     victim,
+                    captured_victim,
                     &source.enchanted(),
                     condition,
                 ),
@@ -566,12 +593,24 @@ impl ServerWorld {
             let Some(target) = target else {
                 continue;
             };
-            let Some(target_position) = self.entity_position(dimension, target) else {
+            let Some(target_position) = self.entity_position(dimension, target).or_else(|| {
+                match target {
+                    SourceEntity::Stored(id) => captured_victim
+                        .filter(|entity| entity.id() == id)
+                        .map(crate::entity::Entity::position),
+                    SourceEntity::Session(_) => None,
+                }
+            }) else {
                 continue;
             };
             // An effect that removes the target still lets later effects read it.
             let captured = match target {
-                SourceEntity::Stored(id) => self.level_by_id(dimension).entities.get(id).cloned(),
+                SourceEntity::Stored(id) => self
+                    .level_by_id(dimension)
+                    .entities
+                    .get(id)
+                    .cloned()
+                    .or_else(|| captured_victim.filter(|entity| entity.id() == id).cloned()),
                 SourceEntity::Session(_) => None,
             };
             self.apply_entity_effect(

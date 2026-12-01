@@ -840,7 +840,31 @@ pub(crate) fn hurt_server_with_runtime(
             "minecraft:bypasses_invulnerability",
             &source.damage_type.resource_id,
         );
-        if wither_refuses_hurt(
+        let is_fire = membership(
+            "minecraft:damage_type",
+            "minecraft:is_fire",
+            &source.damage_type.resource_id,
+        );
+        let is_fall = membership(
+            "minecraft:damage_type",
+            "minecraft:is_fall",
+            &source.damage_type.resource_id,
+        );
+        let creative = matches!(
+            source.causing_entity,
+            Some(StoredDamageCausingEntity::Player {
+                instabuild: true,
+                ..
+            })
+        );
+        if living::is_invulnerable_to_with_tags(
+            entity,
+            creative,
+            rules.fall_damage_immune,
+            bypasses_invulnerability,
+            is_fire,
+            is_fall,
+        ) || wither_refuses_hurt(
             entity,
             store,
             source,
@@ -849,6 +873,11 @@ pub(crate) fn hurt_server_with_runtime(
             &mut membership,
         ) {
             return refused();
+        }
+        // `WitherBoss.hurtServer` (`WitherBoss.java:476-484`): advance retaliation
+        // counters before `LivingEntity.hurtServer` evaluates the shared cooldown.
+        if let Some(runtime) = store.mob_ai_mut(entity.id()) {
+            runtime.accept_wither_hurt();
         }
     }
     crate::entity::panda::before_hurt(entity);
@@ -860,11 +889,6 @@ pub(crate) fn hurt_server_with_runtime(
         rules,
         DamageCauser::resolve(source.causing_entity, |id| store.get(id)),
     );
-    if is_wither && effects.outcome.succeeded {
-        if let Some(runtime) = store.mob_ai_mut(entity.id()) {
-            runtime.accept_wither_hurt();
-        }
-    }
     crate::entity::living::mob_effects::on_mob_hurt(entity, store, effects.outcome.succeeded);
     crate::entity::witch::remember_damage(
         entity,
@@ -1120,17 +1144,22 @@ pub(crate) fn hurt_live_entity(
                 runtime.notify_silverfish_hurt(level.game_time());
             }
         }
-        if is_wither
-            && wither_refuses_hurt(
+        if is_wither {
+            if wither_refuses_hurt(
                 entity,
                 store,
                 source,
                 direct_resource_id,
                 tags.bypasses_invulnerability,
                 &mut membership,
-            )
-        {
-            return refused();
+            ) {
+                return refused();
+            }
+            // `WitherBoss.hurtServer` (`WitherBoss.java:476-484`): advance
+            // retaliation counters before `LivingEntity.hurtServer` runs.
+            if let Some(runtime) = store.mob_ai_mut(entity.id()) {
+                runtime.accept_wither_hurt();
+            }
         }
         let dragon_damage = if dragon_health.is_some() {
             let reaches = matches!(
@@ -1153,8 +1182,16 @@ pub(crate) fn hurt_live_entity(
                 }
             }
             match crate::entity::ender_dragon::hurt_damage(entity, damage, reaches, arrow) {
-                Some(damage) => Some(damage),
-                None => return refused(),
+                crate::entity::ender_dragon::DragonHurt::Damage(damage) => Some(damage),
+                crate::entity::ender_dragon::DragonHurt::AcceptedNoDamage => {
+                    let mut effects = refused();
+                    effects.outcome = StoredEntityHurtOutcome {
+                        applied: true,
+                        succeeded: true,
+                    };
+                    return effects;
+                }
+                crate::entity::ender_dragon::DragonHurt::Refused => return refused(),
             }
         } else {
             None
@@ -1246,11 +1283,6 @@ pub(crate) fn hurt_live_entity(
         crate::entity::ender_dragon::after_hurt(entity, store, health_before);
     }
     if effects.outcome.succeeded {
-        if is_wither {
-            if let Some(runtime) = store.mob_ai_mut(entity.id()) {
-                runtime.accept_wither_hurt();
-            }
-        }
         let retreat_attacker = source
             .causing_entity
             .filter(|_| causer.living)

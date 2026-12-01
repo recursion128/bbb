@@ -522,6 +522,35 @@ impl ServerWorld {
             events,
         )?;
         if hurt_accepted {
+            // `Slime.dealDamage` (`Slime.java:234-240`): play the attack sound only when the hit lands.
+            if hurt.damage_type == crate::entity::ai::MOB_ATTACK_DAMAGE_TYPE {
+                if let Some(PendingHurtEntity::Stored { entity_id }) = hurt.direct {
+                    let store = &mut self.level_mut_by_id(dimension).entities;
+                    if let Some((position, silent)) = store
+                        .get(entity_id)
+                        .filter(|entity| {
+                            matches!(
+                                entity.entity_type_id(),
+                                bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_SLIME_ID
+                                    | bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_MAGMA_CUBE_ID
+                            )
+                        })
+                        .map(|entity| (entity.position(), entity.is_silent()))
+                    {
+                        if !silent {
+                            let random = store.random();
+                            let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+                            store.play_entity_sound(crate::entity::store::PendingEntitySound {
+                                position,
+                                resource_id: "minecraft:entity.slime.attack".to_owned(),
+                                source: bbb_protocol::packets::SoundSource::Hostile,
+                                volume: 1.0,
+                                pitch,
+                            });
+                        }
+                    }
+                }
+            }
             match hurt.impulse {
                 Some(PendingHitImpulse::Knockback { power, xd, zd }) => {
                     self.player_knockback(connection_id, power, xd, zd);

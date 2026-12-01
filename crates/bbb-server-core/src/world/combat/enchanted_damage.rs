@@ -47,7 +47,7 @@ impl ServerWorld {
         if !enchantments.iter().any(|(id, _)| table.contains_key(id)) {
             return Ok(amount);
         }
-        self.with_damage_context(dimension, victim, source, |random, matches| {
+        self.with_damage_context(dimension, victim, None, source, |random, matches| {
             enchantments_value(&table, enchantments, value, amount, random, matches)
         })
     }
@@ -65,31 +65,38 @@ impl ServerWorld {
         if !declares_immunity(&table, enchantments) {
             return Ok(false);
         }
-        self.with_damage_context(dimension, victim, source, |_random, matches| {
+        self.with_damage_context(dimension, victim, None, source, |_random, matches| {
             enchantments_immune(&table, enchantments, matches)
         })
     }
 
     /// `TargetedConditionalEffect.matches` (`TargetedConditionalEffect.java:41-43`)
     /// for one entry of `(enchantment, level)`.
-    pub(super) fn enchanted_damage_condition(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enchanted_damage_condition_with_victim(
         &mut self,
         dimension: &LevelId,
         enchantment_id: &str,
         level: i32,
         victim: MeleeTarget,
+        captured_victim: Option<&crate::entity::Entity>,
         source: &EnchantedDamageSource<'_>,
         condition: &LootCondition,
     ) -> Result<bool, String> {
-        self.with_damage_context(dimension, victim, source, |_random, matches| {
-            matches(enchantment_id, level, condition)
-        })
+        self.with_damage_context(
+            dimension,
+            victim,
+            captured_victim,
+            source,
+            |_random, matches| matches(enchantment_id, level, condition),
+        )
     }
 
     fn with_damage_context<R>(
         &mut self,
         dimension: &LevelId,
         victim: MeleeTarget,
+        captured_victim: Option<&crate::entity::Entity>,
         source: &EnchantedDamageSource<'_>,
         body: impl FnOnce(
             &GameRandom,
@@ -205,6 +212,7 @@ impl ServerWorld {
                 (MeleeTarget::Stored(victim_id), None) => match entities
                     .get(victim_id)
                     .or_else(|| crate::entity::ender_dragon::part_entity(entities, victim_id))
+                    .or_else(|| captured_victim.filter(|entity| entity.id() == victim_id))
                 {
                     Some(entity) => evaluate(LootEntity::Stored(StoredLootEntity {
                         entity,

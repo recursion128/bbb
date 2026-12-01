@@ -132,7 +132,9 @@ impl Entity {
                 ),
             );
         }
-        self.is_alive() && self.is_pickable() && !matches!(self.data(), EntityData::Interaction(_))
+        self.is_alive_with_health()
+            && self.is_pickable()
+            && !matches!(self.data(), EntityData::Interaction(_))
     }
 
     pub(crate) fn can_be_hit_by_projectile_in_level(&self, level: &LevelCtx<'_, '_>) -> bool {
@@ -143,7 +145,9 @@ impl Entity {
                 self.data().entity_resource_id(),
             ));
         }
-        self.is_alive() && self.is_pickable() && !matches!(self.data(), EntityData::Interaction(_))
+        self.is_alive_with_health()
+            && self.is_pickable()
+            && !matches!(self.data(), EntityData::Interaction(_))
     }
 
     fn projectile_pickable_for_membership(&self, membership: bool) -> bool {

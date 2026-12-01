@@ -257,19 +257,6 @@ pub(crate) fn player_touch(
         post_attack: true,
         impulse: None,
     });
-    if player.dead_or_dying || player.spectator || player.invulnerable || slime.is_silent() {
-        return;
-    }
-    let position = slime.position();
-    let random = store.random();
-    let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-    store.play_entity_sound(PendingEntitySound {
-        position,
-        resource_id: "minecraft:entity.slime.attack".to_owned(),
-        source: SoundSource::Hostile,
-        volume: 1.0,
-        pitch,
-    });
 }
 
 /// `Slime.push` over `dealDamage` (`Slime.java:220-242`): a damaging slime

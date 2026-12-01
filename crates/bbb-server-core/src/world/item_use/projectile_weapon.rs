@@ -37,8 +37,12 @@ pub(super) struct VolleyShape {
     pub(super) crit: bool,
 }
 
-fn supported(stack: &RuntimeItemStack, crossbow_held: bool) -> bool {
-    is_arrow(stack) || (crossbow_held && is_firework(stack))
+fn supported(
+    stack: &RuntimeItemStack,
+    crossbow_held: bool,
+    tags: &crate::registry_tags::RegistryTagSnapshot,
+) -> bool {
+    is_arrow(stack, tags) || (crossbow_held && is_firework(stack))
 }
 
 impl ServerWorld {
@@ -47,9 +51,13 @@ impl ServerWorld {
         connection_id: ConnectionId,
         crossbow: bool,
     ) -> Option<ProjectileSlot> {
+        let tags = self.player_registry_tags(connection_id);
+        let tags = tags
+            .as_deref()
+            .unwrap_or_else(|| crate::registry_tags::RegistryTagSnapshot::builtin());
         let player = self.levels.player(connection_id)?;
         for hand in [InteractionHand::OffHand, InteractionHand::MainHand] {
-            if supported(runtime_item_in_hand(player, hand), crossbow) {
+            if supported(runtime_item_in_hand(player, hand), crossbow, tags) {
                 return Some(ProjectileSlot::Hand(hand));
             }
         }
@@ -57,7 +65,7 @@ impl ServerWorld {
             .inventory
             .inventory_slots()
             .iter()
-            .position(|stack| supported(stack, false))
+            .position(|stack| supported(stack, false, tags))
         {
             return Some(ProjectileSlot::Inventory(index));
         }

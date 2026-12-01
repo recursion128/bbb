@@ -144,7 +144,7 @@ fn return_owner(
         },
         width: bounds.max_x - bounds.min_x,
         player: false,
-        acceptable: entity.is_alive(),
+        acceptable: entity.is_alive_with_health(),
     })
 }
 

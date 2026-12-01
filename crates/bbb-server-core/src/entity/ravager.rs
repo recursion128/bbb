@@ -248,7 +248,7 @@ fn roar(entity: &mut Entity, store: &mut EntityStore, level: &mut LevelCtx<'_, '
         };
         let target_type = target.entity_type_id();
         let selected = target.living().is_some()
-            && target.is_alive()
+            && target.is_alive_with_health()
             && target.bounding_box().intersects(reach)
             && target_type != VANILLA_ENTITY_TYPE_RAVAGER_ID
             && (griefing || target_type != VANILLA_ENTITY_TYPE_ARMOR_STAND_ID);

@@ -373,7 +373,7 @@ pub(crate) fn after_ai_step(entity: &mut Entity, level: &mut LevelCtx<'_, '_>) -
     let Some(state) = state else {
         return true;
     };
-    if !entity.is_alive()
+    if !entity.is_alive_with_health()
         || !state.laying_egg
         || state.lay_egg_counter < 1
         || state.lay_egg_counter % 5 != 0
