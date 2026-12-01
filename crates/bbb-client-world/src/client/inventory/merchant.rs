@@ -89,6 +89,100 @@ pub(super) fn apply_merchant_selected_offer_payment_autofill(
     }
 }
 
+/// Mirrors Vanilla `MerchantContainer.updateSellItem` (`MerchantContainer.java:88-124`)
+/// and `MerchantOffers.getRecipeFor` (`MerchantOffers.java:34-48`).
+pub(super) fn update_merchant_result_slot(
+    inventory: &mut InventoryState,
+    container_id: i32,
+    profiles: &ItemProfiles,
+) {
+    let Some(container) = inventory.open_container.as_ref() else {
+        return;
+    };
+    if container.container_id != container_id {
+        return;
+    }
+    let Some(offers) = container.merchant_offers.as_ref() else {
+        return;
+    };
+    let slot_0 = inventory
+        .container_slot(container, MERCHANT_PAYMENT_SLOT_1)
+        .map(|row| row.item.clone())
+        .unwrap_or_else(ProtocolItemStackSummary::empty);
+    let slot_1 = inventory
+        .container_slot(container, MERCHANT_PAYMENT_SLOT_2)
+        .map(|row| row.item.clone())
+        .unwrap_or_else(ProtocolItemStackSummary::empty);
+    let (buy_a, buy_b) = if item_stack_is_empty(&slot_0) {
+        (slot_1, ProtocolItemStackSummary::empty())
+    } else {
+        (slot_0, slot_1)
+    };
+    let result = if item_stack_is_empty(&buy_a) {
+        ProtocolItemStackSummary::empty()
+    } else if offers.offers.is_empty() {
+        return;
+    } else {
+        let selection_hint = offers.local_selected_offer_index;
+        let find_recipe = |first: &ProtocolItemStackSummary, second: &ProtocolItemStackSummary| {
+            merchant_recipe_for(&offers.offers, first, second, selection_hint, profiles)
+        };
+        let mut matched = find_recipe(&buy_a, &buy_b);
+        if matched.is_none_or(merchant_offer_is_out_of_stock) {
+            matched = find_recipe(&buy_b, &buy_a);
+        }
+        match matched {
+            Some(offer) if !merchant_offer_is_out_of_stock(offer) => offer.sell.clone(),
+            _ => ProtocolItemStackSummary::empty(),
+        }
+    };
+    if let Some((item, selection)) = inventory.menu_slot_mut(container_id, MERCHANT_RESULT_SLOT) {
+        *item = result;
+        *selection = normalize_local_selected_bundle_item_index(*selection, item);
+    }
+}
+
+fn merchant_recipe_for<'a>(
+    offers: &'a [MerchantOfferState],
+    buy_a: &ProtocolItemStackSummary,
+    buy_b: &ProtocolItemStackSummary,
+    selection_hint: i32,
+    profiles: &ItemProfiles,
+) -> Option<&'a MerchantOfferState> {
+    if selection_hint > 0 {
+        if let Ok(index) = usize::try_from(selection_hint) {
+            if let Some(offer) = offers.get(index) {
+                return merchant_offer_satisfied_by(offer, buy_a, buy_b, profiles).then_some(offer);
+            }
+        }
+    }
+    offers
+        .iter()
+        .find(|offer| merchant_offer_satisfied_by(offer, buy_a, buy_b, profiles))
+}
+
+fn merchant_offer_satisfied_by(
+    offer: &MerchantOfferState,
+    buy_a: &ProtocolItemStackSummary,
+    buy_b: &ProtocolItemStackSummary,
+    profiles: &ItemProfiles,
+) -> bool {
+    let Some(cost_a_count) = merchant_modified_cost_a_count(offer, profiles) else {
+        return false;
+    };
+    if !merchant_payment_slot_satisfies_cost(buy_a, &offer.buy_a, cost_a_count, profiles) {
+        return false;
+    }
+    match &offer.buy_b {
+        Some(cost_b) => merchant_payment_slot_satisfies_cost(buy_b, cost_b, cost_b.count, profiles),
+        None => item_stack_is_empty(buy_b),
+    }
+}
+
+fn merchant_offer_is_out_of_stock(offer: &MerchantOfferState) -> bool {
+    offer.is_out_of_stock || offer.uses >= offer.max_uses
+}
+
 fn merchant_costs_support_local_payment_autofill(
     buy_a: &ProtocolItemCostSummary,
     buy_b: Option<&ProtocolItemCostSummary>,
@@ -629,4 +723,119 @@ fn merchant_modified_cost_a_count(
     let max_stack_size = profiles.item_max_stack_size_for_protocol_id(cost.item_id);
     let modified_count = i64::from(cost.count) + demand_diff + i64::from(offer.special_price_diff);
     Some(modified_count.clamp(1, i64::from(max_stack_size)) as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bbb_protocol::menu_types::VANILLA_MENU_TYPE_MERCHANT_ID;
+    use bbb_protocol::packets::{
+        ContainerSetContent as ProtocolContainerSetContent,
+        ItemCostSummary as ProtocolItemCostSummary, MerchantOffer as ProtocolMerchantOffer,
+        OpenScreen as ProtocolOpenScreen,
+    };
+
+    fn stack(item_id: i32, count: i32) -> ProtocolItemStackSummary {
+        ProtocolItemStackSummary {
+            item_id: Some(item_id),
+            count,
+            component_patch: Default::default(),
+        }
+    }
+
+    fn cost(item_id: i32, count: i32) -> ProtocolItemCostSummary {
+        ProtocolItemCostSummary {
+            item_id,
+            count,
+            component_predicate: Default::default(),
+        }
+    }
+
+    #[test]
+    fn switching_merchant_offer_recomputes_predicted_result_slot() {
+        let mut store = WorldStore::new();
+        store.apply_open_screen(ProtocolOpenScreen {
+            container_id: 7,
+            menu_type_id: VANILLA_MENU_TYPE_MERCHANT_ID,
+            title: bbb_protocol::RichTextComponent::plain("Merchant"),
+        });
+        let mut items = vec![ProtocolItemStackSummary::empty(); MERCHANT_TOTAL_SLOT_COUNT as usize];
+        items[MERCHANT_PAYMENT_SLOT_1 as usize] = stack(42, 4);
+        items[MERCHANT_RESULT_SLOT as usize] = stack(90, 1);
+        items[MERCHANT_PLAYER_MAIN_START as usize] = stack(43, 2);
+        store.apply_container_set_content(ProtocolContainerSetContent {
+            container_id: 7,
+            state_id: 1,
+            items,
+            carried_item: ProtocolItemStackSummary::empty(),
+        });
+        assert!(store.apply_merchant_offers(ProtocolMerchantOffers {
+            container_id: 7,
+            offers: vec![
+                ProtocolMerchantOffer {
+                    buy_a: cost(42, 2),
+                    sell: stack(90, 1),
+                    buy_b: None,
+                    is_out_of_stock: false,
+                    uses: 0,
+                    max_uses: 10,
+                    xp: 1,
+                    special_price_diff: 0,
+                    price_multiplier: 0.0,
+                    demand: 0,
+                },
+                ProtocolMerchantOffer {
+                    buy_a: cost(43, 2),
+                    sell: stack(91, 3),
+                    buy_b: None,
+                    is_out_of_stock: false,
+                    uses: 0,
+                    max_uses: 10,
+                    xp: 1,
+                    special_price_diff: 0,
+                    price_multiplier: 0.0,
+                    demand: 0,
+                },
+                ProtocolMerchantOffer {
+                    buy_a: cost(44, 5),
+                    sell: stack(92, 1),
+                    buy_b: None,
+                    is_out_of_stock: false,
+                    uses: 0,
+                    max_uses: 10,
+                    xp: 1,
+                    special_price_diff: 0,
+                    price_multiplier: 0.0,
+                    demand: 0,
+                },
+            ],
+            villager_level: 1,
+            villager_xp: 0,
+            show_progress: true,
+            can_restock: false,
+        }));
+
+        // Switch to offer 1 (player has item 43 x2): result updates to item 91 x3.
+        assert!(store.set_local_merchant_selected_offer(1));
+        let container = store.inventory().open_container.as_ref().unwrap();
+        assert_eq!(
+            store
+                .inventory()
+                .container_slot(container, MERCHANT_RESULT_SLOT)
+                .unwrap()
+                .item,
+            &stack(91, 3)
+        );
+
+        // Switch to offer 2 (player lacks item 44): result clears to empty instead of keeping 91.
+        assert!(store.set_local_merchant_selected_offer(2));
+        let container = store.inventory().open_container.as_ref().unwrap();
+        assert!(item_stack_is_empty(
+            store
+                .inventory()
+                .container_slot(container, MERCHANT_RESULT_SLOT)
+                .unwrap()
+                .item
+        ));
+    }
 }

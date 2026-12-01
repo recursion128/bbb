@@ -3,11 +3,13 @@ use bbb_client_net::NetCommand;
 use bbb_client_world::WorldStore;
 #[cfg(test)]
 use bbb_protocol::packets::SelectBundleItem;
-use bbb_protocol::packets::{ContainerInput, DataComponentPatchSummary};
+use bbb_protocol::packets::{ContainerInput, DataComponentPatchSummary, ItemStackSummary};
 use tokio::sync::mpsc;
 use winit::event::MouseScrollDelta;
 
 use super::{commands::queue_select_bundle_item_command, ClientInputState};
+
+const BUNDLES_ITEM_TAG: &str = "minecraft:bundles";
 
 pub(crate) fn select_bundle_item(
     counters: &mut NetCounters,
@@ -49,6 +51,9 @@ pub(crate) fn handle_bundle_slot_hover_end(
     net_commands: &Option<mpsc::Sender<NetCommand>>,
     slot_id: i32,
 ) -> bool {
+    if !bundle_slot_matches_tag(world, slot_id) {
+        return false;
+    }
     select_bundle_item(counters, world, net_commands, slot_id, -1)
 }
 
@@ -60,6 +65,9 @@ pub(crate) fn handle_bundle_slot_click(
     input: ContainerInput,
 ) -> bool {
     if !matches!(input, ContainerInput::QuickMove | ContainerInput::Swap) {
+        return false;
+    }
+    if !bundle_slot_matches_tag(world, slot_id) {
         return false;
     }
     select_bundle_item(counters, world, net_commands, slot_id, -1)
@@ -98,7 +106,23 @@ fn bundle_slot_shown_item_count(world: &WorldStore, slot_id: i32) -> Option<usiz
     bundle_slot_selection(world, slot_id).map(|(_, shown_item_count)| shown_item_count)
 }
 
+fn bundle_slot_matches_tag(world: &WorldStore, slot_id: i32) -> bool {
+    bundle_slot_item_and_selection(world, slot_id)
+        .is_some_and(|(item, _)| item_matches_bundles_tag(world, item))
+}
+
 fn bundle_slot_selection(world: &WorldStore, slot_id: i32) -> Option<(i32, usize)> {
+    let (item, selected_item_index) = bundle_slot_item_and_selection(world, slot_id)?;
+    if !item_matches_bundles_tag(world, item) {
+        return None;
+    }
+    bundle_item_selection(&item.component_patch, selected_item_index)
+}
+
+fn bundle_slot_item_and_selection(
+    world: &WorldStore,
+    slot_id: i32,
+) -> Option<(&ItemStackSummary, i32)> {
     if let Some(container) = world.inventory().open_container.as_ref().or_else(|| {
         world
             .local_inventory_is_open()
@@ -106,17 +130,27 @@ fn bundle_slot_selection(world: &WorldStore, slot_id: i32) -> Option<(i32, usize
     }) {
         let slot_id = i16::try_from(slot_id).ok()?;
         let slot = world.inventory().container_slot(container, slot_id)?;
-        return bundle_item_selection(
-            &slot.item.component_patch,
-            slot.local_selected_bundle_item_index,
-        );
+        return Some((slot.item, slot.local_selected_bundle_item_index));
     }
 
     let slot = world.inventory().player_slot(slot_id)?;
-    bundle_item_selection(
-        &slot.item.component_patch,
-        slot.local_selected_bundle_item_index,
-    )
+    Some((&slot.item, slot.local_selected_bundle_item_index))
+}
+
+/// Mirrors Vanilla `BundleMouseActions.matches` (`BundleMouseActions.java:24-26`):
+/// consult the synchronized `#minecraft:bundles` item tag once item tags are present.
+fn item_matches_bundles_tag(world: &WorldStore, item: &ItemStackSummary) -> bool {
+    if item.count <= 0 {
+        return false;
+    }
+    let Some(item_id) = item.item_id else {
+        return false;
+    };
+    if world.registry_tags("minecraft:item").is_some() {
+        world.registry_holder_is_in_tag("minecraft:item", BUNDLES_ITEM_TAG, item_id)
+    } else {
+        item.component_patch.explicit_bundle_contents().is_some()
+    }
 }
 
 fn bundle_item_selection(
@@ -640,6 +674,74 @@ mod tests {
 
         assert_eq!(counters.select_bundle_item_commands_queued, 0);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn bundle_mouse_actions_respect_live_bundles_item_tag() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let commands = Some(tx);
+        let mut input = ClientInputState::new(true);
+        let mut world = WorldStore::new();
+        world.apply_set_player_inventory(SetPlayerInventory {
+            slot: 4,
+            item: bundle_stack(42, 1, 3),
+        });
+        world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:item".to_string(),
+                tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:bundles".to_string(),
+                    entries: vec![99],
+                }],
+            }],
+        });
+        let mut counters = NetCounters::default();
+
+        // Removed from `#minecraft:bundles`: scroll, hover-end, and click must not fire.
+        assert!(!handle_bundle_slot_mouse_scroll(
+            &mut input,
+            &mut world,
+            &mut counters,
+            &commands,
+            4,
+            MouseScrollDelta::LineDelta(0.0, 1.0),
+        ));
+        assert!(!handle_bundle_slot_hover_end(
+            &mut world,
+            &mut counters,
+            &commands,
+            4,
+        ));
+        assert!(!handle_bundle_slot_click(
+            &mut world,
+            &mut counters,
+            &commands,
+            4,
+            ContainerInput::QuickMove,
+        ));
+        assert_eq!(counters.select_bundle_item_commands_queued, 0);
+        assert!(rx.try_recv().is_err());
+
+        // Restored to `#minecraft:bundles`: scrolling now selects and queues a packet.
+        world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+            registries: vec![bbb_protocol::packets::RegistryTags {
+                registry: "minecraft:item".to_string(),
+                tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                    tag: "minecraft:bundles".to_string(),
+                    entries: vec![42],
+                }],
+            }],
+        });
+        assert!(handle_bundle_slot_mouse_scroll(
+            &mut input,
+            &mut world,
+            &mut counters,
+            &commands,
+            4,
+            MouseScrollDelta::LineDelta(0.0, -1.0),
+        ));
+        assert_eq!(player_slot_selection(&world, 4), Some(0));
+        assert_eq!(counters.select_bundle_item_commands_queued, 1);
     }
 
     fn item_stack(item_id: i32, count: i32) -> ItemStackSummary {

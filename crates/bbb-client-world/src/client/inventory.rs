@@ -112,7 +112,7 @@ use self::{
     merchant::{
         apply_merchant_menu_quick_move_to_slots, apply_merchant_result_to_slots,
         apply_merchant_selected_offer_payment_autofill, merchant_increment_selected_offer_use,
-        merchant_max_scroll_offset, merchant_selected_offer_index,
+        merchant_max_scroll_offset, merchant_selected_offer_index, update_merchant_result_slot,
     },
     smithing::{
         apply_smithing_menu_quick_move_to_slots, apply_smithing_result_to_slots,
@@ -922,13 +922,6 @@ impl InventoryState {
         let container_id = container.container_id;
         let buy_a = offer.buy_a.clone();
         let buy_b = offer.buy_b.clone();
-        apply_merchant_selected_offer_payment_autofill(
-            self,
-            container_id,
-            &buy_a,
-            buy_b.as_ref(),
-            ctx.items,
-        );
         self.open_container
             .as_mut()
             .unwrap()
@@ -936,6 +929,14 @@ impl InventoryState {
             .as_mut()
             .unwrap()
             .local_selected_offer_index = index;
+        apply_merchant_selected_offer_payment_autofill(
+            self,
+            container_id,
+            &buy_a,
+            buy_b.as_ref(),
+            ctx.items,
+        );
+        update_merchant_result_slot(self, container_id, ctx.items);
         true
     }
 

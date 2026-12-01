@@ -82,7 +82,7 @@ impl WorldStore {
 
     pub fn local_destroy_block_is_immediate(&self, pos: BlockPos) -> bool {
         self.local_destroy_progress_per_tick(pos)
-            .is_some_and(|progress| progress >= LOCAL_DESTROY_PROGRESS_SCALE)
+            .is_some_and(|progress| progress >= 1.0)
     }
 
     pub fn local_destroy_block_gamemaster_gate_allows(&self, pos: BlockPos) -> bool {
@@ -97,7 +97,7 @@ impl WorldStore {
     pub fn advance_local_destroying_block_tick(&mut self) -> Option<LocalDestroyBlockFinished> {
         let pos = self.local_player.interaction.destroying_block?;
         let progress_delta = match self.local_destroy_progress_per_tick(pos) {
-            Some(progress_delta) if progress_delta > 0 => progress_delta,
+            Some(progress_delta) if progress_delta > 0.0 => progress_delta,
             Some(_) => return None,
             None => {
                 self.take_local_destroying_block();
@@ -105,25 +105,23 @@ impl WorldStore {
             }
         };
 
-        let progress = {
+        // Vanilla `MultiPlayerGameMode.continueDestroyBlock` (`MultiPlayerGameMode.java:251,268-270`).
+        let next_progress = {
             let interaction = &mut self.local_player.interaction;
-            interaction.destroying_block_progress = interaction
-                .destroying_block_progress
-                .saturating_add(progress_delta);
+            let next = local_destroy_progress_value(interaction.destroying_block_progress)
+                + progress_delta;
+            interaction.destroying_block_progress = next.to_bits();
             interaction.destroying_block_ticks =
                 interaction.destroying_block_ticks.saturating_add(1);
-            interaction
-                .destroying_block_progress
-                .min(LOCAL_DESTROY_PROGRESS_SCALE)
+            next
         };
-        self.tutorial_on_destroy_block(
-            pos,
-            i32::try_from(progress).expect("destroy progress scale fits i32"),
-        );
+        let tutorial_progress = (next_progress.clamp(0.0, 1.0)
+            * (LOCAL_DESTROY_PROGRESS_SCALE as f32))
+            .round() as i32;
+        self.tutorial_on_destroy_block(pos, tutorial_progress);
         let interaction = &mut self.local_player.interaction;
-        if interaction.destroying_block_progress < LOCAL_DESTROY_PROGRESS_SCALE {
-            interaction.destroying_block_stage =
-                local_destroy_stage(interaction.destroying_block_progress);
+        if next_progress < 1.0 {
+            interaction.destroying_block_stage = local_destroy_stage(next_progress);
             return None;
         }
 
@@ -156,17 +154,15 @@ impl WorldStore {
         };
         self.local_destroy_progress_per_tick(pos)
             .is_some_and(|progress| {
-                progress > 0
-                    && self
-                        .local_player
-                        .interaction
-                        .destroying_block_progress
-                        .saturating_add(progress)
-                        >= LOCAL_DESTROY_PROGRESS_SCALE
+                progress > 0.0
+                    && local_destroy_progress_value(
+                        self.local_player.interaction.destroying_block_progress,
+                    ) + progress
+                        >= 1.0
             })
     }
 
-    fn local_destroy_progress_per_tick(&self, pos: BlockPos) -> Option<u32> {
+    fn local_destroy_progress_per_tick(&self, pos: BlockPos) -> Option<f32> {
         let block_state_id = self.block_state_id_at(pos)?;
         let (block_type_id, requires_correct_tool, destroy_speed, block_resource_id) =
             if let Some(block_type_id) = vanilla_block_state_block_type_id(block_state_id) {
@@ -195,7 +191,7 @@ impl WorldStore {
             .inventory
             .selected_hotbar_item(self.local_player.selected_hotbar_slot)
             .and_then(|item| self.effective_item_tool(item));
-        let (base_speed, correct_for_drops) = tool.map_or((1.0, false), |(tool, bound)| {
+        let (base_speed, correct_for_drops) = tool.map_or((1.0_f32, false), |(tool, bound)| {
             let block_holder_id = if self
                 .frozen_registry_access()
                 .has_server_contents("minecraft:block")
@@ -208,7 +204,7 @@ impl WorldStore {
             };
             self.local_destroy_tool_properties(tool, block_holder_id, requires_correct_tool, bound)
         });
-        let mining_speed = self.local_destroy_player_mining_speed_thousandths(base_speed);
+        let mining_speed = self.local_destroy_player_mining_speed(base_speed);
         local_destroy_progress_per_tick_with_tool(
             destroy_speed,
             requires_correct_tool,
@@ -223,9 +219,9 @@ impl WorldStore {
         block_holder_id: Option<i32>,
         requires_correct_tool: bool,
         bound: bool,
-    ) -> (f64, bool) {
+    ) -> (f32, bool) {
         let Some(holder_id) = block_holder_id else {
-            return (f32::from_bits(tool.default_mining_speed_bits).into(), false);
+            return (f32::from_bits(tool.default_mining_speed_bits), false);
         };
         let matches = |rule: &ToolRuleSummary| match rule.block_tag.as_deref() {
             Some(tag) if !bound => {
@@ -244,17 +240,18 @@ impl WorldStore {
                 .iter()
                 .find_map(|rule| rule.correct_for_drops.filter(|_| matches(rule)))
                 .unwrap_or(false);
-        (f32::from_bits(speed_bits).into(), correct_for_drops)
+        (f32::from_bits(speed_bits), correct_for_drops)
     }
 
-    fn local_destroy_player_mining_speed_thousandths(&self, mut speed: f64) -> u32 {
+    /// Mirrors Vanilla `Player.getDestroySpeed` (`Player.java:586-616`).
+    fn local_destroy_player_mining_speed(&self, mut speed: f32) -> f32 {
         if speed > 1.0 {
             speed += self
                 .local_player_attribute_value(VANILLA_ATTRIBUTE_MINING_EFFICIENCY_ID)
-                .unwrap_or(0.0);
+                .unwrap_or(0.0) as f32;
         }
         if let Some(amplifier) = self.local_player_dig_speed_amplifier() {
-            speed *= 1.0 + f64::from(amplifier.saturating_add(1)) * 0.2;
+            speed *= 1.0 + (amplifier.saturating_add(1) as f32) * 0.2;
         }
         if let Some(fatigue) =
             self.local_player_mob_effect_amplifier(VANILLA_MOB_EFFECT_MINING_FATIGUE_ID)
@@ -263,17 +260,16 @@ impl WorldStore {
         }
         speed *= self
             .local_player_attribute_value(VANILLA_ATTRIBUTE_BLOCK_BREAK_SPEED_ID)
-            .unwrap_or(1.0);
+            .unwrap_or(1.0) as f32;
         if local_player_eye_in_water(self) {
             speed *= self
                 .local_player_attribute_value(VANILLA_ATTRIBUTE_SUBMERGED_MINING_SPEED_ID)
-                .unwrap_or(0.2);
+                .unwrap_or(0.2) as f32;
         }
         if self.local_player().pose.is_some_and(|pose| !pose.on_ground) {
             speed /= 5.0;
         }
-
-        mining_speed_thousandths_from_float(speed)
+        speed
     }
 
     pub fn local_selected_main_hand_can_destroy_block(&self) -> bool {
@@ -342,53 +338,60 @@ impl WorldStore {
     }
 }
 
+/// Mirrors Vanilla `BlockBehaviour.getDestroyProgress` (`BlockBehaviour.java:355-363`).
 fn local_destroy_progress_per_tick_with_tool(
     destroy_speed: f32,
     requires_correct_tool: bool,
-    mining_speed_thousandths: u32,
+    mining_speed: f32,
     correct_for_drops: bool,
-) -> Option<u32> {
+) -> Option<f32> {
     if !destroy_speed.is_finite() || destroy_speed < 0.0 {
-        return Some(0);
+        return Some(0.0);
     }
     if destroy_speed == 0.0 {
-        return Some(LOCAL_DESTROY_PROGRESS_SCALE);
+        return Some(if mining_speed.is_finite() && mining_speed > 0.0 {
+            1.0
+        } else {
+            0.0
+        });
     }
 
     let modifier = if !requires_correct_tool || correct_for_drops {
-        30.0
+        30.0_f32
     } else {
-        100.0
+        100.0_f32
     };
-    let progress = (f64::from(LOCAL_DESTROY_PROGRESS_SCALE) * f64::from(mining_speed_thousandths))
-        / (1000.0 * f64::from(destroy_speed) * modifier);
+    let progress = mining_speed / destroy_speed / modifier;
     if !progress.is_finite() || progress <= 0.0 {
-        return Some(0);
+        return Some(0.0);
     }
-    Some(progress.ceil().min(f64::from(u32::MAX)) as u32)
+    Some(progress)
 }
 
-fn local_destroy_stage(progress: u32) -> Option<u8> {
-    if progress == 0 {
+fn local_destroy_progress_value(bits: u32) -> f32 {
+    let value = f32::from_bits(bits);
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// Mirrors Vanilla `MultiPlayerGameMode.getDestroyStage` (`MultiPlayerGameMode.java:550-552`).
+fn local_destroy_stage(progress: f32) -> Option<u8> {
+    if !progress.is_finite() || progress <= 0.0 {
         return None;
     }
-    Some(((progress.saturating_mul(10)) / LOCAL_DESTROY_PROGRESS_SCALE).min(9) as u8)
+    Some(((progress * 10.0) as u32).min(9) as u8)
 }
 
-fn mining_fatigue_scale(amplifier: i32) -> f64 {
+fn mining_fatigue_scale(amplifier: i32) -> f32 {
     match amplifier {
         i32::MIN..=0 => 0.3,
         1 => 0.09,
         2 => 0.0027,
-        _ => 0.00081,
+        _ => 8.1e-4,
     }
-}
-
-fn mining_speed_thousandths_from_float(speed: f64) -> u32 {
-    if !speed.is_finite() || speed <= 0.0 {
-        return 0;
-    }
-    (speed * 1_000.0).round().min(f64::from(u32::MAX)) as u32
 }
 
 #[cfg(test)]
@@ -495,26 +498,34 @@ mod tests {
         assert!(stone_world.local_block_predictions().is_empty());
     }
 
+    fn assert_destroy_progress_approx(actual: Option<f32>, expected: f32, context: &str) {
+        let actual = actual.expect("destroy progress");
+        assert!(
+            (actual - expected).abs() <= 1e-6_f32.max(expected.abs() * 1e-5),
+            "{context}: expected ~{expected}, got {actual}"
+        );
+    }
+
     #[test]
     fn local_destroy_progress_uses_vanilla_hand_formula_for_known_blocks() {
         let pos = BlockPos { x: 0, y: 1, z: 3 };
         for (name, progress) in [
-            ("minecraft:grass_block", 55_556),
-            ("minecraft:dirt", 66_667),
-            ("minecraft:dirt_path", 51_283),
-            ("minecraft:powder_snow", 133_334),
-            ("minecraft:stone", 6_667),
-            ("minecraft:redstone_wire", 1_000_000),
+            ("minecraft:grass_block", 1.0_f32 / 0.6 / 30.0),
+            ("minecraft:dirt", 1.0_f32 / 0.5 / 30.0),
+            ("minecraft:dirt_path", 1.0_f32 / 0.65 / 30.0),
+            ("minecraft:powder_snow", 1.0_f32 / 0.25 / 30.0),
+            ("minecraft:stone", 1.0_f32 / 1.5 / 100.0),
+            ("minecraft:redstone_wire", 1.0_f32),
         ] {
             let block_type = vanilla_block_type_for_resource_id(name).unwrap();
             let state_id =
                 bbb_protocol::block_state_types::vanilla_block_default_state_id(block_type.id)
                     .unwrap();
             let world = world_with_block(pos, state_id);
-            assert_eq!(
+            assert_destroy_progress_approx(
                 world.local_destroy_progress_per_tick(pos),
-                Some(progress),
-                "{name}"
+                progress,
+                name,
             );
         }
     }
@@ -527,7 +538,11 @@ mod tests {
             world.probe_block(pos).unwrap().block_name.as_deref(),
             Some("minecraft:stone")
         );
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "bare hand stone",
+        );
 
         set_default_tools(
             &mut world,
@@ -543,7 +558,11 @@ mod tests {
             slot: 0,
             item: item_stack(42, 1),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(88_889));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.0 / 1.5 / 30.0,
+            "stone pickaxe",
+        );
 
         set_default_tools(
             &mut world,
@@ -555,7 +574,11 @@ mod tests {
                 ]),
             )]),
         );
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(26_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.0 / 1.5 / 100.0,
+            "stone wrong drops",
+        );
     }
 
     #[test]
@@ -601,7 +624,11 @@ mod tests {
             slot: 0,
             item: item_stack(42, 1),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(88_889));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.0 / 1.5 / 30.0,
+            "tagged pickaxe",
+        );
         world.apply_player_abilities(ProtocolPlayerAbilities {
             invulnerable: true,
             flying: false,
@@ -614,10 +641,18 @@ mod tests {
 
         tags.registries[0].tags[0].entries.clear();
         world.apply_update_tags(tags.clone());
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "tag cleared",
+        );
         tags.registries[0].tags[0].entries.push(1);
         world.apply_update_tags(tags);
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(88_889));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.0 / 1.5 / 30.0,
+            "tag restored",
+        );
 
         let mut patched = item_stack(42, 1);
         patched.component_patch.added_type_ids = vec![VANILLA_DATA_COMPONENT_TOOL_TYPE_ID];
@@ -644,7 +679,11 @@ mod tests {
             slot: 0,
             item: patched.clone(),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(40_000));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            6.0 / 1.5 / 100.0,
+            "patched wrong drops",
+        );
         assert!(world.local_selected_main_hand_can_destroy_block());
 
         patched.component_patch.tool.as_mut().unwrap().rules[0].correct_for_drops = None;
@@ -652,7 +691,11 @@ mod tests {
             slot: 0,
             item: patched.clone(),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(133_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            6.0 / 1.5 / 30.0,
+            "patched correct drops",
+        );
 
         let mut empty_tool = patched.clone();
         empty_tool.component_patch.tool = Some(tool(Vec::new()));
@@ -660,7 +703,11 @@ mod tests {
             slot: 0,
             item: empty_tool,
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "empty tool",
+        );
         assert!(world.local_selected_main_hand_can_destroy_block());
 
         let mut empty_stack = item_stack(42, 0);
@@ -669,7 +716,11 @@ mod tests {
             slot: 0,
             item: empty_stack,
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "empty stack",
+        );
         assert!(world.local_selected_main_hand_can_destroy_block());
 
         let mut removed = patched;
@@ -678,7 +729,11 @@ mod tests {
             slot: 0,
             item: removed,
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "removed tool",
+        );
         assert!(world.local_selected_main_hand_can_destroy_block());
     }
 
@@ -711,7 +766,11 @@ mod tests {
             world.probe_block(pos).unwrap().block_name.as_deref(),
             Some("minecraft:grass_block")
         );
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(55_556));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 0.6 / 30.0,
+            "bare hand grass",
+        );
 
         set_default_tools(
             &mut world,
@@ -728,7 +787,11 @@ mod tests {
             slot: 0,
             item: item_stack(43, 1),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(333_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            6.0 / 0.6 / 30.0,
+            "shovel grass",
+        );
     }
 
     #[test]
@@ -736,17 +799,29 @@ mod tests {
         let pos = BlockPos { x: 0, y: 1, z: 3 };
         let mut world = world_with_block(pos, 1);
         attach_local_player_entity(&mut world, 123);
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "base stone",
+        );
 
         assert!(world.apply_update_mob_effect(mob_effect(123, VANILLA_MOB_EFFECT_HASTE_ID, 1,)));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(9_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.4 / 1.5 / 100.0,
+            "haste II",
+        );
 
         assert!(world.apply_update_mob_effect(mob_effect(
             123,
             VANILLA_MOB_EFFECT_CONDUIT_POWER_ID,
             2,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(10_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.6 / 1.5 / 100.0,
+            "conduit III",
+        );
     }
 
     #[test]
@@ -760,14 +835,58 @@ mod tests {
             VANILLA_MOB_EFFECT_MINING_FATIGUE_ID,
             0,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(2_000));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            0.3 / 1.5 / 100.0,
+            "fatigue I",
+        );
 
         assert!(world.apply_update_mob_effect(mob_effect(
             123,
             VANILLA_MOB_EFFECT_MINING_FATIGUE_ID,
             1,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(600));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            0.09 / 1.5 / 100.0,
+            "fatigue II",
+        );
+    }
+
+    #[test]
+    fn local_destroy_progress_accumulates_very_slow_mining_without_rounding_to_zero() {
+        let pos = BlockPos { x: 0, y: 1, z: 3 };
+        let eye_pos = BlockPos { x: 0, y: 1, z: 0 };
+        let mut world = world_with_block(pos, 1);
+        attach_local_player_entity(&mut world, 123);
+        world.set_local_player_pose(LocalPlayerPoseState {
+            position: vec3(0.5, 0.0, 0.5),
+            on_ground: false,
+            ..LocalPlayerPoseState::default()
+        });
+        set_block(&mut world, eye_pos, SOURCE_WATER_BLOCK_STATE_ID);
+        assert!(world.apply_update_mob_effect(mob_effect(
+            123,
+            VANILLA_MOB_EFFECT_MINING_FATIGUE_ID,
+            2,
+        )));
+
+        let expected = (1.0_f32 * 0.0027_f32 * 0.2_f32 / 5.0_f32) / 1.5_f32 / 100.0_f32;
+        assert!(expected > 0.0);
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            expected,
+            "submerged airborne mining fatigue III",
+        );
+
+        world.set_local_destroying_block_hit(pos, ProtocolDirection::North);
+        assert_eq!(world.advance_local_destroying_block_tick(), None);
+        assert!(world.local_player().interaction.destroying_block_progress > 0);
+        assert_eq!(
+            world.local_player().interaction.destroying_block_stage,
+            Some(0)
+        );
+        assert_eq!(world.local_player().interaction.destroying_block_ticks, 1);
     }
 
     #[test]
@@ -790,21 +909,33 @@ mod tests {
             slot: 0,
             item: item_stack(42, 1),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(88_889));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.0 / 1.5 / 30.0,
+            "pickaxe",
+        );
 
         assert!(world.apply_update_attributes(attribute_update(
             123,
             VANILLA_ATTRIBUTE_MINING_EFFICIENCY_ID,
             5.0,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(200_000));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            9.0 / 1.5 / 30.0,
+            "efficiency +5",
+        );
 
         assert!(world.apply_update_attributes(attribute_update(
             123,
             VANILLA_ATTRIBUTE_BLOCK_BREAK_SPEED_ID,
             0.5,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(100_000));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.5 / 1.5 / 30.0,
+            "break speed 0.5",
+        );
 
         set_default_tools(
             &mut world,
@@ -817,7 +948,11 @@ mod tests {
                 )]),
             )]),
         );
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(66_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            ((1.0004_f32 + 5.0_f32) * 0.5_f32) / 1.5_f32 / 30.0_f32,
+            "fractional speed > 1.0",
+        );
     }
 
     #[test]
@@ -842,14 +977,22 @@ mod tests {
             item: enchanted_item_stack(42, 1, vec![(1, 3)]),
         });
 
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(88_889));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            4.0 / 1.5 / 30.0,
+            "enchanted without attribute",
+        );
 
         assert!(world.apply_update_attributes(attribute_update(
             123,
             VANILLA_ATTRIBUTE_MINING_EFFICIENCY_ID,
             10.0,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(311_112));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            14.0 / 1.5 / 30.0,
+            "efficiency +10",
+        );
     }
 
     #[test]
@@ -862,7 +1005,11 @@ mod tests {
             ..LocalPlayerPoseState::default()
         });
 
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(1_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            (1.0 / 5.0) / 1.5 / 100.0,
+            "airborne",
+        );
     }
 
     #[test]
@@ -878,14 +1025,22 @@ mod tests {
         });
         set_block(&mut world, eye_pos, SOURCE_WATER_BLOCK_STATE_ID);
 
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(1_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            0.2 / 1.5 / 100.0,
+            "submerged",
+        );
 
         assert!(world.apply_update_attributes(attribute_update(
             123,
             VANILLA_ATTRIBUTE_SUBMERGED_MINING_SPEED_ID,
             1.0,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "submerged attribute 1.0",
+        );
     }
 
     #[test]
@@ -901,7 +1056,11 @@ mod tests {
         });
         set_block(&mut world, eye_pos, FLOWING_WATER_LEVEL_3_BLOCK_STATE_ID);
 
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "below water surface",
+        );
     }
 
     #[test]
@@ -922,14 +1081,22 @@ mod tests {
             item: enchanted_item_stack(77, 1, vec![(0, 1)]),
         });
 
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(1_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            0.2 / 1.5 / 100.0,
+            "aqua affinity without attribute",
+        );
 
         assert!(world.apply_update_attributes(attribute_update(
             123,
             VANILLA_ATTRIBUTE_SUBMERGED_MINING_SPEED_ID,
             1.0,
         )));
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(6_667));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 1.5 / 100.0,
+            "aqua affinity with attribute",
+        );
     }
 
     #[test]
@@ -940,7 +1107,11 @@ mod tests {
             world.probe_block(pos).unwrap().block_name.as_deref(),
             Some("minecraft:diamond_ore")
         );
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(3_334));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            1.0 / 3.0 / 100.0,
+            "bare hand diamond ore",
+        );
 
         set_default_tools(
             &mut world,
@@ -957,7 +1128,11 @@ mod tests {
             slot: 0,
             item: item_stack(42, 1),
         });
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(88_889));
+        assert_destroy_progress_approx(
+            world.local_destroy_progress_per_tick(pos),
+            8.0 / 3.0 / 30.0,
+            "diamond pickaxe diamond ore",
+        );
     }
 
     #[test]
@@ -968,7 +1143,7 @@ mod tests {
             world.probe_block(pos).unwrap().block_name.as_deref(),
             Some("minecraft:bedrock")
         );
-        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(0));
+        assert_eq!(world.local_destroy_progress_per_tick(pos), Some(0.0));
 
         world.set_local_destroying_block_hit(pos, ProtocolDirection::North);
         assert_eq!(world.advance_local_destroying_block_tick(), None);
@@ -1016,16 +1191,10 @@ mod tests {
 
     #[test]
     fn local_destroy_stage_tracks_active_progress_range() {
-        assert_eq!(local_destroy_stage(0), None);
-        assert_eq!(local_destroy_stage(1), Some(0));
-        assert_eq!(
-            local_destroy_stage(LOCAL_DESTROY_PROGRESS_SCALE / 2),
-            Some(5)
-        );
-        assert_eq!(
-            local_destroy_stage(LOCAL_DESTROY_PROGRESS_SCALE - 1),
-            Some(9)
-        );
+        assert_eq!(local_destroy_stage(0.0), None);
+        assert_eq!(local_destroy_stage(1e-6), Some(0));
+        assert_eq!(local_destroy_stage(0.5), Some(5));
+        assert_eq!(local_destroy_stage(0.999_999), Some(9));
     }
 
     #[test]
