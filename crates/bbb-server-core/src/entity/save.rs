@@ -327,6 +327,14 @@ pub(crate) fn capture_deferred_entity_chunk(
 }
 
 impl DeferredEntityChunkWrite {
+    pub fn dimension(&self) -> &bbb_server_types::save::Java26LevelKey {
+        &self.dimension
+    }
+
+    pub const fn chunk(&self) -> ChunkKey {
+        self.chunk
+    }
+
     /// Serializes this entity-chunk snapshot into a complete entity-region
     /// NBT document.
     pub fn materialize(

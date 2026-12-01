@@ -247,7 +247,7 @@ pub(super) struct AutosaveStaging {
     pending_entity_chunks: VecDeque<(LevelId, ChunkKey)>,
     biome_names: Option<Arc<[String]>>,
     deferred_chunks: Vec<DeferredChunkWrite>,
-    deferred_entity_chunks: Vec<DeferredEntityChunkWrite>,
+    deferred_entity_chunks: BTreeMap<(Java26LevelKey, ChunkKey), DeferredEntityChunkWrite>,
     chunk_write_epochs: BTreeMap<(Java26LevelKey, i32, i32), Java26ChunkWriteEpochs>,
     entity_chunk_epochs: BTreeMap<(Java26LevelKey, ChunkKey), PersistedEntityChunkEpoch>,
 }
@@ -509,7 +509,7 @@ impl ServerWorld {
             pending_entity_chunks,
             biome_names: Some(biome_name_table(&self.registries)),
             deferred_chunks: Vec::new(),
-            deferred_entity_chunks: Vec::new(),
+            deferred_entity_chunks: BTreeMap::new(),
             chunk_write_epochs: BTreeMap::new(),
             entity_chunk_epochs: BTreeMap::new(),
         });
@@ -623,16 +623,18 @@ impl ServerWorld {
                     continue;
                 }
                 let dimension = level.dimension.as_ref().clone();
+                let key = (dimension.clone(), chunk);
                 let epoch = current_entity_chunk_epoch(level, chunk, &excluded);
-                staging.deferred_entity_chunks.push(
+                staging.deferred_entity_chunks.insert(
+                    key.clone(),
                     crate::entity::save::capture_deferred_entity_chunk(
                         &level.entities,
-                        dimension.clone(),
+                        dimension,
                         chunk,
                         &excluded,
                     ),
                 );
-                staging.entity_chunk_epochs.insert((dimension, chunk), epoch);
+                staging.entity_chunk_epochs.insert(key, epoch);
                 processed += 1;
             }
         }
@@ -643,6 +645,55 @@ impl ServerWorld {
             } else {
                 SaveScope::PlayersAndGlobalMetadata
             };
+            if self.auto_save {
+                // Reconcile staged entity snapshots against the live tick right
+                // before capturing players so cross-chunk moves and mount/dismount
+                // transitions during multi-tick staging remain atomic with player
+                // `RootVehicle` / `ender_pearls` records.
+                self.apply_all_framed_map_removals();
+                self.finalize_structure_mobs();
+                self.materialize_saved_merchant_offers()?;
+                let excluded = self.player_ender_pearl_save_exclusions();
+                let mut valid_keys = BTreeSet::new();
+                for level in self.levels.values() {
+                    let dimension = level.dimension.as_ref().clone();
+                    let mut entity_chunks: BTreeSet<ChunkKey> =
+                        level.entities.iter_occupied_chunks().collect();
+                    entity_chunks.extend(level.saved_entity_chunks.iter().copied());
+                    for chunk in entity_chunks {
+                        if level.chunk_lifecycle.entities_pending(chunk) {
+                            continue;
+                        }
+                        let key = (dimension.clone(), chunk);
+                        valid_keys.insert(key.clone());
+                        let current = current_entity_chunk_epoch(level, chunk, &excluded);
+                        let needs_capture = match staging.entity_chunk_epochs.get(&key) {
+                            Some(staged) => *staged != current,
+                            None => {
+                                level.persisted_entity_chunk_epochs.get(&chunk) != Some(&current)
+                            }
+                        };
+                        if needs_capture {
+                            staging.deferred_entity_chunks.insert(
+                                key.clone(),
+                                crate::entity::save::capture_deferred_entity_chunk(
+                                    &level.entities,
+                                    dimension.clone(),
+                                    chunk,
+                                    &excluded,
+                                ),
+                            );
+                            staging.entity_chunk_epochs.insert(key, current);
+                        }
+                    }
+                }
+                staging
+                    .deferred_entity_chunks
+                    .retain(|key, _| valid_keys.contains(key));
+                staging
+                    .entity_chunk_epochs
+                    .retain(|key, _| valid_keys.contains(key));
+            }
             let request = self.build_save_request_from_chunks(
                 last_played,
                 region_timestamp,
@@ -655,7 +706,7 @@ impl ServerWorld {
             return Ok(Some((
                 request,
                 staging.deferred_chunks,
-                staging.deferred_entity_chunks,
+                staging.deferred_entity_chunks.into_values().collect(),
             )));
         }
         self.cold.autosave_staging = Some(staging);
@@ -1227,6 +1278,27 @@ impl ServerWorld {
             )?;
         }
         Ok(())
+    }
+
+    /// Records entity chunks whose write was submitted to storage so that if
+    /// the write fails after writing `entities/r.X.Z.mca` (before `level.dat`),
+    /// later autosaves and shutdown still rewrite any chunk that subsequently
+    /// empties, without advancing `persisted_entity_chunk_epochs`.
+    pub fn mark_entity_save_attempted(
+        &mut self,
+        request: &Java26SaveRequest,
+        deferred_entities: &[DeferredEntityChunkWrite],
+    ) {
+        for write in &request.entity_writes {
+            let level = self.level_mut_by_id(&self.require_level_id(&write.dimension));
+            level
+                .saved_entity_chunks
+                .insert((write.chunk_x, write.chunk_z));
+        }
+        for write in deferred_entities {
+            let level = self.level_mut_by_id(&self.require_level_id(write.dimension()));
+            level.saved_entity_chunks.insert(write.chunk());
+        }
     }
 
     /// Retires first-write intent only after the exact frozen request reached

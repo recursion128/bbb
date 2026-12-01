@@ -817,6 +817,14 @@ impl SaveIo {
         last_played: i64,
         region_timestamp: u32,
     ) -> SaveResult<()> {
+        if let SaveJobPayload::World {
+            request,
+            deferred_entities,
+            ..
+        } = &payload
+        {
+            world.mark_entity_save_attempted(request, deferred_entities);
+        }
         let epoch = self.next_save_epoch;
         self.next_save_epoch = self.next_save_epoch.wrapping_add(1).max(1);
         let job = SaveJob {

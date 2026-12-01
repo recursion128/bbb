@@ -232,3 +232,72 @@ fn load_saved_rail(world: &mut NativeWorld, pos: BlockPos, state: i32) {
         .world
         .set_raw_block_state_for_test(Java26BuiltinDimension::Overworld, pos, state);
 }
+
+#[test]
+fn a_custom_block_beside_a_plain_rail_does_not_panic_on_neighbor_update() {
+    use std::sync::Arc;
+
+    use crate::commands::{CommandBlockInput, CommandBlockNeighbourPass, CommandBlockPlacement};
+    use crate::fluid::SET_BLOCK_UPDATE_ALL;
+    use crate::world::{LevelId, ServerWorld, ServerWorldConfig};
+    use bbb_server_types::save::Java26BuiltinDimension;
+
+    let mut builder = crate::plugin::ServerPluginRegistryBuilder::new();
+    builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+        resource_id: "modded:crystal_block".to_string(),
+        state_count: 1,
+        light_emission: 0,
+        destroy_speed: 1.5,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    let plugins = Arc::new(builder.freeze().unwrap());
+    let custom_state = plugins
+        .content_registry()
+        .block_by_resource_id("modded:crystal_block")
+        .unwrap()
+        .first_state_id;
+
+    let mut world = ServerWorld::new(ServerWorldConfig {
+        plugins,
+        ..ServerWorldConfig::default()
+    })
+    .unwrap();
+    let overworld = Java26BuiltinDimension::Overworld;
+    let rail_pos = at(4, RAIL_Y, 4);
+    let east_pos = at(5, RAIL_Y, 4);
+    let west_pos = at(3, RAIL_Y, 4);
+    world.set_block(overworld, at(4, FLOOR_Y, 4), stone(), SET_BLOCK_UPDATE_ALL);
+    world.set_block(overworld, rail_pos, rail("north_south"), SET_BLOCK_UPDATE_ALL);
+
+    // `/setblock` path (`update_neighbours_on_block_set` -> `rail::neighbor_changed`).
+    world
+        .place_command_blocks(
+            LevelId::from(overworld),
+            false,
+            false,
+            CommandBlockNeighbourPass::EveryPosition,
+            &[CommandBlockPlacement {
+                pos: east_pos,
+                block: Some(CommandBlockInput {
+                    state: custom_state,
+                    defined_properties: Vec::new(),
+                    block_entity_data: None,
+                }),
+            }],
+        )
+        .unwrap();
+    assert_eq!(world.block_state(overworld, east_pos), Some(custom_state));
+    assert_eq!(
+        world.block_state(overworld, rail_pos),
+        Some(rail("north_south"))
+    );
+
+    // Direct live placement path (`set_block` -> `rail::neighbor_changed`).
+    world.set_block(overworld, west_pos, custom_state, SET_BLOCK_UPDATE_ALL);
+    assert_eq!(world.block_state(overworld, west_pos), Some(custom_state));
+    assert_eq!(
+        world.block_state(overworld, rail_pos),
+        Some(rail("north_south"))
+    );
+}

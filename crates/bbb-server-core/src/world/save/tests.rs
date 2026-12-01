@@ -945,3 +945,239 @@ fn amortized_autosave_budgets_and_skips_unchanged_entity_chunks() {
         .collect();
     assert_eq!(next_written, BTreeSet::from([(1, 0)]));
 }
+
+#[test]
+fn amortized_autosave_reconciles_cross_chunk_move_and_rider_dismount_before_finalizing() {
+    use crate::entity::ExternalPlayerCanRide;
+    use crate::mailbox::{world_command_mailbox, WorldMailboxLimits};
+    use crate::world::ConnectionId;
+    use bbb_protocol::entity_types::{
+        VANILLA_ENTITY_TYPE_MARKER_ID, VANILLA_ENTITY_TYPE_OAK_BOAT_ID,
+    };
+    use bbb_protocol::packets::movement::PlayerPositionState;
+    use bbb_protocol::packets::Vec3d;
+    use bbb_server_persistence::Java26EntityChunkData;
+
+    let overworld = Java26BuiltinDimension::Overworld;
+    let mut world = ServerWorld::new(ServerWorldConfig::default()).unwrap();
+    let (sender, receiver) = world_command_mailbox(WorldMailboxLimits::default()).unwrap();
+    crate::tests::join_loaded(&sender, &receiver, &mut world, 1, "alice", 1);
+    let alice_entity_id = world.levels[ConnectionId(1)].entity_id();
+
+    // Flush initial spawn chunk dirtiness so the autosave cycle under test has
+    // only our 4 entity chunks queued.
+    world.begin_autosave_snapshot().unwrap();
+    let initial = world
+        .step_autosave_snapshot(100, 10, RegionCompression::Zlib, usize::MAX, true)
+        .unwrap()
+        .expect("initial autosave finishes");
+    world.acknowledge_detached_save(&initial);
+
+    let (marker_a, marker_a_uuid, marker_b, marker_b_uuid, boat_uuid, marker_c_uuid) = {
+        let level = world.level_mut(overworld);
+        let marker_a = level.entities.spawn(
+            VANILLA_ENTITY_TYPE_MARKER_ID,
+            Vec3d {
+                x: 4.5,
+                y: 64.0,
+                z: 4.5,
+            },
+            crate::entity::EntityData::Marker(crate::entity::marker::MarkerData::default()),
+        );
+        let marker_b = level.entities.spawn(
+            VANILLA_ENTITY_TYPE_MARKER_ID,
+            Vec3d {
+                x: 20.5,
+                y: 64.0,
+                z: 4.5,
+            },
+            crate::entity::EntityData::Marker(crate::entity::marker::MarkerData::default()),
+        );
+        let boat = crate::entity::spawn_boat(
+            &mut level.entities,
+            VANILLA_ENTITY_TYPE_OAK_BOAT_ID,
+            Vec3d {
+                x: 36.5,
+                y: 64.0,
+                z: 4.5,
+            },
+            0.0,
+        )
+        .unwrap();
+        assert!(level.entities.attach_test_player(
+            alice_entity_id,
+            boat,
+            ExternalPlayerCanRide::Allowed,
+        ));
+        let marker_c = level.entities.spawn(
+            VANILLA_ENTITY_TYPE_MARKER_ID,
+            Vec3d {
+                x: 52.5,
+                y: 64.0,
+                z: 4.5,
+            },
+            crate::entity::EntityData::Marker(crate::entity::marker::MarkerData::default()),
+        );
+        (
+            marker_a,
+            level.entities.get(marker_a).unwrap().uuid(),
+            marker_b,
+            level.entities.get(marker_b).unwrap().uuid(),
+            level.entities.get(boat).unwrap().uuid(),
+            level.entities.get(marker_c).unwrap().uuid(),
+        )
+    };
+
+    // Stage chunks (0, 0), (1, 0), and (2, 0) while leaving (3, 0) pending.
+    world.begin_autosave_snapshot().unwrap();
+    assert!(world
+        .step_autosave_snapshot_deferred(101, 11, RegionCompression::Zlib, 3, true)
+        .unwrap()
+        .is_none());
+
+    // Between entity staging and final player capture:
+    // 1. Move marker_a from staged (0, 0) to unqueued (4, 0).
+    // 2. Move marker_b from staged never-saved (1, 0) into staged (0, 0).
+    // 3. Dismount alice from boat in staged (2, 0) (which was staged empty while mounted).
+    {
+        let level = world.level_mut(overworld);
+        assert!(level.entities.teleport_stored_entity(
+            marker_a,
+            PlayerPositionState {
+                position: Vec3d {
+                    x: 68.5,
+                    y: 64.0,
+                    z: 4.5,
+                },
+                delta_movement: Vec3d::default(),
+                y_rot: 0.0,
+                x_rot: 0.0,
+            },
+            0,
+        ));
+        assert!(level.entities.teleport_stored_entity(
+            marker_b,
+            PlayerPositionState {
+                position: Vec3d {
+                    x: 6.5,
+                    y: 64.0,
+                    z: 4.5,
+                },
+                delta_movement: Vec3d::default(),
+                y_rot: 0.0,
+                x_rot: 0.0,
+            },
+            0,
+        ));
+        assert!(level
+            .entities
+            .detach_external_player(alice_entity_id)
+            .is_some());
+    }
+
+    let (mut request, _, deferred_entities) = world
+        .step_autosave_snapshot_deferred(102, 12, RegionCompression::Zlib, 3, true)
+        .unwrap()
+        .expect("second step reconciles and finalizes autosave");
+    request.entity_writes = materialize_deferred_entity_chunks(deferred_entities).unwrap();
+
+    let uuids_by_chunk: BTreeMap<(i32, i32), Vec<uuid::Uuid>> = request
+        .entity_writes
+        .iter()
+        .map(|write| {
+            let parsed = Java26EntityChunkData::parse(
+                write.document.clone(),
+                write.chunk_x,
+                write.chunk_z,
+            )
+            .unwrap();
+            let mut uuids: Vec<_> = parsed.entities().map(|entity| entity.uuid()).collect();
+            uuids.sort();
+            ((write.chunk_x, write.chunk_z), uuids)
+        })
+        .collect();
+
+    assert_eq!(
+        uuids_by_chunk,
+        BTreeMap::from([
+            ((0, 0), vec![marker_b_uuid]),
+            ((2, 0), vec![boat_uuid]),
+            ((3, 0), vec![marker_c_uuid]),
+            ((4, 0), vec![marker_a_uuid]),
+        ]),
+        "finalized entity chunks must match live state with no loss or duplication"
+    );
+    let alice_patch = request
+        .player_patches
+        .iter()
+        .find(|patch| patch.uuid == world.levels[ConnectionId(1)].profile.uuid)
+        .expect("alice patch present");
+    assert!(
+        alice_patch.root_vehicle.is_none(),
+        "dismounted player patch must not also retain RootVehicle"
+    );
+}
+
+#[test]
+fn failed_first_time_entity_save_still_rewrites_chunk_after_emptying() {
+    use bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_MARKER_ID;
+    use bbb_protocol::packets::Vec3d;
+    use bbb_server_persistence::Java26EntityChunkData;
+
+    let overworld = Java26BuiltinDimension::Overworld;
+    let mut world = ServerWorld::new(ServerWorldConfig::default()).unwrap();
+    let marker = world.level_mut(overworld).entities.spawn(
+        VANILLA_ENTITY_TYPE_MARKER_ID,
+        Vec3d {
+            x: 4.5,
+            y: 64.0,
+            z: 4.5,
+        },
+        crate::entity::EntityData::Marker(crate::entity::marker::MarkerData::default()),
+    );
+
+    world.begin_autosave_snapshot().unwrap();
+    let (request, _, deferred_entities) = world
+        .step_autosave_snapshot_deferred(100, 10, RegionCompression::Zlib, 8, true)
+        .unwrap()
+        .expect("first-time entity chunk is staged");
+    assert_eq!(deferred_entities.len(), 1);
+    // Simulate SaveIo submitting the write and failing after writing
+    // `entities/r.0.0.mca` (so `acknowledge_detached_save` is never called).
+    world.mark_entity_save_attempted(&request, &deferred_entities);
+
+    // Empty the chunk after the failed write.
+    world
+        .level_mut(overworld)
+        .entities
+        .remove(marker, crate::entity::RemovalReason::Discarded);
+    assert!(!world.level(overworld).entities.is_chunk_occupied((0, 0)));
+
+    // Both a subsequent autosave and a final shutdown save must still emit an
+    // empty entity record for (0, 0) so the stale on-disk entity cannot survive.
+    world.begin_autosave_snapshot().unwrap();
+    let autosave = world
+        .step_autosave_snapshot(101, 11, RegionCompression::Zlib, 8, true)
+        .unwrap()
+        .expect("follow-up autosave cleans up emptied chunk");
+    let autosave_write = autosave
+        .entity_writes
+        .iter()
+        .find(|w| (w.chunk_x, w.chunk_z) == (0, 0))
+        .expect("autosave rewrites emptied first-time chunk");
+    let parsed_autosave =
+        Java26EntityChunkData::parse(autosave_write.document.clone(), 0, 0).unwrap();
+    assert_eq!(parsed_autosave.entities().count(), 0);
+
+    let shutdown = world
+        .save_request(102, 12, RegionCompression::Zlib)
+        .unwrap();
+    let shutdown_write = shutdown
+        .entity_writes
+        .iter()
+        .find(|w| (w.chunk_x, w.chunk_z) == (0, 0))
+        .expect("shutdown save rewrites emptied first-time chunk");
+    let parsed_shutdown =
+        Java26EntityChunkData::parse(shutdown_write.document.clone(), 0, 0).unwrap();
+    assert_eq!(parsed_shutdown.entities().count(), 0);
+}

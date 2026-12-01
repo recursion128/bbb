@@ -361,6 +361,7 @@ impl ServerWorld {
                 .levels
                 .get_mut(dimension)
                 .expect("served storage level");
+            let had_preexisting_entities = level.entities.is_chunk_occupied(chunk);
             level.entities.set_game_time(game_time);
             let ids = crate::entity::save::read_entity_chunk_with_context(
                 &mut level.entities,
@@ -444,11 +445,13 @@ impl ServerWorld {
                 .collect::<BTreeSet<_>>();
             let unloaded_any_pearl = !held.is_empty();
             self.unload_restored_ender_pearls_in_level(dimension, held);
-            if !unloaded_any_pearl {
+            if !had_preexisting_entities && !unloaded_any_pearl {
                 let excluded = self.player_ender_pearl_save_exclusions();
                 let level = self.level_mut_by_id(dimension);
                 let epoch = crate::world::save::current_entity_chunk_epoch(level, chunk, &excluded);
-                level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+                if epoch.excluded_ender_pearls.is_empty() {
+                    level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+                }
             }
             for map_id in prefetched_maps {
                 self.maps.request_load(map_id);

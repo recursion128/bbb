@@ -606,7 +606,11 @@ pub(super) fn neighbor_changed(
     }
     match kind(block_state_id) {
         Some(RailKind::Plain) => {
-            let source = default_block_state_id(changed_block_type_id);
+            let Some(source) = bbb_protocol::block_state_types::vanilla_block_default_state_id(
+                changed_block_type_id,
+            ) else {
+                return;
+            };
             if !redstone::is_signal_source(source, WireSignal::Emitting) {
                 return;
             }
