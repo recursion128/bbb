@@ -1,12 +1,9 @@
 use bbb_protocol::chunk_light::light_storage::LightDataLayer;
 use bbb_protocol::packets::LightUpdateData;
 pub use bbb_render_types::{PackedLightArray, TerrainSectionLightRef, LIGHT_ARRAY_BYTES};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::VecDeque,
-    ops::{Deref, DerefMut},
-    sync::Arc,
-};
+use std::{collections::VecDeque, sync::Arc};
 
 use crate::{
     section_block_index, ChunkPos, Result, TerrainLight, WorldDecodeError, WorldDimension,
@@ -24,10 +21,32 @@ pub(crate) struct QueuedLightUpdate {
     pub(crate) counted_packet: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueuedLightEntry {
+    generation: u64,
+    update: QueuedLightUpdate,
+}
+
+#[derive(Debug, Default)]
+struct ChunkQueuedLightStats {
+    generation: u64,
+    queued_entries: usize,
+    live_entries: usize,
+    live_counted_packets: usize,
+    live_initial_loads: usize,
+}
+
 /// Process-local pending work. Cloning a WorldStore builds a publication
 /// generation, so pending closures deliberately do not cross that boundary.
+/// Per-chunk generation counters invalidate discarded chunks in O(1) without
+/// scanning the queue on every chunk load or unload.
 #[derive(Debug, Default)]
-pub(crate) struct RuntimeLightUpdateQueue(VecDeque<QueuedLightUpdate>);
+pub(crate) struct RuntimeLightUpdateQueue {
+    queue: VecDeque<QueuedLightEntry>,
+    per_chunk: FxHashMap<ChunkPos, ChunkQueuedLightStats>,
+    live_len: usize,
+    live_counted_packets: usize,
+}
 
 impl Clone for RuntimeLightUpdateQueue {
     fn clone(&self) -> Self {
@@ -35,17 +54,106 @@ impl Clone for RuntimeLightUpdateQueue {
     }
 }
 
-impl Deref for RuntimeLightUpdateQueue {
-    type Target = VecDeque<QueuedLightUpdate>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl RuntimeLightUpdateQueue {
+    pub(crate) fn len(&self) -> usize {
+        self.live_len
     }
-}
 
-impl DerefMut for RuntimeLightUpdateQueue {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+    pub(crate) fn push(&mut self, update: QueuedLightUpdate) {
+        let stats = self.per_chunk.entry(update.pos).or_default();
+        let generation = stats.generation;
+        stats.queued_entries += 1;
+        stats.live_entries += 1;
+        if update.counted_packet {
+            stats.live_counted_packets += 1;
+            self.live_counted_packets += 1;
+        }
+        if update.initial_chunk_load {
+            stats.live_initial_loads += 1;
+        }
+        self.live_len += 1;
+        self.queue.push_back(QueuedLightEntry { generation, update });
+    }
+
+    pub(crate) fn pop_front(&mut self) -> Option<QueuedLightUpdate> {
+        while let Some(entry) = self.queue.pop_front() {
+            let is_live = if let Some(stats) = self.per_chunk.get_mut(&entry.update.pos) {
+                stats.queued_entries = stats.queued_entries.saturating_sub(1);
+                let live = entry.generation == stats.generation;
+                if live {
+                    stats.live_entries = stats.live_entries.saturating_sub(1);
+                    if entry.update.counted_packet {
+                        stats.live_counted_packets = stats.live_counted_packets.saturating_sub(1);
+                        self.live_counted_packets = self.live_counted_packets.saturating_sub(1);
+                    }
+                    if entry.update.initial_chunk_load {
+                        stats.live_initial_loads = stats.live_initial_loads.saturating_sub(1);
+                    }
+                    self.live_len = self.live_len.saturating_sub(1);
+                }
+                if stats.queued_entries == 0 {
+                    self.per_chunk.remove(&entry.update.pos);
+                }
+                live
+            } else {
+                false
+            };
+            if is_live {
+                return Some(entry.update);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn discard_chunk(&mut self, pos: ChunkPos) -> usize {
+        let Some(stats) = self.per_chunk.get_mut(&pos) else {
+            return 0;
+        };
+        if stats.live_entries == 0 {
+            return 0;
+        }
+        let discarded_counted = stats.live_counted_packets;
+        self.live_len = self.live_len.saturating_sub(stats.live_entries);
+        self.live_counted_packets = self.live_counted_packets.saturating_sub(discarded_counted);
+        stats.generation = stats.generation.wrapping_add(1);
+        stats.live_entries = 0;
+        stats.live_counted_packets = 0;
+        stats.live_initial_loads = 0;
+        if self.live_len == 0 {
+            self.queue.clear();
+            self.per_chunk.clear();
+        } else if self.queue.len() > 64 && self.queue.len() >= self.live_len.saturating_mul(4) {
+            self.compact();
+        }
+        discarded_counted
+    }
+
+    pub(crate) fn has_pending_initial_load(&self, pos: ChunkPos) -> bool {
+        self.per_chunk
+            .get(&pos)
+            .is_some_and(|stats| stats.live_initial_loads > 0)
+    }
+
+    pub(crate) fn clear(&mut self) -> usize {
+        let ignored = self.live_counted_packets;
+        self.queue.clear();
+        self.per_chunk.clear();
+        self.live_len = 0;
+        self.live_counted_packets = 0;
+        ignored
+    }
+
+    fn compact(&mut self) {
+        let per_chunk = &mut self.per_chunk;
+        self.queue.retain(|entry| {
+            per_chunk
+                .get(&entry.update.pos)
+                .is_some_and(|stats| entry.generation == stats.generation)
+        });
+        per_chunk.retain(|_, stats| {
+            stats.queued_entries = stats.live_entries;
+            stats.queued_entries > 0
+        });
     }
 }
 

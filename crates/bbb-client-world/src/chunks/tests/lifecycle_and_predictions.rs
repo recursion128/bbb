@@ -555,3 +555,393 @@ fn forget_missing_chunk_is_counted_but_not_applied() {
     assert_eq!(store.counters().chunk_forgets_ignored, 1);
     assert_eq!(store.chunk_count(), 0);
 }
+
+#[test]
+fn resending_chunk_with_partial_light_mask_preserves_resident_and_queued_light() {
+    let mut store = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 32,
+    });
+    let chunk_pos = ChunkPos { x: 2, z: -3 };
+
+    // Initial load sets block light in section 1 and sky light in section 1.
+    let mut initial = synthetic_local_palette_chunk_packet_with_sections(2);
+    initial.light_data = light_update_data(
+        &[0b0010],
+        &[0b0010],
+        &[],
+        &[],
+        vec![vec![0xaa; LIGHT_ARRAY_BYTES]],
+        vec![vec![0x55; LIGHT_ARRAY_BYTES]],
+    );
+    store.insert_level_chunk_with_light(initial).unwrap();
+    assert_eq!(store.poll_queued_light_updates(), 1);
+
+    // Resend with a filtered mask covering only sky section 2 must keep resident
+    // sky and block light in section 1 untouched.
+    let mut resend = synthetic_local_palette_chunk_packet_with_sections(2);
+    resend.light_data = light_update_data(
+        &[0b0100],
+        &[],
+        &[],
+        &[],
+        vec![vec![0x33; LIGHT_ARRAY_BYTES]],
+        Vec::new(),
+    );
+    store.insert_level_chunk_with_light(resend).unwrap();
+    assert_eq!(store.poll_queued_light_updates(), 1);
+    let chunk = store.probe_chunk(chunk_pos).unwrap();
+    assert_eq!(chunk.light.sky_packed(1), Some(&[0xaa; LIGHT_ARRAY_BYTES]));
+    assert_eq!(
+        chunk.light.block_packed(1),
+        Some(&[0x55; LIGHT_ARRAY_BYTES])
+    );
+    assert_eq!(chunk.light.sky_packed(2), Some(&[0x33; LIGHT_ARRAY_BYTES]));
+
+    // Resending before an earlier standalone update is polled must apply both in FIFO order.
+    store
+        .queue_light_update(ProtocolLightUpdate {
+            chunk_x: chunk_pos.x,
+            chunk_z: chunk_pos.z,
+            light_data: light_update_data(
+                &[],
+                &[0b0100],
+                &[],
+                &[],
+                Vec::new(),
+                vec![vec![0x77; LIGHT_ARRAY_BYTES]],
+            ),
+        })
+        .unwrap();
+    let mut resend_unpolled = synthetic_local_palette_chunk_packet_with_sections(2);
+    resend_unpolled.light_data = light_update_data(
+        &[0b0010],
+        &[],
+        &[],
+        &[],
+        vec![vec![0x11; LIGHT_ARRAY_BYTES]],
+        Vec::new(),
+    );
+    store
+        .insert_level_chunk_with_light(resend_unpolled)
+        .unwrap();
+    assert_eq!(store.queued_light_update_count(), 2);
+    assert_eq!(store.poll_queued_light_updates(), 2);
+    let chunk = store.probe_chunk(chunk_pos).unwrap();
+    assert_eq!(chunk.light.sky_packed(1), Some(&[0x11; LIGHT_ARRAY_BYTES]));
+    assert_eq!(
+        chunk.light.block_packed(1),
+        Some(&[0x55; LIGHT_ARRAY_BYTES])
+    );
+    assert_eq!(
+        chunk.light.block_packed(2),
+        Some(&[0x77; LIGHT_ARRAY_BYTES])
+    );
+}
+
+#[test]
+fn custom_block_probe_and_render_light_expose_identity_offset_and_emission() {
+    use bbb_protocol::content_registry::{
+        ContentRegistryBuilder, ModBlockRegistration, BBB_CONTENT_REGISTRY_CHANNEL,
+    };
+    use bbb_protocol::packets::{CustomPayload, CustomPayloadBody};
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:glow_crystal".to_string(),
+        state_count: 3,
+        light_emission: 12,
+        destroy_speed: 1.5,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:dark_slab".to_string(),
+        state_count: 1,
+        light_emission: 0,
+        destroy_speed: 1.0,
+        full_cube_collision: false,
+        dynamic_light_rgb: None,
+    });
+    let registry = std::sync::Arc::new(builder.freeze_for_session().unwrap());
+    let glow_spec = registry
+        .block_by_resource_id("modtest:glow_crystal")
+        .unwrap();
+    let glow_state = glow_spec.first_state_id + 2;
+    let slab_spec = registry.block_by_resource_id("modtest:dark_slab").unwrap();
+    let slab_state = slab_spec.first_state_id;
+
+    let mut store = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    store.apply_content_registry_payload(
+        CustomPayload {
+            id: BBB_CONTENT_REGISTRY_CHANNEL.to_string(),
+            payload: CustomPayloadBody::Unknown {
+                raw_payload: registry.encode_wire(),
+            },
+        },
+        std::sync::Arc::clone(&registry),
+    );
+    store
+        .insert_level_chunk_with_light(synthetic_local_palette_chunk_packet())
+        .unwrap();
+    assert_eq!(store.poll_queued_light_updates(), 1);
+
+    let pos = BlockPos {
+        x: 34,
+        y: 1,
+        z: -45,
+    };
+    let index = section_block_index(2, 1, 3);
+    let mut sky = vec![0; LIGHT_ARRAY_BYTES];
+    let mut block = vec![0; LIGHT_ARRAY_BYTES];
+    set_light_nibble(&mut sky, index, 5);
+    set_light_nibble(&mut block, index, 3);
+    apply_light_update_now(
+        &mut store,
+        ProtocolLightUpdate {
+            chunk_x: 2,
+            chunk_z: -3,
+            light_data: light_update_data(&[0b10], &[0b10], &[], &[], vec![sky], vec![block]),
+        },
+    )
+    .unwrap();
+
+    assert!(store.set_block_state_id(pos, glow_state));
+    let probe = store.probe_block(pos).unwrap();
+    assert_eq!(probe.block_name.as_deref(), Some("modtest:glow_crystal"));
+    assert_eq!(
+        probe
+            .block_properties
+            .get(crate::terrain::MOD_STATE_OFFSET_PROPERTY)
+            .map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(store.sample_block_collision_shape_is_full_block(pos), Some(true));
+    assert_eq!(
+        store.sample_render_light(pos),
+        Some(VanillaLightCoords::from_stored(3, 5, 12, false))
+    );
+
+    assert!(store.set_block_state_id(pos, slab_state));
+    let slab_probe = store.probe_block(pos).unwrap();
+    assert_eq!(slab_probe.block_name.as_deref(), Some("modtest:dark_slab"));
+    assert!(slab_probe.block_properties.is_empty());
+    assert_eq!(
+        store.sample_block_collision_shape_is_full_block(pos),
+        Some(false)
+    );
+    assert_eq!(
+        store.sample_render_light(pos),
+        Some(VanillaLightCoords::from_stored(3, 5, 0, false))
+    );
+}
+
+#[test]
+fn copper_block_entity_retention_respects_synced_block_tags() {
+    use bbb_protocol::block_entity_types::{
+        VANILLA_BLOCK_ENTITY_TYPE_CHEST_ID, VANILLA_BLOCK_ENTITY_TYPE_COPPER_GOLEM_STATUE_ID,
+    };
+    use bbb_protocol::block_types::{
+        VANILLA_BLOCK_COPPER_CHEST_ID, VANILLA_BLOCK_COPPER_GOLEM_STATUE_ID,
+    };
+    use bbb_protocol::packets::{RegistryTags, TagNetworkPayload, UpdateTags};
+
+    let mut store = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    store
+        .insert_level_chunk_with_light(synthetic_local_palette_chunk_packet())
+        .unwrap();
+    let chest_pos = ProtocolBlockPos {
+        x: 33,
+        y: 2,
+        z: -46,
+    };
+    let statue_pos = ProtocolBlockPos {
+        x: 34,
+        y: 2,
+        z: -46,
+    };
+    let copper_chest = test_block_state_id(
+        "minecraft:copper_chest",
+        &[
+            ("facing", "north"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let waxed_chest = test_block_state_id(
+        "minecraft:waxed_oxidized_copper_chest",
+        &[
+            ("facing", "north"),
+            ("type", "single"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let copper_statue = test_block_state_id(
+        "minecraft:copper_golem_statue",
+        &[
+            ("copper_golem_pose", "standing"),
+            ("facing", "north"),
+            ("waterlogged", "false"),
+        ],
+    );
+    let waxed_statue = test_block_state_id(
+        "minecraft:waxed_oxidized_copper_golem_statue",
+        &[
+            ("copper_golem_pose", "standing"),
+            ("facing", "north"),
+            ("waterlogged", "false"),
+        ],
+    );
+
+    // Sync block tags excluding copper_chest from #copper_chests while keeping
+    // copper_golem_statue in #copper_golem_statues.
+    store.apply_update_tags(UpdateTags {
+        registries: vec![RegistryTags {
+            registry: "minecraft:block".to_string(),
+            tags: vec![
+                TagNetworkPayload {
+                    tag: "minecraft:copper_chests".to_string(),
+                    entries: Vec::new(),
+                },
+                TagNetworkPayload {
+                    tag: "minecraft:copper_golem_statues".to_string(),
+                    entries: vec![VANILLA_BLOCK_COPPER_GOLEM_STATUE_ID],
+                },
+            ],
+        }],
+    });
+    let _ = VANILLA_BLOCK_COPPER_CHEST_ID;
+
+    let chest_nbt = nbt_compound_with_string("id", "minecraft:chest");
+    let statue_nbt = nbt_compound_with_string("id", "minecraft:copper_golem_statue");
+    assert!(store.apply_block_update(ProtocolBlockUpdate {
+        pos: chest_pos,
+        block_state_id: copper_chest,
+    }));
+    assert!(store
+        .apply_block_entity_data(ProtocolBlockEntityData {
+            pos: chest_pos,
+            block_entity_type_id: VANILLA_BLOCK_ENTITY_TYPE_CHEST_ID,
+            raw_nbt: chest_nbt.clone(),
+        })
+        .unwrap());
+    assert!(store.apply_block_update(ProtocolBlockUpdate {
+        pos: statue_pos,
+        block_state_id: copper_statue,
+    }));
+    assert!(store
+        .apply_block_entity_data(ProtocolBlockEntityData {
+            pos: statue_pos,
+            block_entity_type_id: VANILLA_BLOCK_ENTITY_TYPE_COPPER_GOLEM_STATUE_ID,
+            raw_nbt: statue_nbt.clone(),
+        })
+        .unwrap());
+
+    assert!(store.apply_block_update(ProtocolBlockUpdate {
+        pos: chest_pos,
+        block_state_id: waxed_chest,
+    }));
+    assert!(store.apply_block_update(ProtocolBlockUpdate {
+        pos: statue_pos,
+        block_state_id: waxed_statue,
+    }));
+
+    // Old copper_chest is absent from synced #copper_chests, so its NBT record is replaced.
+    assert_eq!(store.block_entity_raw_nbt_at(chest_pos), Some(&[][..]));
+    // Old copper_golem_statue is present in synced #copper_golem_statues, so its NBT is retained.
+    assert_eq!(
+        store.block_entity_raw_nbt_at(statue_pos),
+        Some(statue_nbt.as_slice())
+    );
+}
+
+#[test]
+fn local_destroy_prediction_emits_only_level_event_2001_without_duplicate_sound_action() {
+    let mut store = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    store
+        .insert_level_chunk_with_light(synthetic_local_palette_chunk_packet())
+        .unwrap();
+    let pos = BlockPos {
+        x: 34,
+        y: 1,
+        z: -45,
+    };
+    let old_state = store.probe_block(pos).unwrap().block_state_id;
+
+    assert!(store.predict_local_destroy_block(pos, 7));
+    let events = store.take_pending_local_level_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, 2001);
+    assert_eq!(events[0].pos, pos);
+    assert_eq!(events[0].data, old_state);
+    assert!(store.take_pending_local_interaction_sound_actions().is_empty());
+}
+
+#[test]
+fn light_queue_generation_invalidation_keeps_fifo_and_counters_exact() {
+    let mut store = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    let pos_a = ChunkPos { x: 2, z: -3 };
+    let pos_b = ChunkPos { x: 3, z: -3 };
+
+    let mut pkt_a = synthetic_local_palette_chunk_packet();
+    pkt_a.x = pos_a.x;
+    pkt_a.z = pos_a.z;
+    let mut pkt_b = synthetic_local_palette_chunk_packet();
+    pkt_b.x = pos_b.x;
+    pkt_b.z = pos_b.z;
+
+    store.insert_level_chunk_with_light(pkt_a.clone()).unwrap();
+    store.insert_level_chunk_with_light(pkt_b).unwrap();
+    store
+        .queue_light_update(ProtocolLightUpdate {
+            chunk_x: pos_a.x,
+            chunk_z: pos_a.z,
+            light_data: light_update_data(
+                &[0b10],
+                &[],
+                &[],
+                &[],
+                vec![vec![0x22; LIGHT_ARRAY_BYTES]],
+                Vec::new(),
+            ),
+        })
+        .unwrap();
+    assert_eq!(store.queued_light_update_count(), 3);
+
+    // Forgetting pos_a invalidates its queued updates without touching pos_b.
+    assert!(store.forget_chunk(pos_a));
+    assert_eq!(store.queued_light_update_count(), 1);
+    assert_eq!(store.counters().light_updates_ignored, 1);
+
+    // Reloading pos_a with new light applies only the fresh generation after pos_b.
+    pkt_a.light_data = light_update_data(
+        &[0b10],
+        &[],
+        &[],
+        &[],
+        vec![vec![0x99; LIGHT_ARRAY_BYTES]],
+        Vec::new(),
+    );
+    store.insert_level_chunk_with_light(pkt_a).unwrap();
+    assert_eq!(store.queued_light_update_count(), 2);
+    assert_eq!(store.poll_queued_light_updates(), 2);
+    assert_eq!(store.queued_light_update_count(), 0);
+    assert_eq!(
+        store.probe_chunk(pos_a).unwrap().light.sky_packed(1),
+        Some(&[0x99; LIGHT_ARRAY_BYTES])
+    );
+    assert_eq!(store.counters().light_updates_applied, 0);
+    assert_eq!(store.counters().light_updates_ignored, 1);
+}

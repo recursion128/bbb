@@ -68,14 +68,14 @@ impl WorldStore {
         };
         let light = std::mem::take(&mut column.light);
         let light_array_count = light.sky_array_count() + light.block_array_count();
-        let stored = self.store_decoded_chunk(column);
+        let stored = self.store_decoded_chunk(column, true);
         self.counters.light_arrays_seen += light_array_count;
         if stored {
             // Vanilla defers the loaded chunk's terrain dirty marking and its
             // first renderability to the queued light closure; the chunk stays
             // light-disabled until that closure runs.
             self.chunks_pending_initial_light.insert(pos);
-            self.queued_light_updates.push_back(QueuedLightUpdate {
+            self.queued_light_updates.push(QueuedLightUpdate {
                 pos,
                 light,
                 initial_chunk_load: true,
@@ -87,7 +87,7 @@ impl WorldStore {
 
     pub fn insert_decoded_chunk(&mut self, column: ChunkColumn) {
         let pos = column.pos;
-        if self.store_decoded_chunk(column) {
+        if self.store_decoded_chunk(column, false) {
             // Direct callers deliver light inline with the column, so the
             // chunk is renderable immediately (vanilla's applyLightData →
             // setLightEnabled collapsed into the insert).
@@ -96,7 +96,11 @@ impl WorldStore {
         }
     }
 
-    fn store_decoded_chunk(&mut self, mut column: ChunkColumn) -> bool {
+    fn store_decoded_chunk(
+        &mut self,
+        mut column: ChunkColumn,
+        preserve_resident_light: bool,
+    ) -> bool {
         let pos = column.pos;
         let has_sky_light = self.dimension_has_sky_light();
         column.light.set_has_sky_light(has_sky_light);
@@ -112,8 +116,18 @@ impl WorldStore {
         self.prune_moving_pistons_in_chunk(pos);
         self.prune_trial_spawner_blocks_in_chunk(pos);
         self.first_chunk.get_or_insert(pos);
-        self.discard_queued_light_updates_for_chunk(pos);
-        self.discard_local_light_updates_for_chunk(pos);
+        if preserve_resident_light {
+            // Vanilla `ClientChunkCache.replaceWithPacketData` keeps the light
+            // engine's resident layers and queued updates intact across chunk
+            // resends (`ClientPacketListener.java:851-865`, `:2530-2553`).
+            if let Some(existing) = self.chunks.get(pos) {
+                column.light = existing.light.clone();
+                column.light.set_has_sky_light(has_sky_light);
+                self.discard_local_light_updates_for_chunk(pos);
+            }
+        } else {
+            self.discard_queued_light_updates_for_chunk(pos);
+        }
         self.chunks.push(column.into());
         self.advance_block_entity_render_revision();
         true
@@ -217,7 +231,7 @@ impl WorldStore {
             }
         };
         self.counters.light_updates_received += 1;
-        self.queued_light_updates.push_back(QueuedLightUpdate {
+        self.queued_light_updates.push(QueuedLightUpdate {
             pos: ChunkPos {
                 x: update.chunk_x,
                 z: update.chunk_z,
@@ -266,13 +280,7 @@ impl WorldStore {
     }
 
     pub(crate) fn clear_queued_light_updates(&mut self) {
-        let ignored = self
-            .queued_light_updates
-            .iter()
-            .filter(|update| update.counted_packet)
-            .count();
-        self.counters.light_updates_ignored += ignored;
-        self.queued_light_updates.clear();
+        self.counters.light_updates_ignored += self.queued_light_updates.clear();
         self.local_light_updates.clear();
         self.chunks_pending_initial_light.clear();
     }
@@ -306,7 +314,9 @@ impl WorldStore {
         // standalone incremental LightUpdate must not unblock a chunk whose
         // initial chunk-load light update is still pending.
         if initial_chunk_load {
-            self.chunks_pending_initial_light.remove(&pos);
+            if !self.queued_light_updates.has_pending_initial_load(pos) {
+                self.chunks_pending_initial_light.remove(&pos);
+            }
             // Vanilla's chunk-load closure: enableChunkLight →
             // setSectionRangeDirty(x±1, full height, z±1) → onChunkReadyToRender.
             self.mark_terrain_chunk_and_neighbors_changed(pos);
@@ -438,15 +448,7 @@ impl WorldStore {
 
     fn discard_queued_light_updates_for_chunk(&mut self, pos: ChunkPos) {
         self.discard_local_light_updates_for_chunk(pos);
-        let mut ignored = 0;
-        self.queued_light_updates.retain(|update| {
-            let keep = update.pos != pos;
-            if !keep && update.counted_packet {
-                ignored += 1;
-            }
-            keep
-        });
-        self.counters.light_updates_ignored += ignored;
+        self.counters.light_updates_ignored += self.queued_light_updates.discard_chunk(pos);
         // Vanilla's unload path disables the chunk's light exactly once.
         self.chunks_pending_initial_light.remove(&pos);
     }
@@ -700,6 +702,11 @@ impl WorldStore {
         let block_index = section_block_index(local_x, local_y, local_z);
         let block_value = section.block_states.value_at(block_index)?;
         let view = BlockView::of_state(pos, block_value.global_id);
+        let (block_name, block_properties) = crate::terrain::block_identity_for_state(
+            block_value.global_id,
+            &view,
+            &self.content_registry.0,
+        );
         let biome_index = section_biome_index(local_x / 4, local_y / 4, local_z / 4);
         let biome_value = section.biomes.value_at(biome_index);
 
@@ -714,8 +721,8 @@ impl WorldStore {
             block_state_id: block_value.global_id,
             material: view.material,
             fluid: view.fluid,
-            block_name: view.block_name.map(str::to_owned),
-            block_properties: view.block_properties.clone(),
+            block_name,
+            block_properties,
             block_palette_kind: section.block_states.palette_kind,
             block_palette_index: block_value.palette_index,
             biome_id: biome_value.map(|value| value.global_id),
@@ -786,13 +793,19 @@ impl WorldStore {
                 let y = section_base_y + i32::from(local_y);
                 let view = BlockView::of_state(BlockPos { x, y, z }, block_value.global_id);
                 if view.material != TerrainMaterialClass::Empty {
+                    let block_name = view.block_name.map(str::to_owned).or_else(|| {
+                        self.content_registry
+                            .0
+                            .block_by_state_id(view.block_state_id)
+                            .map(|(spec, _)| spec.resource_id().to_owned())
+                    });
                     return super::SurfaceColumnProbe {
                         x,
                         z,
                         loaded: true,
                         top_y: Some(y),
                         block_state_id: Some(view.block_state_id),
-                        block_name: view.block_name.map(str::to_owned),
+                        block_name,
                         is_fluid: view.fluid.is_some(),
                     };
                 }
@@ -816,10 +829,14 @@ impl WorldStore {
     /// local visual consumers can suppress only the affected effect.
     pub fn sample_block_collision_shape_is_full_block(&self, pos: BlockPos) -> Option<bool> {
         let probe = self.block_view(pos)?;
-        probe
-            .block_name
-            .as_ref()
-            .map(|_| crate::client::block_collision_shape_is_full_block(&probe, pos))
+        if probe.block_name.is_some() {
+            Some(crate::client::block_collision_shape_is_full_block(&probe, pos))
+        } else {
+            self.content_registry
+                .0
+                .block_by_state_id(probe.block_state_id)
+                .map(|(spec, _)| spec.full_cube_collision)
+        }
     }
 
     /// The stored biome holder at a loaded block position, without block diagnostics.
@@ -912,12 +929,19 @@ impl WorldStore {
         pos: BlockPos,
     ) -> Option<VanillaLightCoords> {
         let stored = self.sample_block_light(pos)?;
-        let facts = vanilla_block_state_render_facts(state_id)?;
+        let (light_emission, emissive_rendering) =
+            if let Some(facts) = vanilla_block_state_render_facts(state_id) {
+                (facts.light_emission(), facts.emissive_rendering())
+            } else if let Some((spec, _)) = self.content_registry.0.block_by_state_id(state_id) {
+                (spec.light_emission.min(15), false)
+            } else {
+                (0, false)
+            };
         Some(VanillaLightCoords::from_stored(
             stored.block,
             stored.sky,
-            facts.light_emission(),
-            facts.emissive_rendering(),
+            light_emission,
+            emissive_rendering,
         ))
     }
 
@@ -1295,18 +1319,14 @@ impl WorldStore {
             // Vanilla `MultiPlayerGameMode.destroyBlock` (`MultiPlayerGameMode.java:133`)
             // triggers client-local `LevelEvent(2001)` since `ServerLevel.levelEvent`
             // excludes the breaking player from the broadcast (`ServerLevel.java:1095-1105`).
+            // `LevelEventHandler.java:280-289` plays the break sound and particles from that
+            // single event.
             self.push_pending_local_level_event(bbb_protocol::packets::LevelEvent {
                 event_type: 2001,
                 pos,
                 data: old_block_state_id,
                 global: false,
             });
-            self.queue_local_interaction_sound_action(
-                crate::LocalInteractionSoundAction::BlockDestroy {
-                    pos,
-                    block_state_id: old_block_state_id,
-                },
-            );
         }
         predicted
     }
@@ -1511,7 +1531,7 @@ impl WorldStore {
             registries.block_entity_type_id_for_block_state(block_state_id);
         let keep_changed_block_entity = match (old_block_name, new_block_name) {
             (Some(old), Some(new)) if block_kind_changed => {
-                changed_state_keeps_block_entity(old, new)
+                changed_state_keeps_block_entity(registries, old, new)
             }
             _ => false,
         };
@@ -1756,12 +1776,22 @@ fn block_pos_is_in_section(pos: BlockPos, section_x: i32, section_y: i32, sectio
         && pos.z.div_euclid(16) == section_z
 }
 
-fn changed_state_keeps_block_entity(old_block_name: &str, new_block_name: &str) -> bool {
-    let Some(old_block_id) =
-        vanilla_block_type_for_resource_id(old_block_name).map(|block| block.id)
-    else {
-        return false;
+fn changed_state_keeps_block_entity(
+    registries: &crate::RegistrySet,
+    old_block_name: &str,
+    new_block_name: &str,
+) -> bool {
+    let is_command_block = |block_name: &str| {
+        matches!(
+            block_name,
+            "minecraft:command_block"
+                | "minecraft:chain_command_block"
+                | "minecraft:repeating_command_block"
+        )
     };
+    if is_command_block(old_block_name) && is_command_block(new_block_name) {
+        return true;
+    }
     let Some(new_block_id) =
         vanilla_block_type_for_resource_id(new_block_name).map(|block| block.id)
     else {
@@ -1775,17 +1805,25 @@ fn changed_state_keeps_block_entity(old_block_name: &str, new_block_name: &str) 
         (VANILLA_BLOCK_COPPER_GOLEM_STATUE_ID..=VANILLA_BLOCK_WAXED_OXIDIZED_COPPER_GOLEM_STATUE_ID)
             .contains(&block_id)
     };
-    let is_command_block = |block_name: &str| {
-        matches!(
-            block_name,
-            "minecraft:command_block"
-                | "minecraft:chain_command_block"
-                | "minecraft:repeating_command_block"
-        )
+    // Vanilla dispatches `shouldChangedStateKeepBlockEntity` on the new block's class
+    // and tests the old state against the live block tag
+    // (`CopperChestBlock.java:142-143`, `CopperGolemStatueBlock.java:136-137`).
+    let (tag, stock_match): (&str, fn(i32) -> bool) = if is_copper_chest(new_block_id) {
+        ("minecraft:copper_chests", is_copper_chest)
+    } else if is_copper_golem_statue(new_block_id) {
+        ("minecraft:copper_golem_statues", is_copper_golem_statue)
+    } else {
+        return false;
     };
-    (is_copper_chest(old_block_id) && is_copper_chest(new_block_id))
-        || (is_copper_golem_statue(old_block_id) && is_copper_golem_statue(new_block_id))
-        || (is_command_block(old_block_name) && is_command_block(new_block_name))
+    if registries.has_synced_tags("minecraft:block") {
+        registries
+            .holder_id_by_resource_id("minecraft:block", old_block_name)
+            .is_some_and(|old_holder_id| {
+                registries.holder_is_in_tag("minecraft:block", tag, old_holder_id)
+            })
+    } else {
+        vanilla_block_type_for_resource_id(old_block_name).is_some_and(|block| stock_match(block.id))
+    }
 }
 
 fn chunk_is_in_view(view: ChunkViewState, pos: ChunkPos) -> bool {

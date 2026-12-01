@@ -1,11 +1,16 @@
 use std::collections::BTreeMap;
 
 use bbb_protocol::{
-    block_state_types::vanilla_block_state_identity, registry_data_types::VanillaFluidIdentity,
+    block_state_types::vanilla_block_state_identity, content_registry::ContentRegistry,
+    registry_data_types::VanillaFluidIdentity,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{particles::ParticleKind, BlockPos, ChunkPos, PaletteKind};
+
+/// Synthetic integer property name for multi-state custom mod blocks
+/// (`0..spec.state_count`), matching server command parsing and chunk persistence.
+pub const MOD_STATE_OFFSET_PROPERTY: &str = "bbb_state_offset";
 
 mod generated_26_1;
 
@@ -99,6 +104,26 @@ impl BlockView {
     pub fn property(&self, name: &str) -> Option<&'static str> {
         self.block_properties.get(name).map(String::as_str)
     }
+}
+
+/// Resolves the live block resource id and state properties for both Vanilla
+/// and session-registered custom block states.
+pub(crate) fn block_identity_for_state(
+    block_state_id: i32,
+    view: &BlockView,
+    content_registry: &ContentRegistry,
+) -> (Option<String>, BTreeMap<String, String>) {
+    if let Some(name) = view.block_name {
+        return (Some(name.to_owned()), view.block_properties.clone());
+    }
+    let Some((spec, offset)) = content_registry.block_by_state_id(block_state_id) else {
+        return (None, BTreeMap::new());
+    };
+    let mut properties = BTreeMap::new();
+    if spec.state_count > 1 {
+        properties.insert(MOD_STATE_OFFSET_PROPERTY.to_string(), offset.to_string());
+    }
+    (Some(spec.resource_id().to_owned()), properties)
 }
 
 #[cfg(test)]
