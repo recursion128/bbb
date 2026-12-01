@@ -23,7 +23,9 @@ env:
 jobs:
   publish-ghcr:
     name: Build & Publish GHCR Image (linux/amd64)
-    runs-on: ubuntu-latest
+    # Build binaries on a pinned older Ubuntu LTS so glibc symbols stay forward-compatible
+    # with the Ubuntu LTS base image declared in packaging/Dockerfile.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -106,10 +108,7 @@ jobs:
       - name: Build and smoke-test container image
         run: |
           set -euo pipefail
-          . /etc/os-release
-          base_image="ubuntu:${VERSION_ID}"
-          echo "BASE_IMAGE=${base_image}" >> "${GITHUB_ENV}"
-          docker build -f packaging/Dockerfile --build-arg "BASE_IMAGE=${base_image}" -t bbb-local-smoke:test "${{ runner.temp }}/docker-context"
+          docker build -f packaging/Dockerfile -t bbb-local-smoke:test "${{ runner.temp }}/docker-context"
           docker run --rm bbb-local-smoke:test /usr/local/bin/bbb-server --help >/dev/null
           docker run --rm bbb-local-smoke:test /usr/local/bin/bbb-admin --help >/dev/null
           docker run --rm bbb-local-smoke:test /usr/local/bin/bbb-web-host --help >/dev/null
@@ -126,8 +125,6 @@ jobs:
         with:
           context: ${{ runner.temp }}/docker-context
           file: packaging/Dockerfile
-          build-args: |
-            BASE_IMAGE=${{ env.BASE_IMAGE }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

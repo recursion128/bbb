@@ -1,8 +1,7 @@
 # Runtime container image for bbb-server, bbb-admin, and bbb-web-host (with prebuilt WASM bundle).
 # Built in CI from a staged context containing:
 #   bin/bbb-server, bin/bbb-admin, bin/bbb-web-host, web-dist/, LICENSE-MIT, LICENSE-APACHE
-ARG BASE_IMAGE=ubuntu:26.04
-FROM ${BASE_IMAGE}
+FROM ubuntu:26.04
 
 LABEL org.opencontainers.image.source="https://github.com/recursion128/bbb" \
       org.opencontainers.image.description="BBB Minecraft Java 26.1 dedicated server, admin CLI, and WebGPU client gateway" \

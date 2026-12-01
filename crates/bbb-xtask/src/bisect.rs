@@ -60,8 +60,9 @@ Usage:
   cargo dev batch-gate [<good-commit>..<bad-commit>]
 
 Bisects a first-parent commit range using `cargo dev gate` in an isolated
-temporary worktree to identify the first failing commit. When omitted, defaults
-to `<last-gated>..HEAD` from `.git/bbb/last-gated`."
+temporary worktree to locate a pass-to-fail boundary commit (assumes a single
+pass-to-fail transition in the range). When omitted, defaults to
+`<last-gated>..HEAD` from `.git/bbb/last-gated`."
     );
 }
 

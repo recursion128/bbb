@@ -19,6 +19,7 @@ use crate::toolchain::{
 const LEASE_LOCK_STALE_SECS: u64 = 60;
 const LEASE_LOCK_RETRY_MS: u64 = 50;
 const LEASE_LOCK_MAX_ATTEMPTS: usize = 200;
+const PENDING_CREATE_STALE_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellKind {
@@ -148,12 +149,7 @@ impl LeaseFileLock {
                     return Ok(Self { lock_path });
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    let is_stale = fs::metadata(&lock_path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-                        .is_some_and(|age| age.as_secs() >= LEASE_LOCK_STALE_SECS);
-                    if is_stale {
+                    if is_lock_file_stale(&lock_path, LEASE_LOCK_STALE_SECS) {
                         let _ = fs::remove_file(&lock_path);
                         continue;
                     }
@@ -210,9 +206,81 @@ fn write_leases(lease_file: &Path, leases: &[(usize, String)]) -> Result<(), Xta
     Ok(())
 }
 
-/// Garbage-collect leases whose worker worktree directory no longer exists on disk.
-pub(crate) fn gc_stale_leases(
+fn is_lock_file_stale(path: &Path, stale_secs: u64) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+        .is_some_and(|age| age.as_secs() >= stale_secs)
+}
+
+fn pending_lease_path(lease_dir: &Path, lane: &str) -> PathBuf {
+    lease_dir.join(format!("creating-{lane}.lock"))
+}
+
+fn has_live_pending_reservation(lease_dir: &Path, lane: &str) -> bool {
+    let path = pending_lease_path(lease_dir, lane);
+    if !path.is_file() {
+        return false;
+    }
+    if is_lock_file_stale(&path, PENDING_CREATE_STALE_SECS) {
+        let _ = fs::remove_file(&path);
+        return false;
+    }
+    true
+}
+
+/// Protects a newly leased target slot until `git worktree add` creates the directory on disk.
+#[derive(Debug)]
+pub(crate) struct PendingLeaseGuard {
+    path: PathBuf,
+}
+
+impl PendingLeaseGuard {
+    pub(crate) fn acquire(lease_dir: &Path, lane: &str) -> Result<Self, XtaskError> {
+        fs::create_dir_all(lease_dir)
+            .map_err(|err| XtaskError::failed(format!("create {}: {err}", lease_dir.display())))?;
+        let path = pending_lease_path(lease_dir, lane);
+        for _ in 0..2 {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "pid={}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    if is_lock_file_stale(&path, PENDING_CREATE_STALE_SECS) {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    return Err(XtaskError::usage(format!(
+                        "worker creation already in progress: {lane}"
+                    )));
+                }
+                Err(err) => {
+                    return Err(XtaskError::failed(format!(
+                        "create pending lease {}: {err}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        Err(XtaskError::usage(format!(
+            "worker creation already in progress: {lane}"
+        )))
+    }
+}
+
+impl Drop for PendingLeaseGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Garbage-collect leases whose worker worktree directory no longer exists on disk
+/// and which do not hold an active in-progress creation reservation.
+pub(crate) fn gc_stale_leases_with_reservations(
     toplevel: &Path,
+    reservation_dir: Option<&Path>,
     leases: &mut Vec<(usize, String)>,
     keep_lane: Option<&str>,
 ) -> bool {
@@ -221,9 +289,22 @@ pub(crate) fn gc_stale_leases(
         if keep_lane == Some(owner.as_str()) {
             return true;
         }
+        if reservation_dir.is_some_and(|dir| has_live_pending_reservation(dir, owner)) {
+            return true;
+        }
         worktree_path(toplevel, owner).is_ok_and(|path| path.exists())
     });
     leases.len() != before
+}
+
+/// Garbage-collect leases whose worker worktree directory no longer exists on disk.
+#[cfg(test)]
+pub(crate) fn gc_stale_leases(
+    toplevel: &Path,
+    leases: &mut Vec<(usize, String)>,
+    keep_lane: Option<&str>,
+) -> bool {
+    gc_stale_leases_with_reservations(toplevel, None, leases, keep_lane)
 }
 
 fn target_pool_lookup(root: &Path, lane: &str) -> Option<PathBuf> {
@@ -234,16 +315,17 @@ fn target_pool_lookup(root: &Path, lane: &str) -> Option<PathBuf> {
         .map(|(slot, _)| target_pool_slot_dir(slot))
 }
 
-fn target_pool_lease(root: &Path, lane: &str) -> Result<PathBuf, XtaskError> {
-    let primary = primary_worktree_root(root).unwrap_or_else(|_| root.to_path_buf());
-    let file = target_pool_lease_file(&primary)?;
-    let _lock = LeaseFileLock::acquire(&file)?;
-    let mut leases = read_leases(&file);
-    let pruned = gc_stale_leases(&primary, &mut leases, Some(lane));
+fn allocate_target_pool_slot(
+    primary: &Path,
+    file: &Path,
+    lane: &str,
+) -> Result<PathBuf, XtaskError> {
+    let mut leases = read_leases(file);
+    let pruned = gc_stale_leases_with_reservations(primary, file.parent(), &mut leases, Some(lane));
     if let Some((slot, _)) = leases.iter().find(|(_, l)| l == lane) {
         let slot = *slot;
         if pruned {
-            write_leases(&file, &leases)?;
+            write_leases(file, &leases)?;
         }
         return Ok(target_pool_slot_dir(slot));
     }
@@ -251,12 +333,12 @@ fn target_pool_lease(root: &Path, lane: &str) -> Result<PathBuf, XtaskError> {
     for slot in 1..=max {
         if !leases.iter().any(|(s, _)| *s == slot) {
             leases.push((slot, lane.to_string()));
-            write_leases(&file, &leases)?;
+            write_leases(file, &leases)?;
             return Ok(target_pool_slot_dir(slot));
         }
     }
     if pruned {
-        write_leases(&file, &leases)?;
+        write_leases(file, &leases)?;
     }
     let mut msg = format!(
         "target pool: every slot 1..{max} is leased; release one with cargo worker cleanup/release"
@@ -265,6 +347,29 @@ fn target_pool_lease(root: &Path, lane: &str) -> Result<PathBuf, XtaskError> {
         msg.push_str(&format!("\n  lane-{slot} -> {owner}"));
     }
     Err(XtaskError::with_code(3, msg))
+}
+
+#[cfg(test)]
+fn target_pool_lease(root: &Path, lane: &str) -> Result<PathBuf, XtaskError> {
+    let primary = primary_worktree_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let file = target_pool_lease_file(&primary)?;
+    let _lock = LeaseFileLock::acquire(&file)?;
+    allocate_target_pool_slot(&primary, &file, lane)
+}
+
+fn target_pool_lease_for_create(
+    root: &Path,
+    lane: &str,
+) -> Result<(PathBuf, PendingLeaseGuard), XtaskError> {
+    let primary = primary_worktree_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let file = target_pool_lease_file(&primary)?;
+    let _lock = LeaseFileLock::acquire(&file)?;
+    let lease_dir = file
+        .parent()
+        .ok_or_else(|| XtaskError::failed(format!("invalid lease path {}", file.display())))?;
+    let pending = PendingLeaseGuard::acquire(lease_dir, lane)?;
+    let slot = allocate_target_pool_slot(&primary, &file, lane)?;
+    Ok((slot, pending))
 }
 
 fn target_pool_release(root: &Path, lane: &str) -> Result<(), XtaskError> {
@@ -280,7 +385,7 @@ fn target_pool_release(root: &Path, lane: &str) -> Result<(), XtaskError> {
         .into_iter()
         .filter(|(_, l)| l != lane)
         .collect();
-    gc_stale_leases(&primary, &mut leases, None);
+    gc_stale_leases_with_reservations(&primary, file.parent(), &mut leases, None);
     write_leases(&file, &leases)
 }
 
@@ -691,24 +796,39 @@ fn worker_create(root: &Path, name: &str, base_ref: &str) -> Result<ExitCode, Xt
     }
 
     let vanilla_root = resolve_worker_vanilla_root(&toplevel)?;
-    let target = target_pool_lease(&toplevel, name)?;
-    fs::create_dir_all(&target)
-        .map_err(|err| XtaskError::failed(format!("create {}: {err}", target.display())))?;
+    let (target, pending) = target_pool_lease_for_create(&toplevel, name)?;
+    if let Err(err) = fs::create_dir_all(&target) {
+        drop(pending);
+        let _ = target_pool_release(&toplevel, name);
+        return Err(XtaskError::failed(format!(
+            "create {}: {err}",
+            target.display()
+        )));
+    }
 
-    let status = Command::new("git")
+    let status = match Command::new("git")
         .arg("-C")
         .arg(&toplevel)
         .args(["worktree", "add", "-b", &branch])
         .arg(&path)
         .arg(base_ref)
         .status()
-        .map_err(|err| XtaskError::failed(format!("git worktree add: {err}")))?;
+    {
+        Ok(status) => status,
+        Err(err) => {
+            drop(pending);
+            let _ = target_pool_release(&toplevel, name);
+            return Err(XtaskError::failed(format!("git worktree add: {err}")));
+        }
+    };
     if !status.success() {
+        drop(pending);
         let _ = target_pool_release(&toplevel, name);
         return Err(XtaskError::failed(format!(
             "git worktree add exited with {status}"
         )));
     }
+    drop(pending);
 
     print_worker_summary(name, &path, &branch, &target, vanilla_root.as_deref());
     println!("\nRun focused tests with:");
@@ -1227,5 +1347,55 @@ mod tests {
             worker_web_out_dir(slot),
             PathBuf::from("/pool/bbb-web-dist-lane-3")
         );
+    }
+
+    #[test]
+    fn pending_create_reservation_protects_slot_from_parallel_gc_until_dropped() {
+        let tmp = env::temp_dir().join(format!("bbb-xtask-worker-pending-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let repo = tmp.join("bbb");
+        fs::create_dir_all(&repo).unwrap();
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        // Worker A leases a slot for creation before its worktree directory exists on disk.
+        let (slot_a, pending_a) = target_pool_lease_for_create(&repo, "alpha").unwrap();
+        assert_eq!(slot_a, target_pool_slot_dir(1));
+        assert!(!worktree_path(&repo, "alpha").unwrap().exists());
+
+        // Concurrent worker B creation must NOT reclaim alpha's slot.
+        let (slot_b, pending_b) = target_pool_lease_for_create(&repo, "beta").unwrap();
+        assert_eq!(slot_b, target_pool_slot_dir(2));
+
+        let lease_file = target_pool_lease_file(&repo).unwrap();
+        assert_eq!(
+            read_leases(&lease_file),
+            vec![(1, "alpha".to_string()), (2, "beta".to_string())]
+        );
+
+        // Concurrent creation of the same worker name is rejected while in progress.
+        let dup_err = target_pool_lease_for_create(&repo, "alpha").unwrap_err();
+        assert!(dup_err.message().contains("already in progress"));
+
+        // Once worker A finishes creating its worktree and drops the guard, its lease stays live.
+        fs::create_dir_all(worktree_path(&repo, "alpha").unwrap()).unwrap();
+        drop(pending_a);
+
+        // If worker B drops its guard without creating a worktree, subsequent GC reclaims slot 2.
+        drop(pending_b);
+        let (slot_c, pending_c) = target_pool_lease_for_create(&repo, "gamma").unwrap();
+        assert_eq!(slot_c, target_pool_slot_dir(2));
+        assert_eq!(
+            read_leases(&lease_file),
+            vec![(1, "alpha".to_string()), (2, "gamma".to_string())]
+        );
+        drop(pending_c);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

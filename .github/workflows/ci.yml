@@ -50,6 +50,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -81,7 +83,19 @@ jobs:
         run: cargo dev bootstrap --skip-vanilla --skip-cross-target
 
       - name: Run L0 static lints (portable)
-        run: cargo dev lint --skip-vanilla
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${PR_BASE_SHA}" ]]; then
+            export BBB_DIFF_CHECK_BASE="${PR_BASE_SHA}"
+          elif [[ -n "${PUSH_BEFORE_SHA}" ]] \
+            && [[ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]] \
+            && git rev-parse --verify --quiet "${PUSH_BEFORE_SHA}^{commit}" >/dev/null; then
+            export BBB_DIFF_CHECK_BASE="${PUSH_BEFORE_SHA}"
+          fi
+          cargo dev lint --skip-vanilla
 
       - name: Run Python unit test suite
         run: cargo dev py-test --suite unit
@@ -729,10 +743,25 @@ jobs:
           else
             tag="nightly"
             notes="Automated multi-platform release build from \`${GITHUB_SHA}\` (desktop client for Linux/Windows, dedicated server + admin + WebGPU gateway for Linux/macOS)."
+            # Explicitly move the rolling `nightly` tag ref to GITHUB_SHA because
+            # GitHub ignores `target_commitish` on `gh release edit` when a tag already exists.
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${tag}" \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true >/dev/null
+            else
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+                -f ref="refs/tags/${tag}" \
+                -f sha="${GITHUB_SHA}" >/dev/null
+            fi
+            resolved_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq '.object.sha')
+            if [[ "${resolved_sha}" != "${GITHUB_SHA}" ]]; then
+              echo "error: rolling tag ${tag} resolved to ${resolved_sha}, expected ${GITHUB_SHA}" >&2
+              exit 1
+            fi
             if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
               gh release edit "${tag}" \
                 --repo "${GITHUB_REPOSITORY}" \
-                --target "${GITHUB_SHA}" \
                 --title "bbb nightly" \
                 --notes "${notes}" \
                 --prerelease
@@ -740,7 +769,6 @@ jobs:
             else
               gh release create "${tag}" \
                 --repo "${GITHUB_REPOSITORY}" \
-                --target "${GITHUB_SHA}" \
                 --title "bbb nightly" \
                 --notes "${notes}" \
                 --prerelease \

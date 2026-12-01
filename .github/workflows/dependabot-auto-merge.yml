@@ -86,6 +86,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -126,11 +127,13 @@ jobs:
             exit 0
           fi
 
+          merged=false
           if gh api -X PUT "repos/${GH_REPO}/pulls/${pr_number}/merge" \
             -f merge_method=squash \
             -f sha="$HEAD_SHA" >/dev/null; then
             gh api -X DELETE "repos/${GH_REPO}/git/refs/heads/${HEAD_BRANCH}" >/dev/null 2>&1 || true
             echo "Merged PR #${pr_number} (${HEAD_BRANCH}@${HEAD_SHA})."
+            merged=true
           else
             gh pr merge "$pr_number" \
               --repo "$GH_REPO" \
@@ -138,4 +141,16 @@ jobs:
               --squash \
               --delete-branch \
               --match-head-commit "$HEAD_SHA"
+            if [[ "$(gh api "repos/${GH_REPO}/pulls/${pr_number}" --jq '.merged')" == "true" ]]; then
+              merged=true
+            fi
+          fi
+
+          if [[ "$merged" == "true" ]]; then
+            # Pushes created with GITHUB_TOKEN suppress `on: push` workflow runs, while
+            # `workflow_dispatch` is permitted and publishes latest + sha-<commit> to GHCR.
+            gh workflow run container.yml --repo "$GH_REPO" --ref main
+            echo "Dispatched container.yml on main after merging PR #${pr_number}."
+          else
+            echo "Enabled deferred auto-merge for PR #${pr_number}; container.yml not dispatched yet."
           fi

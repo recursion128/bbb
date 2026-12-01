@@ -262,7 +262,11 @@ pub fn target_dir_for_arg_with_root(arg: &str, root: &Path) -> Result<PathBuf, X
         return Err(XtaskError::usage("target suffix must not be empty"));
     }
     let path = Path::new(arg);
-    if path.parent() == Some(root) {
+    if !path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+        && path.parent() == Some(root)
+    {
         if let Some(suffix) = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -271,10 +275,6 @@ pub fn target_dir_for_arg_with_root(arg: &str, root: &Path) -> Result<PathBuf, X
             validate_target_suffix(suffix)?;
             return Ok(root.join(format!("bbb-target-{suffix}")));
         }
-    }
-    if let Some(suffix) = arg.strip_prefix("/tmp/bbb-target-") {
-        validate_target_suffix(suffix)?;
-        return Ok(PathBuf::from(format!("/tmp/bbb-target-{suffix}")));
     }
     if arg.contains('/') || arg.contains('\\') {
         return Err(XtaskError::usage(format!(

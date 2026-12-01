@@ -86,7 +86,7 @@ Tooling, lints & gates:
   check-targets                            check host + wasm32 + second-platform
   e2e <server|web|client|server-release>   run unified end-to-end playable gates
   gate [--dry-run] [--skip-vanilla]        run full (or portable) gate steps & stamp
-  batch-gate [<good>..<bad>]               bisect first failing commit in range
+  batch-gate [<good>..<bad>]               bisect pass-to-fail boundary commit in range
   install-hooks                            install .git/hooks/pre-commit
   pre-commit                               run pre-commit checks
 
@@ -574,8 +574,10 @@ source = \"registry+https://github.com/rust-lang/crates.io-index\"
             target_dir_for_arg_with_root("foo", &root_with_sep).unwrap(),
             full_path
         );
+        // Active root must govern every absolute path, including `/tmp/bbb-target-*`.
+        assert!(target_dir_for_arg_with_root("/tmp/bbb-target-bar", &root_with_sep).is_err());
         assert_eq!(
-            target_dir_for_arg_with_root("/tmp/bbb-target-bar", &root_with_sep).unwrap(),
+            target_dir_for_arg_with_root("/tmp/bbb-target-bar", Path::new("/tmp")).unwrap(),
             PathBuf::from("/tmp/bbb-target-bar")
         );
         assert!(target_dir_for_arg_with_root("", &root_with_sep).is_err());

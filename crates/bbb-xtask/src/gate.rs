@@ -390,15 +390,7 @@ pub fn run_gate(root: &Path, args: &[String]) -> Result<ExitCode, XtaskError> {
                 ])
             })?;
         }
-        r.step("diff-check", "git diff --check", || {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(["diff", "--check"])
-                .status()
-                .map_err(|err| XtaskError::failed(format!("git diff --check: {err}")))?;
-            Ok(status.code().unwrap_or(1))
-        })?;
+        r.step("diff-check", "git diff --check", || run_diff_check(root))?;
         // `cargo clippy --workspace --all-targets` already type-checks every
         // library, binary, test, bench, and example target; also check any
         // extra feature-gated Criterion benches if present.
@@ -541,15 +533,7 @@ pub fn run_lint(root: &Path, args: &[String]) -> Result<ExitCode, XtaskError> {
             .map_err(|err| XtaskError::failed(format!("cargo fmt: {err}")))?;
         Ok(status.code().unwrap_or(1))
     })?;
-    r.step("diff-check", "git diff --check", || {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["diff", "--check"])
-            .status()
-            .map_err(|err| XtaskError::failed(format!("git diff --check: {err}")))?;
-        Ok(status.code().unwrap_or(1))
-    })?;
+    r.step("diff-check", "git diff --check", || run_diff_check(root))?;
     r.step("p0", "P0 audit", || {
         run_py(&["python", "scripts/audit_p0.py"])
     })?;
@@ -634,7 +618,53 @@ fn pre_commit_docs_lint_args(has_vanilla: bool, require_vanilla: bool) -> Vec<St
     args
 }
 
-fn run_pre_commit_diff_check(root: &Path) -> Result<ExitCode, XtaskError> {
+fn git_stdout_opt(root: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn resolve_committed_diff_base(
+    root: &Path,
+    explicit_base: Option<&str>,
+) -> Result<Option<String>, XtaskError> {
+    if let Some(base) = explicit_base {
+        let spec = format!("{base}^{{commit}}");
+        if git_stdout_opt(root, &["rev-parse", "--verify", "--quiet", &spec]).is_none() {
+            return Err(XtaskError::failed(format!(
+                "BBB_DIFF_CHECK_BASE commit not found: {base}"
+            )));
+        }
+        return Ok(Some(base.to_string()));
+    }
+    let Some(head) = git_stdout_opt(root, &["rev-parse", "--verify", "--quiet", "HEAD"]) else {
+        return Ok(None);
+    };
+    for candidate in ["main", "refs/remotes/origin/main"] {
+        if git_stdout_opt(root, &["rev-parse", "--verify", "--quiet", candidate]).is_some() {
+            if let Some(merge_base) = git_stdout_opt(root, &["merge-base", "HEAD", candidate]) {
+                if merge_base != head {
+                    return Ok(Some(merge_base));
+                }
+            }
+            break;
+        }
+    }
+    Ok(git_stdout_opt(
+        root,
+        &["rev-parse", "--verify", "--quiet", "HEAD~1"],
+    ))
+}
+
+fn run_working_tree_diff_check(root: &Path) -> Result<i32, XtaskError> {
     for args in [
         &["diff", "--cached", "--check"][..],
         &["diff", "--check"][..],
@@ -646,10 +676,46 @@ fn run_pre_commit_diff_check(root: &Path) -> Result<ExitCode, XtaskError> {
             .status()
             .map_err(|err| XtaskError::failed(format!("git {}: {err}", args.join(" "))))?;
         if !status.success() {
-            return Ok(status_to_exit_code(status));
+            return Ok(status.code().unwrap_or(1));
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
+}
+
+fn run_diff_check_with_base(root: &Path, explicit_base: Option<&str>) -> Result<i32, XtaskError> {
+    let wt_code = run_working_tree_diff_check(root)?;
+    if wt_code != 0 {
+        return Ok(wt_code);
+    }
+    if let Some(base) = resolve_committed_diff_base(root, explicit_base)? {
+        let range = format!("{base}...HEAD");
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["diff", "--check", &range])
+            .status()
+            .map_err(|err| XtaskError::failed(format!("git diff --check {range}: {err}")))?;
+        if !status.success() {
+            return Ok(status.code().unwrap_or(1));
+        }
+    }
+    Ok(0)
+}
+
+fn run_diff_check(root: &Path) -> Result<i32, XtaskError> {
+    let explicit = env::var("BBB_DIFF_CHECK_BASE")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    run_diff_check_with_base(root, explicit.as_deref())
+}
+
+fn run_pre_commit_diff_check(root: &Path) -> Result<ExitCode, XtaskError> {
+    let code = run_working_tree_diff_check(root)?;
+    Ok(if code == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(u8::try_from(code).unwrap_or(1))
+    })
 }
 
 pub fn run_pre_commit(root: &Path) -> Result<ExitCode, XtaskError> {
@@ -770,6 +836,70 @@ mod tests {
         fs::write(tmp.join("file.txt"), "clean again\n").unwrap();
         run_git(&["add", "file.txt"]);
         assert_eq!(run_pre_commit_diff_check(&tmp).unwrap(), ExitCode::SUCCESS);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn diff_check_covers_staged_unstaged_and_committed_branch_changes() {
+        let tmp = env::temp_dir().join(format!("bbb-xtask-diff-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&tmp)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        run_git(&["init", "-q", "-b", "main"]);
+        run_git(&["config", "user.name", "Gate Test"]);
+        run_git(&["config", "user.email", "gate-test@bbb.invalid"]);
+        fs::write(tmp.join("file.txt"), "clean\n").unwrap();
+        run_git(&["add", "file.txt"]);
+        run_git(&["commit", "-qm", "base"]);
+        let base_sha = run_git(&["rev-parse", "HEAD"]);
+
+        run_git(&["checkout", "-qb", "worker/ws-test"]);
+
+        // Staged whitespace error must fail even when unstaged diff is empty.
+        fs::write(tmp.join("file.txt"), "staged   \n").unwrap();
+        run_git(&["add", "file.txt"]);
+        assert_ne!(run_diff_check_with_base(&tmp, None).unwrap(), 0);
+
+        // Committed whitespace error on a clean checkout must fail against main merge-base and explicit base.
+        run_git(&["commit", "-qm", "bad whitespace"]);
+        let bad_sha = run_git(&["rev-parse", "HEAD"]);
+        assert_ne!(run_diff_check_with_base(&tmp, None).unwrap(), 0);
+        assert_ne!(run_diff_check_with_base(&tmp, Some(&base_sha)).unwrap(), 0);
+
+        // A clean follow-up commit passes when checking strictly after bad_sha,
+        // while still failing when checking from base_sha if the bad line remains.
+        fs::write(tmp.join("other.txt"), "clean other\n").unwrap();
+        run_git(&["add", "other.txt"]);
+        run_git(&["commit", "-qm", "clean follow-up"]);
+        assert_eq!(run_diff_check_with_base(&tmp, Some(&bad_sha)).unwrap(), 0);
+        assert_ne!(run_diff_check_with_base(&tmp, Some(&base_sha)).unwrap(), 0);
+
+        // Fixing the bad line makes the whole branch diff pass.
+        fs::write(tmp.join("file.txt"), "clean fixed\n").unwrap();
+        run_git(&["add", "file.txt"]);
+        run_git(&["commit", "-qm", "fix whitespace"]);
+        assert_eq!(run_diff_check_with_base(&tmp, None).unwrap(), 0);
+        assert_eq!(run_diff_check_with_base(&tmp, Some(&base_sha)).unwrap(), 0);
+
+        // Missing explicit base fails closed instead of silently skipping.
+        assert!(run_diff_check_with_base(&tmp, Some("deadbeefdeadbeef")).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }
