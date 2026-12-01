@@ -54,6 +54,7 @@ pub(crate) fn held_item_models_with_variant_textures(
         // stack comes from `LivingEntity.getItemHeldByArm(arm)`, so a left-main-arm entity swaps which
         // logical hand slot is attached to the right/left arm.
         match instance.kind {
+            EntityModelKind::Player { .. } if instance.render_state.kind.player().is_spectator => {}
             EntityModelKind::Player { .. }
             | EntityModelKind::Zombie { .. }
             | EntityModelKind::ZombieVariant { .. }

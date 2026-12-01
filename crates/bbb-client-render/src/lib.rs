@@ -34,9 +34,9 @@ pub mod terrain;
 
 pub use crate::block_destroy::BlockDestroyOverlay;
 pub use crate::camera::{
-    AabbFrustumIntersection, CameraFrustum, CameraHurtEffect, CameraPose, CameraSpinningEffect,
-    CameraViewBobEffect, ClearColor, FogEnvironment, LevelLighting, LightmapEnvironment,
-    VANILLA_DEFAULT_LIGHTMAP_AMBIENT_COLOR, VANILLA_DEFAULT_LIGHTMAP_BLOCK_FACTOR,
+    snapped_world_render_origin, AabbFrustumIntersection, CameraFrustum, CameraHurtEffect,
+    CameraPose, CameraSpinningEffect, CameraViewBobEffect, ClearColor, FogEnvironment,
+    LevelLighting, LightmapEnvironment, VANILLA_DEFAULT_LIGHTMAP_AMBIENT_COLOR, VANILLA_DEFAULT_LIGHTMAP_BLOCK_FACTOR,
     VANILLA_DEFAULT_LIGHTMAP_BLOCK_LIGHT_TINT, VANILLA_DEFAULT_LIGHTMAP_BRIGHTNESS_FACTOR,
     VANILLA_DEFAULT_LIGHTMAP_NIGHT_VISION_COLOR, VANILLA_DEFAULT_LIGHTMAP_SKY_FACTOR,
     VANILLA_DEFAULT_LIGHTMAP_SKY_LIGHT_COLOR, VANILLA_DEFAULT_RENDER_DISTANCE_CHUNKS,

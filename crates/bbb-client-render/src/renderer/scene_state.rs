@@ -13,6 +13,9 @@ pub struct RendererCameraFrame {
     pub fog_environment: FogEnvironment,
     pub sky_environment: SkyEnvironment,
     pub pose: Option<CameraPose>,
+    /// Exact `f64` camera eye position in world coordinates when available.
+    /// Used to anchor camera-relative entity/debug rendering near ±30M blocks.
+    pub camera_eye: Option<[f64; 3]>,
     pub hurt_effect: Option<CameraHurtEffect>,
     pub view_bob_effect: Option<CameraViewBobEffect>,
     pub spinning_effect: Option<CameraSpinningEffect>,
@@ -28,6 +31,7 @@ impl Default for RendererCameraFrame {
             fog_environment: FogEnvironment::default(),
             sky_environment: SkyEnvironment::default(),
             pose: None,
+            camera_eye: None,
             hurt_effect: None,
             view_bob_effect: None,
             spinning_effect: None,
@@ -145,12 +149,13 @@ impl Renderer {
         previous
     }
 
-    fn replace_camera_frame_inputs(&mut self, frame: RendererCameraFrame) -> (bool, bool) {
+    fn replace_camera_frame_inputs(&mut self, frame: RendererCameraFrame) -> (bool, bool, bool) {
         let RendererCameraFrame {
             lightmap_environment,
             fog_environment,
             sky_environment,
             pose,
+            camera_eye,
             hurt_effect,
             view_bob_effect,
             spinning_effect,
@@ -168,9 +173,13 @@ impl Renderer {
             self.pack.celestial_atlas.as_ref(),
         );
 
-        let previous_sort_position = self.camera_sort_position();
+        let previous_sort_position = self.entity_camera_sort_position();
+        let next_origin = crate::camera::snapped_world_render_origin(camera_eye);
+        let origin_changed = self.entity_render_origin != next_origin;
         let pose_changed = self.camera_pose != pose;
         self.camera_pose = pose;
+        self.camera_eye = camera_eye;
+        self.entity_render_origin = next_origin;
         self.camera_hurt_effect = hurt_effect;
         self.camera_view_bob_effect = view_bob_effect;
         self.camera_spinning_effect = spinning_effect;
@@ -179,7 +188,8 @@ impl Renderer {
         self.shader_game_time_ticks = sanitize_shader_game_time_ticks(shader_game_time_ticks);
         (
             pose_changed,
-            previous_sort_position != self.camera_sort_position(),
+            previous_sort_position != self.entity_camera_sort_position(),
+            origin_changed,
         )
     }
 
@@ -190,12 +200,17 @@ impl Renderer {
         clouds: Option<(CloudEnvironment, CloudFrame)>,
     ) {
         let clouds_were_visible = self.has_cloud_draws();
-        let (pose_changed, sort_position_changed) = self.replace_camera_frame_inputs(camera);
+        let (pose_changed, sort_position_changed, origin_changed) =
+            self.replace_camera_frame_inputs(camera);
         // Vanilla `LevelRenderer.compileSections` (`LevelRenderer.java:1005,1264`) schedules
         // translucent section resorts every frame even when the camera is stationary so queued
         // sections finish draining.
         self.resort_translucent_terrain_for_camera();
+        if origin_changed {
+            self.pack.entity_extract.clear();
+        }
         if entities_changed
+            || (origin_changed && !self.entity_model_instances.is_empty())
             || (pose_changed
                 && self.pack.entity_model_texture_atlas.is_some()
                 && !self.entity_model_instances.is_empty()

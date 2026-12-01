@@ -78,6 +78,7 @@ fn camera_frame_publishes_all_uniform_inputs_once() {
         fog_environment: crate::FogEnvironment::world([0.1, 0.2, 0.3, 1.0], 0.0, 96.0, 12),
         sky_environment: crate::SkyEnvironment::from_rgb([0.2, 0.3, 0.4]),
         pose: Some(pose),
+        camera_eye: None,
         hurt_effect: Some(crate::CameraHurtEffect {
             hurt_time: 4.0,
             hurt_duration: 10.0,
@@ -114,6 +115,7 @@ fn camera_frame_publishes_all_uniform_inputs_once() {
         fog_environment: renderer.fog_environment,
         sky_environment: renderer.sky.environment,
         pose: Some(pose),
+        camera_eye: None,
         hurt_effect: renderer.camera_hurt_effect,
         view_bob_effect: renderer.camera_view_bob_effect,
         spinning_effect: renderer.camera_spinning_effect,

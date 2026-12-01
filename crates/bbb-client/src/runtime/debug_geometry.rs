@@ -11,23 +11,42 @@ pub(super) const DEBUG_HEIGHTMAP_BOX_HEIGHT: f32 = 3.0 / 32.0;
 pub(super) const DEBUG_WATER_SCAN_RADIUS: i32 = 10;
 pub(super) const DEBUG_WATER_BOX_INSET: f32 = 0.01;
 pub(super) const DEBUG_WATER_BOX_COLOR: [u8; 4] = [0, 255, 0, 38];
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn debug_entity_scene_outline(
     input: &ClientInputState,
     world: &WorldStore,
     entity_partial_tick: f32,
 ) -> Option<SelectionOutline> {
+    debug_entity_scene_outline_with_origin(input, world, entity_partial_tick, [0.0; 3])
+}
+
+pub(super) fn debug_entity_scene_outline_with_origin(
+    input: &ClientInputState,
+    world: &WorldStore,
+    entity_partial_tick: f32,
+    render_origin: [f64; 3],
+) -> Option<SelectionOutline> {
     if !input.debug_entity_hitboxes_visible_for_world(world) {
         return None;
     }
-    if input.debug_show_local_server_entity_hit_boxes() {
-        entity_scene_outline_from_world_at_partial_tick_with_server_details(
-            world,
-            entity_partial_tick,
-            true,
-        )
-    } else {
-        entity_scene_outline_from_world_at_partial_tick(world, entity_partial_tick)
+    let show_server_details = input.debug_show_local_server_entity_hit_boxes();
+    if render_origin == [0.0; 3] {
+        return if show_server_details {
+            entity_scene_outline_from_world_at_partial_tick_with_server_details(
+                world,
+                entity_partial_tick,
+                true,
+            )
+        } else {
+            entity_scene_outline_from_world_at_partial_tick(world, entity_partial_tick)
+        };
     }
+    crate::entity_scene::entity_scene_outline_from_world_at_partial_tick_with_origin(
+        world,
+        entity_partial_tick,
+        show_server_details,
+        render_origin,
+    )
 }
 
 pub(super) fn debug_chunk_border_outline(

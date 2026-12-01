@@ -558,15 +558,18 @@ fn entity_scene_outline_projects_passenger_vehicle_slab() {
 
 #[test]
 fn entity_scene_outline_uses_bounds_without_pick_radius_inflation() {
-    let outline_box = entity_pick_target_box(EntityPickTargetState {
-        entity_id: 7,
-        position: EntityVec3 {
-            x: 10.0,
-            y: 20.0,
-            z: 30.0,
+    let outline_box = entity_pick_target_box(
+        EntityPickTargetState {
+            entity_id: 7,
+            position: EntityVec3 {
+                x: 10.0,
+                y: 20.0,
+                z: 30.0,
+            },
+            bounds: EntityPickBoundsState::from_centered_size(2.0, 4.0, 6.0, 1.5),
         },
-        bounds: EntityPickBoundsState::from_centered_size(2.0, 4.0, 6.0, 1.5),
-    });
+        [0.0; 3],
+    );
 
     assert_selection_box_close(outline_box.min, [9.0, 18.0, 27.0]);
     assert_selection_box_close(outline_box.max, [11.0, 22.0, 33.0]);
@@ -677,6 +680,29 @@ fn entity_scene_outline_projects_ender_dragon_parent_and_part_hitboxes() {
     assert!((outline.colored_boxes[2].max[1] - outline.colored_boxes[2].min[1] - 1.0).abs() < 1e-5);
     assert!((outline.colored_boxes[8].max[0] - outline.colored_boxes[8].min[0] - 4.0).abs() < 1e-5);
     assert!((outline.colored_boxes[8].max[1] - outline.colored_boxes[8].min[1] - 2.0).abs() < 1e-5);
+}
+
+#[test]
+fn entity_scene_outline_preserves_hitbox_width_near_world_border() {
+    let mut world = WorldStore::new();
+    let border_pos = [29_999_990.35_f64, 64.0, -29_999_991.65];
+    world.apply_add_entity(protocol_add_entity(
+        101,
+        VANILLA_ENTITY_TYPE_ZOMBIE_ID,
+        border_pos,
+    ));
+    let origin = bbb_client_render::snapped_world_render_origin(Some(border_pos));
+
+    let outline =
+        entity_scene_outline_from_world_at_partial_tick_with_origin(&world, 1.0, false, origin)
+            .expect("expected zombie debug outline near world border");
+
+    assert_eq!(outline.colored_boxes.len(), 2);
+    let hitbox = outline.colored_boxes[0];
+    let width_x = hitbox.max[0] - hitbox.min[0];
+    let width_z = hitbox.max[2] - hitbox.min[2];
+    assert!((width_x - 0.6).abs() < 1e-4, "expected 0.6 width_x, got {width_x}");
+    assert!((width_z - 0.6).abs() < 1e-4, "expected 0.6 width_z, got {width_z}");
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub(super) fn create_entity_model_texture_atlas_gpu(
     bind_group_layout: &wgpu::BindGroupLayout,
     hud_bind_group_layout: &wgpu::BindGroupLayout,
     camera_buffer: &wgpu::BufferBinding<'_>,
+    world_relative_camera_buffer: &wgpu::BufferBinding<'_>,
     hud3d_camera_buffer: &wgpu::BufferBinding<'_>,
     gui_camera_buffer: &wgpu::BufferBinding<'_>,
     images: &[EntityModelTextureImage],
@@ -44,6 +45,14 @@ pub(super) fn create_entity_model_texture_atlas_gpu(
         bind_group_layout,
         "bbb-entity-model-texture-bind-group",
         camera_buffer,
+        &view,
+        &sampler,
+    );
+    let world_relative_bind_group = create_camera_texture_bind_group(
+        device,
+        bind_group_layout,
+        "bbb-entity-model-texture-world-relative-bind-group",
+        world_relative_camera_buffer,
         &view,
         &sampler,
     );
@@ -97,6 +106,7 @@ pub(super) fn create_entity_model_texture_atlas_gpu(
         _view: view,
         _sampler: sampler,
         bind_group,
+        world_relative_bind_group,
         hud3d_bind_group,
         gui_bind_group,
         hud_bind_group,
@@ -175,6 +185,7 @@ pub(super) fn create_slotted_dynamic_player_skin_atlas_gpu(
     queue: &wgpu::Queue,
     bind_group_layout: &wgpu::BindGroupLayout,
     camera_buffer: &wgpu::BufferBinding<'_>,
+    world_relative_camera_buffer: &wgpu::BufferBinding<'_>,
     hud3d_camera_buffer: &wgpu::BufferBinding<'_>,
     gui_camera_buffer: &wgpu::BufferBinding<'_>,
     requested_slots: usize,
@@ -216,6 +227,14 @@ pub(super) fn create_slotted_dynamic_player_skin_atlas_gpu(
         bind_group_layout,
         "bbb-dynamic-player-skin-bind-group",
         camera_buffer,
+        &view,
+        &sampler,
+    );
+    let world_relative_bind_group = create_camera_texture_bind_group(
+        device,
+        bind_group_layout,
+        "bbb-dynamic-player-skin-world-relative-bind-group",
+        world_relative_camera_buffer,
         &view,
         &sampler,
     );
@@ -278,6 +297,7 @@ pub(super) fn create_slotted_dynamic_player_skin_atlas_gpu(
         view,
         sampler,
         bind_group,
+        world_relative_bind_group,
         hud3d_bind_group,
         gui_bind_group,
         layout: EntityDynamicPlayerSkinAtlasLayout {
@@ -349,6 +369,7 @@ pub(super) fn create_slotted_dynamic_player_texture_atlas_gpu(
     bind_group_layout: &wgpu::BindGroupLayout,
     hud_bind_group_layout: &wgpu::BindGroupLayout,
     camera_buffer: &wgpu::BufferBinding<'_>,
+    world_relative_camera_buffer: &wgpu::BufferBinding<'_>,
     hud3d_camera_buffer: &wgpu::BufferBinding<'_>,
     gui_camera_buffer: &wgpu::BufferBinding<'_>,
     min_dimensions: [u32; 2],
@@ -465,6 +486,14 @@ pub(super) fn create_slotted_dynamic_player_texture_atlas_gpu(
         &view,
         &sampler,
     );
+    let world_relative_bind_group = create_camera_texture_bind_group(
+        device,
+        bind_group_layout,
+        "bbb-dynamic-player-texture-world-relative-bind-group",
+        world_relative_camera_buffer,
+        &view,
+        &sampler,
+    );
     let gui_bind_group = create_camera_texture_bind_group(
         device,
         bind_group_layout,
@@ -516,6 +545,7 @@ pub(super) fn create_slotted_dynamic_player_texture_atlas_gpu(
         view,
         sampler,
         bind_group,
+        world_relative_bind_group,
         hud3d_bind_group,
         gui_bind_group,
         hud_bind_group,

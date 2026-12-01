@@ -128,6 +128,7 @@ fn painting_tiles_emit_vanilla_partitioned_faces_and_per_tile_light() {
             &[],
             None,
             None,
+            [0.0; 3],
         );
         let combined = &batch.dynamic_player_texture_item_entity_translucent_cull;
         assert!(combined.deferred_vertices > 0);

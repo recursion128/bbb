@@ -220,7 +220,6 @@ fn prepare_frame_basics(
 }
 
 struct CameraAndEnvironment<'a> {
-    item_model_age_ticks: f32,
     shader_game_time_ticks: f64,
     frame_camera: Option<FrameCamera>,
     camera_entity_pose: Option<CameraPose>,
@@ -257,13 +256,6 @@ fn extract_camera_and_env<'a>(
     let world = view.world;
     // Vanilla extracts item/entity render state after `Minecraft.tick` has advanced keybinds,
     // `gameRenderer.tick`, and `level.tickEntities`; these projections read the post-tick snapshot.
-    // Dropped block-items render as 3D block-item models (replacing their billboard); the animation
-    // clock is the world game time plus the partial tick.
-    let item_model_age_ticks = world
-        .world_time()
-        .map(|time| time.game_time as f32)
-        .unwrap_or(0.0)
-        + basics.entity_partial_tick;
     let shader_game_time_ticks = world
         .world_time()
         .map(|time| time.game_time as f64)
@@ -443,7 +435,6 @@ fn extract_camera_and_env<'a>(
         .terrain_upload
         .refresh_frame_visibility(terrain_visibility_context);
     CameraAndEnvironment {
-        item_model_age_ticks,
         shader_game_time_ticks,
         frame_camera,
         camera_entity_pose,
@@ -553,7 +544,13 @@ fn extract_world_scene(
         .filter(|candidate| {
             candidate.entity_type_id == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ITEM_ID
         })
-        .filter_map(|candidate| world.entity_item_stack(candidate.entity_id))
+        .filter_map(|candidate| {
+            world.entity_item_stack_for_candidate(
+                candidate.entity_id,
+                candidate.position,
+                basics.entity_partial_tick,
+            )
+        })
         .collect::<Vec<_>>();
     let dropped_item_models = dropped_item_models(
         world,
@@ -561,7 +558,6 @@ fn extract_world_scene(
         item_runtime,
         Some(context.renderer),
         Some(context.entity_variant_textures),
-        camera.item_model_age_ticks,
         &hud.item_registry_keys,
     );
     let ominous_item_spawner_models = context
@@ -1164,7 +1160,14 @@ fn extract_world_effects_and_debug(
             )
         });
     let chunk_border_outline = debug_chunk_border_outline(input, world, camera.camera_pose);
-    let entity_scene_outline = debug_entity_scene_outline(input, world, basics.entity_partial_tick);
+    let entity_render_origin =
+        bbb_client_render::snapped_world_render_origin(camera.frame_camera.map(|c| c.eye));
+    let entity_scene_outline = super::debug_geometry::debug_entity_scene_outline_with_origin(
+        input,
+        world,
+        basics.entity_partial_tick,
+        entity_render_origin,
+    );
     let remote_debug_selection = input.remote_debug_renderers();
     let selected_remote_debug_entity = context
         .remote_debug_selection_cache
@@ -1517,6 +1520,7 @@ fn submit_renderer_frame(
             terrain_sections: context.terrain_upload.renderer_sections(),
             terrain_fading_sections: context.terrain_upload.renderer_fading_sections(),
             camera_pose: camera.camera_pose,
+            camera_eye: camera.frame_camera.map(|c| c.eye),
             camera_hurt_effect: camera.camera_hurt_effect,
             camera_view_bob_effect: camera.camera_view_bob_effect,
             camera_spinning_effect: camera.camera_spinning_effect,

@@ -292,7 +292,7 @@ pub struct Renderer {
     pub(super) test_gui_sprite_images: Vec<bbb_client_assets::SpriteImage>,
     pub(super) terrain_bind_group_layout: wgpu::BindGroupLayout,
     pub(super) camera_buffers: FrameCameraBuffers,
-    pub(super) pending_camera_uniforms: std::cell::Cell<Option<[CameraUniform; 3]>>,
+    pub(super) pending_camera_uniforms: std::cell::Cell<Option<[CameraUniform; 4]>>,
     pub(super) pending_cloud_uniform: std::cell::Cell<Option<CloudUniform>>,
     pub(super) hud_hotbar_block_item_models: Vec<Option<crate::item_models::HudBlockItemModel>>,
     pub(super) hud_offhand_slot: Option<crate::hud::HudOffhandSlot>,
@@ -302,6 +302,8 @@ pub struct Renderer {
     terrain_uploads: StagedCommands,
     pub(super) terrain: TerrainResidency,
     pub(super) camera_pose: Option<CameraPose>,
+    pub(super) camera_eye: Option<[f64; 3]>,
+    pub(super) entity_render_origin: [f64; 3],
     pub(super) camera_hurt_effect: Option<CameraHurtEffect>,
     pub(super) camera_view_bob_effect: Option<CameraViewBobEffect>,
     pub(super) camera_spinning_effect: Option<CameraSpinningEffect>,
@@ -798,6 +800,7 @@ impl Renderer {
                 lightmap_sample_layout: &lightmap_sample_bind_group_layout,
                 hud_layout: &hud_bind_group_layout,
                 camera: camera_buffers.world(),
+                world_relative_camera: camera_buffers.world_relative(),
                 hud3d_camera: camera_buffers.hud3d(),
                 gui_item_camera: camera_buffers.gui(),
             },
@@ -1033,6 +1036,8 @@ impl Renderer {
             frame_uploads,
             terrain_uploads,
             camera_pose: None,
+            camera_eye: None,
+            entity_render_origin: [0.0; 3],
             camera_hurt_effect: None,
             camera_view_bob_effect: None,
             camera_spinning_effect: None,
@@ -1267,18 +1272,26 @@ impl Renderer {
     }
 
     pub fn set_camera_pose(&mut self, pose: Option<CameraPose>) {
-        if self.camera_pose == pose {
+        if self.camera_pose == pose && self.camera_eye.is_none() {
             return;
         }
-        let previous_sort_position = self.camera_sort_position();
+        let previous_sort_position = self.entity_camera_sort_position();
+        let origin_changed = self.entity_render_origin != [0.0; 3];
         self.camera_pose = pose;
+        self.camera_eye = None;
+        self.entity_render_origin = [0.0; 3];
         self.resort_translucent_terrain_for_camera();
-        if self.pack.entity_model_texture_atlas.is_some()
+        if origin_changed {
+            self.pack.entity_extract.clear();
+            if !self.entity_model_instances.is_empty() {
+                self.refresh_entity_model_meshes();
+            }
+        } else if self.pack.entity_model_texture_atlas.is_some()
             && !self.entity_model_instances.is_empty()
             && self.entity_model_meshes_have_camera_billboards()
         {
             self.refresh_entity_model_meshes();
-        } else if previous_sort_position != self.camera_sort_position() {
+        } else if previous_sort_position != self.entity_camera_sort_position() {
             self.resort_entity_model_draws();
         }
         self.update_camera();
@@ -1349,21 +1362,57 @@ impl Renderer {
         self.write_camera_uniforms(self.camera_uniforms(), None);
     }
 
-    fn camera_uniforms(&self) -> [CameraUniform; 3] {
+    fn camera_uniforms(&self) -> [CameraUniform; 4] {
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
         let glint_elapsed_millis = self.started_at.clock_elapsed().as_secs_f64() * 1000.0;
         let z_far = (self.lod_fog_end + 64.0).max(2048.0);
+        let camera_world_pos = self
+            .camera_eye
+            .or_else(|| {
+                self.camera_pose.map(|pose| {
+                    [
+                        pose.position[0] as f64,
+                        (pose.position[1] + pose.eye_height) as f64,
+                        pose.position[2] as f64,
+                    ]
+                })
+            })
+            .unwrap_or([0.0; 3]);
         let cameras = if let Some(pose) = self.camera_pose {
-            [
+            let world = CameraUniform::from_pose_with_camera_effects_and_far(
+                pose,
+                aspect,
+                self.camera_fov_degrees,
+                self.camera_hurt_effect,
+                self.camera_view_bob_effect,
+                self.camera_spinning_effect,
+                z_far,
+            );
+            let world_relative = if self.entity_render_origin == [0.0; 3] {
+                world
+            } else {
+                let relative_pose = CameraPose {
+                    position: [
+                        (camera_world_pos[0] - self.entity_render_origin[0]) as f32,
+                        (camera_world_pos[1] - self.entity_render_origin[1]) as f32,
+                        (camera_world_pos[2] - self.entity_render_origin[2]) as f32,
+                    ],
+                    y_rot: pose.y_rot,
+                    x_rot: pose.x_rot,
+                    eye_height: 0.0,
+                };
                 CameraUniform::from_pose_with_camera_effects_and_far(
-                    pose,
+                    relative_pose,
                     aspect,
                     self.camera_fov_degrees,
                     self.camera_hurt_effect,
                     self.camera_view_bob_effect,
                     self.camera_spinning_effect,
                     z_far,
-                ),
+                )
+            };
+            [
+                world,
                 CameraUniform::from_hud_pose_with_view_bob(
                     pose,
                     aspect,
@@ -1371,25 +1420,16 @@ impl Renderer {
                     self.camera_hurt_effect,
                     self.camera_view_bob_effect,
                 ),
+                world_relative,
             ]
         } else {
             let camera = self
                 .scene_bounds()
                 .map(|bounds| CameraUniform::from_bounds(bounds, aspect))
                 .unwrap_or_else(CameraUniform::identity);
-            [camera; 2]
+            [camera; 3]
         };
-        let camera_world_pos = self
-            .camera_pose
-            .map(|pose| {
-                [
-                    pose.position[0] as f64,
-                    (pose.position[1] + pose.eye_height) as f64,
-                    pose.position[2] as f64,
-                ]
-            })
-            .unwrap_or([0.0; 3]);
-        let [uniform, hud3d] = cameras.map(|camera| {
+        let [uniform, hud3d, world_relative] = cameras.map(|camera| {
             camera
                 .with_lightmap_environment(self.lightmap_environment)
                 .with_fog_environment(self.fog_environment)
@@ -1410,10 +1450,10 @@ impl Renderer {
             .with_glint_texture_time(glint_elapsed_millis, self.glint_speed, self.glint_alpha)
             .with_shader_game_time_ticks(self.shader_game_time_ticks)
             .with_viewport_size(self.config.width as f32, self.config.height as f32);
-        [uniform, hud3d, gui]
+        [uniform, hud3d, gui, world_relative]
     }
 
-    fn write_camera_uniforms(&self, uniforms: [CameraUniform; 3], cloud: Option<CloudUniform>) {
+    fn write_camera_uniforms(&self, uniforms: [CameraUniform; 4], cloud: Option<CloudUniform>) {
         self.pending_camera_uniforms.set(Some(uniforms));
         if let Some(cloud) = cloud {
             self.pending_cloud_uniform.set(Some(cloud));

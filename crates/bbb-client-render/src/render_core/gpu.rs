@@ -407,12 +407,12 @@ impl FrameCameraBuffers {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
         let stride = mem::size_of::<CameraUniform>().div_ceil(alignment) * alignment;
-        let total_size = stride * 3 + mem::size_of::<CloudUniform>();
+        let total_size = stride * 4 + mem::size_of::<CloudUniform>();
         let mut initial = vec![0u8; total_size];
         Self::copy_uniforms_slice(
             stride,
             &mut initial,
-            &[CameraUniform::identity(); 3],
+            &[CameraUniform::identity(); 4],
             Some(CloudUniform::default()),
         );
         Self {
@@ -446,10 +446,14 @@ impl FrameCameraBuffers {
         self.binding(2)
     }
 
+    pub(crate) fn world_relative(&self) -> wgpu::BufferBinding<'_> {
+        self.binding(3)
+    }
+
     pub(crate) fn cloud(&self) -> wgpu::BufferBinding<'_> {
         wgpu::BufferBinding {
             buffer: &self.buffer,
-            offset: (self.stride * 3) as u64,
+            offset: (self.stride * 4) as u64,
             size: wgpu::BufferSize::new(mem::size_of::<CloudUniform>() as u64),
         }
     }
@@ -472,15 +476,15 @@ impl FrameCameraBuffers {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         staging: &mut crate::frame_buffers::UploadBelt,
-        uniforms: [CameraUniform; 3],
+        uniforms: [CameraUniform; 4],
         cloud: Option<CloudUniform>,
     ) {
         let bytes = if cloud.is_some() {
             self.buffer.size() as usize
         } else {
-            self.stride * 2 + mem::size_of::<CameraUniform>()
+            self.stride * 3 + mem::size_of::<CameraUniform>()
         };
-        let mut stack_buf = [0u8; 8192];
+        let mut stack_buf = [0u8; 16384];
         if let Some(dst) = stack_buf.get_mut(..bytes) {
             Self::copy_uniforms_slice(self.stride, dst, &uniforms, cloud);
             staging.write_bytes(encoder, &self.buffer, 0, dst);
@@ -494,7 +498,7 @@ impl FrameCameraBuffers {
     fn copy_uniforms_slice(
         stride: usize,
         destination: &mut [u8],
-        uniforms: &[CameraUniform; 3],
+        uniforms: &[CameraUniform; 4],
         cloud: Option<CloudUniform>,
     ) {
         destination.fill(0);
@@ -504,7 +508,7 @@ impl FrameCameraBuffers {
                 .copy_from_slice(bytemuck::bytes_of(uniform));
         }
         if let Some(cloud) = cloud {
-            destination[stride * 3..stride * 3 + mem::size_of::<CloudUniform>()]
+            destination[stride * 4..stride * 4 + mem::size_of::<CloudUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&cloud));
         }
     }

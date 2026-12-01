@@ -229,6 +229,23 @@ impl WorldStore {
             .next()
     }
 
+    /// Projects one dropped or thrown item from a visible render candidate using its interpolated
+    /// position and per-entity `tickCount + partialTicks` (`EntityRenderer.java:165-171`,
+    /// `ItemEntityRenderer.java:35-51`).
+    pub fn entity_item_stack_for_candidate(
+        &self,
+        id: i32,
+        position: EntityVec3,
+        partial_ticks: f32,
+    ) -> Option<ItemEntityStackState<'_>> {
+        self.item_stacks_with_sampled_light(
+            self.entities
+                .item_stack_at(id, Some(position), partial_ticks)
+                .into_iter(),
+        )
+        .next()
+    }
+
     pub fn item_frame_render_state(&self, id: i32) -> Option<ItemFrameRenderState<'_>> {
         let mut state = self.entities.item_frame_render_state(id)?;
         state.light = self

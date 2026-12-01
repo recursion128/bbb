@@ -5,7 +5,8 @@ impl Renderer {
     pub(crate) fn refresh_entity_model_meshes(&mut self) {
         use crate::renderer::EntityMeshLane as Lane;
 
-        let camera = self.camera_sort_position();
+        let camera = self.entity_camera_sort_position();
+        let render_origin = self.entity_render_origin;
         if let Some(atlas) = &self.pack.entity_model_texture_atlas {
             let dynamic_player_skin_atlas = self
                 .entity_dynamic_player_skin_atlas
@@ -25,6 +26,7 @@ impl Renderer {
                 &self.data_driven_rigs,
                 camera,
                 self.camera_pose,
+                render_origin,
             );
             update_entity_model_mesh_gpu_from_mesh(
                 &self.device,
@@ -257,11 +259,22 @@ impl Renderer {
             self.entity_meshes_staged_unsubmitted = true;
         } else {
             self.block_entity_crumbling_index_count = 0;
+            let local_instances;
+            let instances = if render_origin == [0.0; 3] {
+                self.entity_model_instances.as_slice()
+            } else {
+                local_instances = self
+                    .entity_model_instances
+                    .iter()
+                    .map(|instance| instance.relative_to(render_origin))
+                    .collect::<Vec<_>>();
+                local_instances.as_slice()
+            };
             update_entity_model_mesh_gpu_from_mesh(
                 &self.device,
                 &mut self.frame_uploads,
                 &mut self.pack.entity_meshes[Lane::WaterMask],
-                entity_model_water_mask_mesh(&self.entity_model_instances),
+                entity_model_water_mask_mesh(instances),
                 Lane::WaterMask.label(),
             );
             let water_mask = self.pack.entity_meshes[Lane::WaterMask].take();

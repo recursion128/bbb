@@ -70,10 +70,27 @@ pub(crate) fn spawner_display_entity_submissions_from_world_at_partial_tick(
         .filter(|source| {
             visibility.default_block_position_is_visible(source.pos, world, terrain_upload)
         })
-        .filter_map(|source| spawner_display_entity_instance(source, world, partial_tick))
-        .map(|instance| SpawnerDisplayEntitySubmission {
-            instance,
-            entity_world: None,
+        .filter_map(|source| {
+            if let Some(entity_world) = source.entity_world {
+                spawner_entity_world_submission(
+                    world,
+                    entity_world,
+                    source.pos,
+                    source.display_entity_id,
+                    source.spin_degrees,
+                    source.scale,
+                    item_runtime,
+                    variant_textures,
+                    partial_tick,
+                )
+            } else {
+                spawner_display_entity_instance(source, world, partial_tick).map(|instance| {
+                    SpawnerDisplayEntitySubmission {
+                        instance,
+                        entity_world: None,
+                    }
+                })
+            }
         })
         .collect();
     submissions.extend(
@@ -83,45 +100,69 @@ pub(crate) fn spawner_display_entity_submissions_from_world_at_partial_tick(
             })
             .into_iter()
             .filter_map(|source| {
-                let mut instance = match variant_textures {
-                    Some(textures) => {
-                        entity_model_instance_from_world_entity_with_variant_textures_at_partial_tick(
-                            &source.entity_world,
-                            item_runtime,
-                            textures,
-                            source.entity_id,
-                            partial_tick,
-                        )
-                    }
-                    None => entity_model_instance_from_world_entity_at_partial_tick(
-                        &source.entity_world,
-                        item_runtime,
-                        source.entity_id,
-                        partial_tick,
-                    ),
-                }?;
-                if matches!(instance.kind, EntityModelKind::NoRender) {
-                    return None;
-                }
-                instance.position = [
-                    source.pos.x as f32,
-                    source.pos.y as f32,
-                    source.pos.z as f32,
-                ];
-                instance = instance.with_block_entity(|s| s.spawner_display = Some(SpawnerDisplayRenderState {
-                    spin_degrees: source.spin_degrees,
-                    scale: source.scale,
-                }));
-                if let Some(light) = world.sample_render_light(source.pos) {
-                    instance = instance.with(|s| s.light_coords = light.packed());
-                }
-                Some(SpawnerDisplayEntitySubmission {
-                    instance,
-                    entity_world: Some(source.entity_world),
-                })
+                spawner_entity_world_submission(
+                    world,
+                    source.entity_world,
+                    source.pos,
+                    source.entity_id,
+                    source.spin_degrees,
+                    source.scale,
+                    item_runtime,
+                    variant_textures,
+                    partial_tick,
+                )
             }),
     );
     submissions
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawner_entity_world_submission(
+    world: &WorldStore,
+    entity_world: WorldStore,
+    pos: bbb_client_world::BlockPos,
+    display_entity_id: i32,
+    spin_degrees: f32,
+    scale: f32,
+    item_runtime: Option<&NativeItemRuntime>,
+    variant_textures: Option<&NativeEntityVariantTextureRuntime>,
+    partial_tick: f32,
+) -> Option<SpawnerDisplayEntitySubmission> {
+    let mut instance = match variant_textures {
+        Some(textures) => {
+            entity_model_instance_from_world_entity_with_variant_textures_at_partial_tick(
+                &entity_world,
+                item_runtime,
+                textures,
+                display_entity_id,
+                partial_tick,
+            )
+        }
+        None => entity_model_instance_from_world_entity_at_partial_tick(
+            &entity_world,
+            item_runtime,
+            display_entity_id,
+            partial_tick,
+        ),
+    }?;
+    if matches!(instance.kind, EntityModelKind::NoRender) {
+        return None;
+    }
+    instance = instance
+        .with_precise_position([f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)])
+        .with_block_entity(|s| {
+            s.spawner_display = Some(SpawnerDisplayRenderState {
+                spin_degrees,
+                scale,
+            })
+        });
+    if let Some(light) = world.sample_render_light(pos) {
+        instance = instance.with(|s| s.light_coords = light.packed());
+    }
+    Some(SpawnerDisplayEntitySubmission {
+        instance,
+        entity_world: Some(entity_world),
+    })
 }
 
 fn spawner_display_entity_instance(
@@ -147,6 +188,11 @@ fn spawner_display_entity_instance(
         ],
         0.0,
     )
+    .with_precise_position([
+        f64::from(source.pos.x),
+        f64::from(source.pos.y),
+        f64::from(source.pos.z),
+    ])
     .with(|s| s.age_in_ticks = partial_tick)
     .with_block_entity(|s| {
         s.spawner_display = Some(SpawnerDisplayRenderState {
@@ -355,6 +401,69 @@ mod tests {
                 bbb_protocol::packets::EquipmentSlot::MainHand,
             )
             .is_some());
+    }
+
+    #[test]
+    fn ordinary_spawner_display_projects_configured_sheep_appearance() {
+        let mut world = world_with_air_chunk();
+        let pos = BlockPos { x: 4, y: 5, z: 6 };
+        set_spawner(&mut world, pos);
+        world.set_local_player_pose(LocalPlayerPoseState {
+            position: ProtocolVec3d {
+                x: 4.5,
+                y: 5.0,
+                z: 6.5,
+            },
+            ..LocalPlayerPoseState::default()
+        });
+
+        let mut raw_nbt = vec![10];
+        write_tag_name(&mut raw_nbt, 2, "Delay");
+        raw_nbt.extend_from_slice(&20_i16.to_be_bytes());
+        write_tag_name(&mut raw_nbt, 10, "SpawnData");
+        write_tag_name(&mut raw_nbt, 10, "entity");
+        write_tag_name(&mut raw_nbt, 8, "id");
+        write_nbt_string_payload(&mut raw_nbt, "minecraft:sheep");
+        write_tag_name(&mut raw_nbt, 1, "Color");
+        raw_nbt.push(14);
+        write_tag_name(&mut raw_nbt, 1, "Sheared");
+        raw_nbt.push(1);
+        raw_nbt.push(0);
+        raw_nbt.push(0);
+        raw_nbt.push(0);
+
+        world
+            .apply_block_entity_data(BlockEntityData {
+                pos: ProtocolBlockPos {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                },
+                block_entity_type_id:
+                    bbb_protocol::block_entity_types::VANILLA_BLOCK_ENTITY_TYPE_MOB_SPAWNER_ID,
+                raw_nbt,
+            })
+            .expect("sheep spawner block entity data decodes");
+
+        let submissions = spawner_display_entity_submissions_from_world_at_partial_tick(
+            &world,
+            &world.block_entity_render_presence(None).spawner_columns,
+            None,
+            None,
+            1.0,
+            BlockEntityVisibility::new(None, [1, 1], 70.0, 8),
+            &TerrainUploadState::default(),
+        );
+        assert_eq!(submissions.len(), 1);
+        assert!(matches!(
+            submissions[0].instance.kind,
+            EntityModelKind::Sheep {
+                sheared: true,
+                wool_color: bbb_client_render::SheepWoolColor::Red,
+                ..
+            }
+        ));
+        assert!(submissions[0].entity_world.is_some());
     }
 
     fn set_trial_spawner(world: &mut WorldStore, pos: BlockPos) {

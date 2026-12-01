@@ -1153,6 +1153,102 @@ fn entity_model_instances_project_spectator_visible_invisible_sheep_from_world()
 }
 
 #[test]
+fn entity_model_instances_show_other_spectator_head_only_to_spectator_viewer() {
+    let mut world = WorldStore::new();
+    let other_spectator = protocol_add_entity(114, VANILLA_ENTITY_TYPE_PLAYER_ID, [2.0, 64.0, 3.0]);
+    let other_uuid = other_spectator.uuid;
+    world.apply_add_entity(other_spectator);
+    world.apply_player_info_update(PlayerInfoUpdate {
+        actions: vec![
+            PlayerInfoAction::AddPlayer,
+            PlayerInfoAction::UpdateGameMode,
+        ],
+        entries: vec![PlayerInfoEntry {
+            profile_id: other_uuid,
+            profile: Some(GameProfile {
+                uuid: other_uuid,
+                name: "Spectator".into(),
+                properties: Vec::new(),
+            }),
+            listed: true,
+            latency: 0,
+            game_mode: GameType::Spectator,
+            display_name: None,
+            show_hat: true,
+            list_order: 0,
+            chat_session: None,
+        }],
+    });
+    assert!(world.apply_set_entity_data(SetEntityData {
+        id: 114,
+        values: vec![entity_invisible_data()],
+    }));
+
+    let mut upload = TerrainUploadState::default();
+    upload.mark_section_occluder_ready_for_test(&world, 0, 4, 0, 1.0);
+    let textures = NativeEntityVariantTextureRuntime::new(
+        None,
+        crate::entity_assets::PreparedEntityTextures::default(),
+    );
+    let mut scratch = EntityRenderExtractionScratch::default();
+    let visibility = EntityRenderVisibilityContext {
+        world_revision: 1,
+        camera_pose: Some(CameraPose {
+            position: [2.0, 64.0, 0.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: CameraPose::STANDING_EYE_HEIGHT,
+        }),
+        camera_detached: false,
+        surface_size: [1280, 720],
+        camera_fov_degrees: 70.0,
+        base_camera_fov_degrees: 70.0,
+        render_distance_chunks: 8,
+        entity_distance_scaling: 1.0,
+        terrain_upload: &upload,
+        entity_shadows: true,
+        shadow_sky_darken: 0,
+    };
+
+    // Survival viewer hides spectator players completely.
+    assert!(
+        visible_entity_model_instances_from_world_with_variant_textures_at_partial_tick(
+            &world,
+            None,
+            &textures,
+            1.0,
+            visibility,
+            &mut scratch,
+        )
+        .is_empty()
+    );
+
+    // Spectator viewer sees the other spectator as a translucent head-only player model.
+    world.apply_game_event(bbb_protocol::packets::GameEvent {
+        event_id: 3,
+        param: 3.0,
+    });
+    let spectator_visibility = EntityRenderVisibilityContext {
+        world_revision: 2,
+        ..visibility
+    };
+    let instances =
+        visible_entity_model_instances_from_world_with_variant_textures_at_partial_tick(
+            &world,
+            None,
+            &textures,
+            1.0,
+            spectator_visibility,
+            &mut scratch,
+        );
+    assert_eq!(instances.len(), 1);
+    assert_eq!(instances[0].entity_id, 114);
+    assert!(instances[0].render_state.invisible);
+    assert!(!instances[0].render_state.invisible_to_player);
+    assert!(instances[0].render_state.kind.player().is_spectator);
+}
+
+#[test]
 fn entity_model_instances_project_glowing_shared_flag_from_world() {
     let mut world = WorldStore::new();
     let sheep = protocol_add_entity(113, VANILLA_ENTITY_TYPE_SHEEP_ID, [1.0, 64.0, -2.0]);

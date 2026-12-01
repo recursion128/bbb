@@ -271,6 +271,21 @@ impl From<ClearColor> for wgpu::Color {
     }
 }
 
+/// Snaps a far-from-origin camera eye position to a 16-block cell origin in `f64`
+/// so camera-relative entity/debug geometry keeps `f32` precision near the ±30M
+/// world border while avoiding per-frame cache churn within a cell.
+/// Returns `[0.0; 3]` near the world origin (`|coord| < 1024.0`) or when `camera_eye`
+/// is absent or non-finite.
+pub fn snapped_world_render_origin(camera_eye: Option<[f64; 3]>) -> [f64; 3] {
+    let Some(eye) = camera_eye else {
+        return [0.0; 3];
+    };
+    if !eye.iter().all(|c| c.is_finite()) || eye.iter().all(|c| c.abs() < 1024.0) {
+        return [0.0; 3];
+    }
+    eye.map(|c| (c / 16.0).floor() * 16.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CameraPose {
     pub position: [f32; 3],

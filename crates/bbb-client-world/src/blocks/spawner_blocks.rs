@@ -12,10 +12,12 @@ use bbb_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    chunks::SpawnerBlockEntityData, entities::vanilla_pick_bounds_for_type, BlockPos, ChunkPos,
-    WorldStore,
+    chunks::{SpawnerBlockEntityData, TrialSpawnerEntityNbtProjection},
+    entities::vanilla_pick_bounds_for_type,
+    BlockPos, ChunkPos, WorldStore,
 };
 
+const SPAWNER_DISPLAY_ENTITY_ID: i32 = -1;
 const DEFAULT_SPAWN_DELAY: i32 = 20;
 const DEFAULT_MIN_SPAWN_DELAY: i32 = 200;
 const DEFAULT_REQUIRED_PLAYER_RANGE: i32 = 16;
@@ -26,6 +28,8 @@ const VANILLA_SPAWNER_SPIN_SCALE: f32 = 10.0;
 pub struct SpawnerBlockState {
     pub pos: BlockPos,
     pub entity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_entity: Option<TrialSpawnerEntityNbtProjection>,
     pub spawn_delay: i32,
     pub loaded_spawn_delay: i32,
     pub min_spawn_delay: i32,
@@ -37,6 +41,7 @@ pub struct SpawnerBlockState {
 impl SpawnerBlockState {
     fn new(pos: BlockPos, data: Option<&SpawnerBlockEntityData>) -> Self {
         let entity_id = data.and_then(|data| data.entity_id.clone());
+        let spawn_entity = data.and_then(|data| data.spawn_entity.clone());
         let spawn_delay = data
             .map(|data| data.spawn_delay)
             .unwrap_or(DEFAULT_SPAWN_DELAY);
@@ -49,6 +54,7 @@ impl SpawnerBlockState {
         Self {
             pos,
             entity_id,
+            spawn_entity,
             spawn_delay,
             loaded_spawn_delay: spawn_delay,
             min_spawn_delay,
@@ -60,6 +66,7 @@ impl SpawnerBlockState {
 
     fn sync_loaded_data(&mut self, data: Option<&SpawnerBlockEntityData>) {
         let entity_id = data.and_then(|data| data.entity_id.clone());
+        let spawn_entity = data.and_then(|data| data.spawn_entity.clone());
         let spawn_delay = data
             .map(|data| data.spawn_delay)
             .unwrap_or(DEFAULT_SPAWN_DELAY);
@@ -68,6 +75,7 @@ impl SpawnerBlockState {
             self.loaded_spawn_delay = spawn_delay;
         }
         self.entity_id = entity_id;
+        self.spawn_entity = spawn_entity;
         self.min_spawn_delay = data
             .map(|data| data.min_spawn_delay)
             .unwrap_or(DEFAULT_MIN_SPAWN_DELAY);
@@ -77,13 +85,15 @@ impl SpawnerBlockState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SpawnerDisplayEntitySourceState {
     pub pos: BlockPos,
     pub entity_id: String,
     pub entity_type_id: i32,
+    pub display_entity_id: i32,
     pub spin_degrees: f32,
     pub scale: f32,
+    pub entity_world: Option<WorldStore>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,13 +264,40 @@ impl WorldStore {
             else {
                 continue;
             };
+            let entity_world = state
+                .spawn_entity
+                .as_ref()
+                .and_then(|entity| self.trial_spawner_display_projection(entity))
+                .and_then(|projection| {
+                    self.spawner_display_entity_world(
+                        source.pos,
+                        SPAWNER_DISPLAY_ENTITY_ID,
+                        &projection,
+                    )
+                });
+            let scale = entity_world
+                .as_ref()
+                .and_then(|world| world.probe_entity_pick_bounds(SPAWNER_DISPLAY_ENTITY_ID))
+                .map(|bounds| {
+                    let width = bounds.max[0] - bounds.min[0];
+                    let height = bounds.max[1] - bounds.min[1];
+                    let max_length = width.max(height);
+                    if max_length > 1.0 {
+                        VANILLA_SPAWNER_DISPLAY_BASE_SCALE / max_length
+                    } else {
+                        VANILLA_SPAWNER_DISPLAY_BASE_SCALE
+                    }
+                })
+                .unwrap_or_else(|| spawner_display_scale(entity_type_id, self.content_registry()));
             states.push(SpawnerDisplayEntitySourceState {
                 pos: source.pos,
                 entity_id,
                 entity_type_id,
+                display_entity_id: SPAWNER_DISPLAY_ENTITY_ID,
                 spin_degrees: lerp_f64(state.o_spin, state.spin, partial_tick) as f32
                     * VANILLA_SPAWNER_SPIN_SCALE,
-                scale: spawner_display_scale(entity_type_id, self.content_registry()),
+                scale,
+                entity_world,
             });
         }
         states.sort_by_key(|state| (state.pos.y, state.pos.z, state.pos.x));

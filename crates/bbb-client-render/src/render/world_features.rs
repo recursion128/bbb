@@ -399,15 +399,15 @@ impl Renderer {
             .pack
             .entity_model_texture_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let skin = self
             .entity_dynamic_player_skin_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let texture = self
             .entity_dynamic_player_texture_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let (switches, draws) = (
             &mut stats.pipeline_switches,
             &mut stats.entity_model_draw_calls,
@@ -540,7 +540,7 @@ impl Renderer {
                 lane(
                     &meshes[EntityMeshLane::WaterMask],
                     &self.pipelines.entity_model_water_mask,
-                    Some(&self.pack.terrain_bind_group),
+                    Some(&self.pack.terrain_world_relative_bind_group),
                     None,
                 ),
                 lane(
@@ -549,7 +549,7 @@ impl Renderer {
                     self.pack
                         .armor_glint_texture
                         .as_ref()
-                        .map(|glint| &glint.main_bind_group),
+                        .map(|glint| &glint.world_relative_bind_group),
                     None,
                 ),
                 lane(
@@ -582,7 +582,7 @@ impl Renderer {
                     self.pack
                         .item_glint_texture
                         .as_ref()
-                        .map(|glint| &glint.main_bind_group),
+                        .map(|glint| &glint.world_relative_bind_group),
                     None,
                 ),
             ],
@@ -631,6 +631,7 @@ impl Renderer {
             stats.block_destroy_overlay_draw_calls += 1;
         }
         if self.block_entity_crumbling_index_count > 0 {
+            pass.set_bind_group(0, &self.pack.terrain_world_relative_bind_group, &[]);
             let vertices = self
                 .frame_block_entity_crumbling_vertices
                 .buffer()
@@ -717,15 +718,15 @@ impl Renderer {
                 .pack
                 .entity_model_texture_atlas
                 .as_ref()
-                .map(|atlas| &atlas.bind_group);
+                .map(|atlas| &atlas.world_relative_bind_group);
             let skin = self
                 .entity_dynamic_player_skin_atlas
                 .as_ref()
-                .map(|atlas| &atlas.bind_group);
+                .map(|atlas| &atlas.world_relative_bind_group);
             let texture = self
                 .entity_dynamic_player_texture_atlas
                 .as_ref()
-                .map(|atlas| &atlas.bind_group);
+                .map(|atlas| &atlas.world_relative_bind_group);
             draw_mesh_lanes(
                 &mut pass,
                 &[

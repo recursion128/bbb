@@ -59,6 +59,7 @@ pub(super) fn painting_model_instances(
                     front,
                     back,
                 )
+                .with_precise_position([source.position.x, source.position.y, source.position.z])
                 .with(|s| s.light_coords = light_coords)
                 .with_invisible(source.render.invisible)
                 .with_outline_color(source.render.outline_color),

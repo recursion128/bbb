@@ -276,6 +276,9 @@ render_state_struct! {
         /// Vanilla `HumanoidModel.poseRightArm` / `poseLeftArm` use-item arm pose `CROSSBOW_CHARGE`
         /// (`AnimationUtils.animateCrossbowCharge`).
         pub charging_crossbow: bool = false,
+        /// Vanilla `AvatarRenderState.isSpectator` (`PlayerModel.java:107-113`,
+        /// `AvatarRenderer.java:71-73`): hides body/limbs and omits render layers.
+        pub is_spectator: bool = false,
         /// Vanilla `AvatarRenderer.getArmPose` `CROSSBOW_HOLD`
         /// (`AnimationUtils.animateCrossbowHold`).
         pub crossbow_hold: bool = false,

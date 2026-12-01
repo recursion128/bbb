@@ -220,6 +220,7 @@ pub struct GlintTextureGpu {
     _view: wgpu::TextureView,
     _sampler: wgpu::Sampler,
     pub main_bind_group: wgpu::BindGroup,
+    pub world_relative_bind_group: wgpu::BindGroup,
     pub hud3d_bind_group: wgpu::BindGroup,
     pub gui_bind_group: wgpu::BindGroup,
 }
@@ -666,6 +667,7 @@ pub fn create_glint_texture_gpu(
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     main_camera_buffer: &wgpu::BufferBinding<'_>,
+    world_relative_camera_buffer: &wgpu::BufferBinding<'_>,
     hud3d_camera_buffer: &wgpu::BufferBinding<'_>,
     gui_camera_buffer: &wgpu::BufferBinding<'_>,
     width: u32,
@@ -686,6 +688,15 @@ pub fn create_glint_texture_gpu(
         layout,
         &main_label,
         main_camera_buffer,
+        &view,
+        &sampler,
+    );
+    let world_relative_label = format!("bbb-{kind}-glint-world-relative-bind-group");
+    let world_relative_bind_group = create_camera_texture_bind_group(
+        device,
+        layout,
+        &world_relative_label,
+        world_relative_camera_buffer,
         &view,
         &sampler,
     );
@@ -712,6 +723,7 @@ pub fn create_glint_texture_gpu(
         _view: view,
         _sampler: sampler,
         main_bind_group,
+        world_relative_bind_group,
         hud3d_bind_group,
         gui_bind_group,
     })
@@ -937,6 +949,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             &camera.as_entire_buffer_binding(),
             &camera.as_entire_buffer_binding(),
             &camera.as_entire_buffer_binding(),
+            &camera.as_entire_buffer_binding(),
             2,
             1,
             &[255, 0, 0, 255, 0, 0, 255, 255],
@@ -948,6 +961,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             &device,
             &queue,
             &layout,
+            &camera.as_entire_buffer_binding(),
             &camera.as_entire_buffer_binding(),
             &camera.as_entire_buffer_binding(),
             &camera.as_entire_buffer_binding(),

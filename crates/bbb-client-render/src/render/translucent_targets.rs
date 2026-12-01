@@ -74,10 +74,11 @@ impl Renderer {
             0
         };
         let width = (self.config.width as f32 / 1920.0 * 2.5).max(2.5);
+        let render_origin = self.entity_render_origin;
         let lines = self.camera_pose.map_or_else(Vec::new, |_| {
             self.entity_model_instances
                 .iter()
-                .filter_map(|instance| fishing_hook_line_segments(instance, width))
+                .filter_map(|instance| fishing_hook_line_segments(instance, width, render_origin))
                 .flatten()
                 .collect::<Vec<_>>()
         });
@@ -492,19 +493,25 @@ impl Renderer {
                 pass.draw(0..count, 0..1);
                 stats.chunk_border_draw_calls += 1;
             }
-            if let Some((vertices, count)) = entity_scene_vertices {
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.draw(0..count, 0..1);
-                stats.entity_scene_draw_calls += 1;
-            }
-            if has_fishing_lines {
-                let buffer = self
-                    .frame_entity_model_line_vertices
-                    .buffer()
-                    .expect("fishing-hook line vertices uploaded");
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..prepared.fishing_lines, 0..1);
-                stats.entity_model_draw_calls += 1;
+            if entity_scene_vertices.is_some() || has_fishing_lines {
+                pass.set_bind_group(0, &self.pack.terrain_world_relative_bind_group, &[]);
+                if let Some((vertices, count)) = entity_scene_vertices {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.draw(0..count, 0..1);
+                    stats.entity_scene_draw_calls += 1;
+                }
+                if has_fishing_lines {
+                    let buffer = self
+                        .frame_entity_model_line_vertices
+                        .buffer()
+                        .expect("fishing-hook line vertices uploaded");
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..prepared.fishing_lines, 0..1);
+                    stats.entity_model_draw_calls += 1;
+                }
+                if has_opaque_debug_lines || has_translucent_debug_lines {
+                    pass.set_bind_group(0, &self.pack.terrain_bind_group, &[]);
+                }
             }
             if has_opaque_debug_lines {
                 let buffer = self

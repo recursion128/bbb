@@ -1,6 +1,9 @@
 use super::*;
 use bbb_protocol::packets::SwingAnimationTypeSummary;
 
+/// Vanilla `ItemTags.SPEARS` (`AvatarRenderer.java:140`, `HumanoidMobRenderer.java:47`).
+const SPEARS_ITEM_TAG: &str = "minecraft:spears";
+
 pub(super) fn entity_model_instance(
     mut source: EntityRenderSource,
     world: &WorldStore,
@@ -106,6 +109,13 @@ pub(super) fn entity_model_instance(
             .item_profiles()
             .item_stack_spear_kinetic_weapon(stack?)
     });
+    let hand_is_spear_tag = hand_stacks.map(|stack| {
+        stack
+            .and_then(|stack| stack.item_id)
+            .is_some_and(|item_id| {
+                world.registry_holder_is_in_tag("minecraft:item", SPEARS_ITEM_TAG, item_id)
+            })
+    });
     let hand_non_empty =
         |off_hand: bool| hand_stacks[usize::from(off_hand)].is_some_and(item_stack_non_empty);
     let hand_blocks_attacks = |off_hand: bool| {
@@ -133,8 +143,14 @@ pub(super) fn entity_model_instance(
         EntityModelKind::Skeleton | EntityModelKind::SkeletonVariant { .. }
     ) && hand_is_item(false, item_types::VANILLA_ITEM_BOW_ID);
     let is_player = matches!(kind, EntityModelKind::Player { .. });
-    let main_hand_holds_spear = hand_spears[0].is_some();
-    let off_hand_holds_spear = hand_spears[1].is_some();
+    let player_is_spectator = is_player
+        && world
+            .player_info_entry(source.uuid)
+            .is_some_and(|info| info.is_spectator());
+    // Vanilla `AvatarRenderer.java:140` / `HumanoidMobRenderer.java:47`: idle SPEAR arm pose is
+    // driven by `ItemTags.SPEARS`, while use-item `ItemUseAnimation.SPEAR` reads `KINETIC_WEAPON`.
+    let main_hand_holds_spear = hand_is_spear_tag[0];
+    let off_hand_holds_spear = hand_is_spear_tag[1];
     let [main_hand_swing, off_hand_swing] =
         hand_stacks.map(|stack| item_stack_swing_animation_type(world, stack));
     let main_hand_swing_is_stab_type = main_hand_swing == SwingAnimationTypeSummary::Stab;
@@ -271,14 +287,14 @@ pub(super) fn entity_model_instance(
         && (hand_is_item(false, item_types::VANILLA_ITEM_BOW_ID)
             || hand_is_item(false, item_types::VANILLA_ITEM_TRIDENT_ID)
             || hand_is_item(false, item_types::VANILLA_ITEM_CROSSBOW_ID)
-            || player_main_hand_holds_spear);
+            || (is_player && hand_spears[0].is_some()));
     let off_hand_use_affects_offhand = source.render.is_using_item
         && source.render.use_item_off_hand
         && !using_offhand_forced_to_item_by_main_hand_crossbow
         && (hand_is_item(true, item_types::VANILLA_ITEM_BOW_ID)
             || hand_is_item(true, item_types::VANILLA_ITEM_TRIDENT_ID)
             || hand_is_item(true, item_types::VANILLA_ITEM_CROSSBOW_ID)
-            || player_off_hand_holds_spear);
+            || (is_player && hand_spears[1].is_some()));
     // Vanilla `AvatarRenderer.getArmPose` `SPEAR`: a player merely holding a spear (or swinging it with
     // STAB) still gets `ArmPose.SPEAR`, which runs `SpearAnimations.thirdPersonHandUse` with no kinetic
     // branch because `ticksUsingItem <= 0`. In the non-using right-handed dispatch, an off-hand SPEAR runs
@@ -288,14 +304,17 @@ pub(super) fn entity_model_instance(
         is_player && source.is_swinging && main_hand_swing_is_stab_type;
     let player_off_hand_stab_swing_pose =
         is_player && source.is_swinging && off_hand_swing_is_stab_type;
+    let player_main_hand_spear_or_stab =
+        player_main_hand_holds_spear || player_main_hand_stab_swing_pose;
+    let player_off_hand_spear_or_stab =
+        player_off_hand_holds_spear || player_off_hand_stab_swing_pose;
     let player_main_hand_spear_pose = is_player
-        && (player_main_hand_holds_spear || player_main_hand_stab_swing_pose)
+        && player_main_hand_spear_or_stab
         && !(source.render.is_using_item && !source.render.use_item_off_hand)
         && !off_hand_use_affects_offhand
-        && (source.render.is_using_item
-            || !(player_off_hand_holds_spear || player_off_hand_stab_swing_pose));
+        && (source.render.is_using_item || !player_off_hand_spear_or_stab);
     let player_off_hand_spear_pose = is_player
-        && (player_off_hand_holds_spear || player_off_hand_stab_swing_pose)
+        && player_off_hand_spear_or_stab
         && !(source.render.is_using_item && source.render.use_item_off_hand)
         && !main_hand_crossbow_hold_forces_offhand_item
         && !main_hand_use_affects_offhand;
@@ -346,9 +365,9 @@ pub(super) fn entity_model_instance(
     let player_main_hand_item_pose = is_player
         && !main_hand_use_is_special
         && !off_hand_use_affects_offhand
-        && (source.render.is_using_item || !player_off_hand_holds_spear)
+        && (source.render.is_using_item || !player_off_hand_spear_or_stab)
         && hand_non_empty(false)
-        && !player_main_hand_holds_spear
+        && !player_main_hand_spear_or_stab
         && !player_main_hand_holds_charged_crossbow;
     // Vanilla `AvatarRenderer.getArmPose(_, OFF_HAND)` fallback `ITEM` arm pose, posed onto the OFF (left)
     // arm by `HumanoidModel.poseLeftArm`: a player holding a plain off-hand item (shield/totem/block/food)
@@ -364,7 +383,7 @@ pub(super) fn entity_model_instance(
             && !off_hand_use_is_special
             && !main_hand_use_affects_offhand
             && hand_non_empty(true)
-            && !player_off_hand_holds_spear
+            && !player_off_hand_spear_or_stab
             && !player_off_hand_holds_charged_crossbow
     };
     // Vanilla `Pillager.getArmPose` checks `isHolding(Items.CROSSBOW)`, which scans both hands, before
@@ -626,6 +645,7 @@ pub(super) fn entity_model_instance(
             hook.line_origin_offset = fishing_line_origin_offset;
         }
         EntityKindRenderState::Player(player) => {
+            player.is_spectator = player_is_spectator;
             player.using_spear = player_using_spear;
             player.main_hand_spear_pose = player_main_hand_spear_pose;
             player.off_hand_spear_pose = player_off_hand_spear_pose;
@@ -729,18 +749,22 @@ pub(super) fn entity_model_instance(
         _ => {}
     }
     state.white_overlay_progress = creeper_white_overlay_progress(state.kind.creeper().swelling);
-    Some(EntityModelInstance {
-        entity_id: source.entity_id,
-        kind,
-        position: [
-            source.position.x as f32,
-            source.position.y as f32,
-            source.position.z as f32,
-        ],
-        dynamic_texture,
-        render_state: state,
-        block_entity: BlockEntityRenderState::default(),
-    })
+    Some(
+        EntityModelInstance {
+            entity_id: source.entity_id,
+            kind,
+            position: [
+                source.position.x as f32,
+                source.position.y as f32,
+                source.position.z as f32,
+            ],
+            precise_position: None,
+            dynamic_texture,
+            render_state: state,
+            block_entity: BlockEntityRenderState::default(),
+        }
+        .with_precise_position([source.position.x, source.position.y, source.position.z]),
+    )
 }
 
 pub(super) fn fishing_hook_third_person_line_origin_offset(
@@ -755,12 +779,12 @@ pub(super) fn fishing_hook_third_person_line_origin_offset(
     } else {
         0.0
     };
-    let hand = [
-        source.owner_eye_position.x as f32 - yaw.cos() * right_offset - yaw.sin() * forward_offset,
-        source.owner_eye_position.y as f32 + crouch_offset - 0.45 * source.owner_scale,
-        source.owner_eye_position.z as f32 - yaw.sin() * right_offset + yaw.cos() * forward_offset,
+    let hand_offset = [
+        f64::from(-yaw.cos() * right_offset - yaw.sin() * forward_offset),
+        f64::from(crouch_offset - 0.45 * source.owner_scale),
+        f64::from(-yaw.sin() * right_offset + yaw.cos() * forward_offset),
     ];
-    fishing_hook_line_origin_offset(source, hand)
+    fishing_hook_line_origin_offset(source, hand_offset)
 }
 
 /// Vanilla `FishingHookRenderer.extractRenderState` first-person local-player
@@ -808,22 +832,19 @@ pub(super) fn fishing_hook_first_person_line_origin_offset(
     }
     hand_offset = rotate_y(hand_offset, swing * 0.5);
     hand_offset = rotate_x(hand_offset, swing * 0.7);
-    let hand = [
-        source.owner_eye_position.x as f32 + hand_offset[0],
-        source.owner_eye_position.y as f32 + hand_offset[1],
-        source.owner_eye_position.z as f32 + hand_offset[2],
-    ];
-    fishing_hook_line_origin_offset(source, hand)
+    fishing_hook_line_origin_offset(source, hand_offset.map(f64::from))
 }
 
+/// Vanilla `FishingHookRenderer.java:146-148`: subtract hook position from hand
+/// position in `f64` so sub-block hand offsets stay exact near the world border.
 fn fishing_hook_line_origin_offset(
     source: FishingHookRenderSourceState,
-    hand: [f32; 3],
+    hand_offset: [f64; 3],
 ) -> [f32; 3] {
     [
-        hand[0] - source.hook_position.x as f32,
-        hand[1] - (source.hook_position.y as f32 + 0.25),
-        hand[2] - source.hook_position.z as f32,
+        ((source.owner_eye_position.x - source.hook_position.x) + hand_offset[0]) as f32,
+        ((source.owner_eye_position.y - source.hook_position.y) + hand_offset[1] - 0.25) as f32,
+        ((source.owner_eye_position.z - source.hook_position.z) + hand_offset[2]) as f32,
     ]
 }
 

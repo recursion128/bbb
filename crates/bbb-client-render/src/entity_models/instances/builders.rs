@@ -11,6 +11,7 @@ impl EntityModelInstance {
             entity_id,
             kind,
             position,
+            precise_position: None,
             dynamic_texture: None,
             render_state: EntityRenderState {
                 body_rot: y_rot,

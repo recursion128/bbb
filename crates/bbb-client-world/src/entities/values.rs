@@ -8,6 +8,9 @@ pub struct ItemEntityStackState<'a> {
     pub entity_id: i32,
     pub position: EntityVec3,
     pub light: TerrainLight,
+    /// Vanilla `EntityRenderState.ageInTicks = entity.tickCount + partialTicks`
+    /// (`EntityRenderer.java:171`, `ItemEntityRenderer.java:35-51`).
+    pub age_ticks: f32,
     /// Constructor-stable `ItemEntity.bobOffs`; zero for non-item users of the
     /// generic ITEM_STACK projection.
     pub bob_offset: f32,

@@ -1563,6 +1563,33 @@ fn fishing_hook_first_person_hand_offset_uses_camera_near_plane() {
 }
 
 #[test]
+fn fishing_hook_hand_offsets_keep_f64_precision_near_world_border() {
+    let base = fishing_hook_render_source();
+    let shift = 29_999_990.0_f64;
+    let mut border = base;
+    border.hook_position.x += shift;
+    border.hook_position.z -= shift;
+    border.owner_eye_position.x += shift;
+    border.owner_eye_position.z -= shift;
+
+    assert_selection_box_close(
+        fishing_hook_third_person_line_origin_offset(border),
+        fishing_hook_third_person_line_origin_offset(base),
+    );
+
+    let pose_base = CameraPose {
+        position: [10.0, 20.0, 30.0],
+        y_rot: 0.0,
+        x_rot: 0.0,
+        eye_height: CameraPose::STANDING_EYE_HEIGHT,
+    };
+    assert_selection_box_close(
+        fishing_hook_first_person_line_origin_offset(border, pose_base, [1920, 1080], 70.0),
+        fishing_hook_first_person_line_origin_offset(base, pose_base, [1920, 1080], 70.0),
+    );
+}
+
+#[test]
 fn entity_model_kind_uses_dedicated_fishing_hook_renderer() {
     assert_eq!(
         entity_model_kind(VANILLA_ENTITY_TYPE_FISHING_BOBBER_ID, &[]),

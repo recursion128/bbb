@@ -35,16 +35,16 @@ impl DroppedItemModels {
     }
 }
 
-/// Bakes a 3D model for every dropped item entity at the entity's world position with
-/// vanilla's bob + spin animation, the GROUND display transform, and the count-based cluster
-/// of copies. `age_ticks` is the animation clock (world game time + partial tick).
+/// Bakes a 3D model for every dropped item entity at its interpolated world position with
+/// vanilla's bob + spin animation (driven by each item's `tickCount + partialTicks`), the GROUND
+/// display transform, and the count-based cluster of copies (`EntityRenderer.java:165-171`,
+/// `ItemEntityRenderer.java:35-51`).
 pub(crate) fn dropped_item_models(
     world: &WorldStore,
     states: &[bbb_client_world::ItemEntityStackState<'_>],
     item_runtime: Option<&NativeItemRuntime>,
     renderer: Option<&bbb_client_render::Renderer>,
     variant_textures: Option<&NativeEntityVariantTextureRuntime>,
-    age_ticks: f32,
     registry_keys: &ItemRegistryKeySet,
 ) -> DroppedItemModels {
     let mut models = DroppedItemModels::empty();
@@ -69,7 +69,14 @@ pub(crate) fn dropped_item_models(
             state.stack,
             shader_light(state.light),
             ItemModelDrawTarget::World,
-            |min_y| base_transform(position, age_ticks, state.bob_offset, -min_y + 1.0 / 16.0),
+            |min_y| {
+                base_transform(
+                    position,
+                    state.age_ticks,
+                    state.bob_offset,
+                    -min_y + 1.0 / 16.0,
+                )
+            },
             &mut models.residency,
         ) {
             models.handled_entity_ids.insert(state.entity_id);

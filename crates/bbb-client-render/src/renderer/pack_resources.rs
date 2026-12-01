@@ -16,6 +16,7 @@ pub(crate) struct PackContext<'a> {
     pub(super) lightmap_sample_layout: &'a wgpu::BindGroupLayout,
     pub(super) hud_layout: &'a wgpu::BindGroupLayout,
     pub(super) camera: wgpu::BufferBinding<'a>,
+    pub(super) world_relative_camera: wgpu::BufferBinding<'a>,
     pub(super) hud3d_camera: wgpu::BufferBinding<'a>,
     pub(super) gui_item_camera: wgpu::BufferBinding<'a>,
 }
@@ -24,6 +25,7 @@ pub(crate) struct PackResources {
     pub(crate) terrain_atlas: TerrainAtlasGpu,
     pub(crate) terrain_atlas_animation: Option<TerrainAtlasAnimationGpu>,
     pub(crate) terrain_bind_group: wgpu::BindGroup,
+    pub(crate) terrain_world_relative_bind_group: wgpu::BindGroup,
     pub(crate) hud3d_terrain_bind_group: wgpu::BindGroup,
     pub(crate) hud_terrain_atlas_bind_group: wgpu::BindGroup,
     /// The GUI item pass samples the blocks atlas through its own ortho camera.
@@ -92,12 +94,18 @@ impl PackResources {
     ) -> Result<Self> {
         let terrain_atlas =
             create_terrain_atlas_gpu(cx.device, cx.queue, 1, 1, &[255, 255, 255, 255])?;
-        let [terrain_bind_group, hud3d_terrain_bind_group, hud_terrain_atlas_bind_group, gui_item_bind_group] =
-            terrain_atlas_bind_groups(cx, &terrain_atlas);
+        let [
+            terrain_bind_group,
+            terrain_world_relative_bind_group,
+            hud3d_terrain_bind_group,
+            hud_terrain_atlas_bind_group,
+            gui_item_bind_group,
+        ] = terrain_atlas_bind_groups(cx, &terrain_atlas);
         Ok(Self {
             terrain_atlas,
             terrain_atlas_animation: None,
             terrain_bind_group,
+            terrain_world_relative_bind_group,
             hud3d_terrain_bind_group,
             hud_terrain_atlas_bind_group,
             gui_item_bind_group,
@@ -279,11 +287,11 @@ impl PackResources {
     }
 }
 
-/// World, HUD-3D, HUD and GUI-item bind groups over one terrain atlas.
+/// World, world-relative, HUD-3D, HUD and GUI-item bind groups over one terrain atlas.
 fn terrain_atlas_bind_groups(
     cx: &PackContext<'_>,
     atlas: &TerrainAtlasGpu,
-) -> [wgpu::BindGroup; 4] {
+) -> [wgpu::BindGroup; 5] {
     let (view, sampler) = atlas.view_and_sampler();
     // TextureAtlas's HUD and screen-effect sampler is nearest, unlike chunk layers.
     let hud_sampler = cx.device.create_sampler(&standalone_sampler_descriptor(
@@ -302,6 +310,7 @@ fn terrain_atlas_bind_groups(
     };
     [
         terrain(&cx.camera),
+        terrain(&cx.world_relative_camera),
         terrain(&cx.hud3d_camera),
         create_texture_bind_group(
             cx.device,
@@ -324,6 +333,7 @@ impl Renderer {
             lightmap_sample_layout: &self.lightmap_sample_bind_group_layout,
             hud_layout: &self.hud_bind_group_layout,
             camera: self.camera_buffers.world(),
+            world_relative_camera: self.camera_buffers.world_relative(),
             hud3d_camera: self.camera_buffers.hud3d(),
             gui_item_camera: self.camera_buffers.gui(),
         }
@@ -334,6 +344,7 @@ impl Renderer {
         let pack = &mut self.pack;
         [
             pack.terrain_bind_group,
+            pack.terrain_world_relative_bind_group,
             pack.hud3d_terrain_bind_group,
             pack.hud_terrain_atlas_bind_group,
             pack.gui_item_bind_group,

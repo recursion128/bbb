@@ -409,6 +409,7 @@ fn append_fishing_hook_quad(
 pub(crate) fn fishing_hook_line_segments(
     instance: &EntityModelInstance,
     line_width: f32,
+    render_origin: [f64; 3],
 ) -> Option<[crate::SelectionLine; 16]> {
     if !matches!(instance.kind, EntityModelKind::FishingHook) {
         return None;
@@ -418,11 +419,12 @@ pub(crate) fn fishing_hook_line_segments(
         .kind
         .fishing_hook()
         .line_origin_offset?;
+    let hook_pos = instance.position_relative_to(render_origin);
     let point = |fraction: f32| {
         [
-            instance.position[0] + x * fraction,
-            instance.position[1] + y * (fraction * fraction + fraction) * 0.5 + 0.25,
-            instance.position[2] + z * fraction,
+            hook_pos[0] + x * fraction,
+            hook_pos[1] + y * (fraction * fraction + fraction) * 0.5 + 0.25,
+            hook_pos[2] + z * fraction,
         ]
     };
     Some(std::array::from_fn(|step| {

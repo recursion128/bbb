@@ -745,7 +745,6 @@ fn dropped_item_models_submit_selected_special_geometry() {
         Some(&item_runtime),
         None,
         None,
-        0.0,
         &crate::item_models::ItemRegistryKeySet::default(),
     );
 
@@ -797,7 +796,6 @@ fn dropped_composite_item_preserves_ordinary_special_leaf_order() {
         Some(&item_runtime),
         None,
         None,
-        0.0,
         &crate::item_models::ItemRegistryKeySet::default(),
     );
 
@@ -1000,13 +998,14 @@ fn item_pickup_particle_component_rich_bake_matches_dropped_item_bake() {
             value: EntityDataValueKind::ItemStack(stack.clone()),
         }],
     }));
+    let mut dropped_states = world.item_entity_stacks().collect::<Vec<_>>();
+    dropped_states[0].age_ticks = AGE_TICKS;
     let dropped = dropped_item_models(
         &world,
-        &world.item_entity_stacks().collect::<Vec<_>>(),
+        &dropped_states,
         Some(&item_runtime),
         None,
         None,
-        AGE_TICKS,
         &crate::item_models::ItemRegistryKeySet::default(),
     );
     let bob_offset = world.item_entity_stacks().next().unwrap().bob_offset;
@@ -1159,7 +1158,6 @@ fn component_select_prototype_and_dynamic_registry_reach_native_item_consumers()
         Some(&item_runtime),
         None,
         None,
-        0.0,
         &crate::item_models::ItemRegistryKeySet::default(),
     );
     assert_eq!(dropped.residency.assets[0].identity.model_id(), MATCH_ASSET);
@@ -2004,6 +2002,95 @@ fn held_and_shelf_clocks_compasses_and_fishing_rods_use_owner_context() {
     assert_eq!(
         held.residency.assets[1], idle_fp.residency.assets[0],
         "third-person off-hand rod must stay uncast when main hand also holds a rod"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn dropped_item_models_use_interpolated_candidate_position_and_entity_age_ticks() {
+    let root = unique_item_model_temp_dir("dropped-item-per-entity-age");
+    write_flat_item_runtime_fixture(&root, &["test_gem"]);
+    let item_runtime =
+        NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap()).unwrap();
+    let item_id = item_runtime
+        .item_protocol_id("minecraft:test_gem")
+        .expect("fixture item registered");
+
+    let mut world = WorldStore::new();
+    // Large world time that would lose fractional precision if cast to f32.
+    world.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 1_000_000_000,
+        clock_updates: Vec::new(),
+    });
+    let mut spawn = protocol_add_entity(812, VANILLA_ENTITY_TYPE_ITEM_ID);
+    spawn.position.x = 2.0;
+    spawn.position.y = 64.0;
+    spawn.position.z = 3.0;
+    world.apply_add_entity(spawn);
+    let item_data_id = vanilla_entity_metadata_item_entity_stack_accessor_for_entity_type(
+        VANILLA_ENTITY_TYPE_ITEM_ID,
+    )
+    .expect("generated ItemEntity item accessor");
+    assert!(world.apply_set_entity_data(SetEntityData {
+        id: 812,
+        values: vec![EntityDataValue {
+            data_id: item_data_id,
+            serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_ITEM_STACK_ID,
+            value: EntityDataValueKind::ItemStack(ItemStackSummary {
+                item_id: Some(item_id),
+                count: 1,
+                component_patch: DataComponentPatchSummary::default().into(),
+            }),
+        }],
+    }));
+    world.advance_entity_client_animations(3);
+
+    let interpolated_pos = bbb_protocol::packets::Vec3d {
+        x: 2.5,
+        y: 64.25,
+        z: 3.75,
+    };
+    let state = world
+        .entity_item_stack_for_candidate(812, interpolated_pos, 0.5)
+        .expect("candidate item stack state");
+    assert_eq!(state.position, interpolated_pos);
+    assert_eq!(state.age_ticks, 3.5);
+
+    let models = dropped_item_models(
+        &world,
+        std::slice::from_ref(&state),
+        Some(&item_runtime),
+        None,
+        None,
+        &crate::item_models::ItemRegistryKeySet::default(),
+    );
+    assert_eq!(models.residency.instances.len(), 1);
+    let center = models.residency.instances[0]
+        .transform
+        .transform_point3(glam::Vec3::splat(0.5));
+    assert!((center.x - 2.5).abs() < 1e-4, "center.x={}", center.x);
+    assert!((center.z - 3.75).abs() < 1e-4, "center.z={}", center.z);
+
+    // Changing world game_time must not affect dropped-item animation transform.
+    world.apply_world_time(bbb_protocol::packets::PlayTime {
+        game_time: 0,
+        clock_updates: Vec::new(),
+    });
+    let state_zero_time = world
+        .entity_item_stack_for_candidate(812, interpolated_pos, 0.5)
+        .expect("candidate item stack state");
+    let models_zero_time = dropped_item_models(
+        &world,
+        std::slice::from_ref(&state_zero_time),
+        Some(&item_runtime),
+        None,
+        None,
+        &crate::item_models::ItemRegistryKeySet::default(),
+    );
+    assert_eq!(
+        models.residency.instances[0].transform,
+        models_zero_time.residency.instances[0].transform
     );
 
     std::fs::remove_dir_all(root).unwrap();

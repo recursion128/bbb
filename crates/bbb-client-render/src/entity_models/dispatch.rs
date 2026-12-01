@@ -511,6 +511,11 @@ impl TexturedSink<'_> {
             self.atlas,
             self.dynamic_player_skin_atlas,
         );
+        // Vanilla `AvatarRenderer.shouldRenderLayers` (`AvatarRenderer.java:71-73`):
+        // spectator avatars show only their head model without extra layers.
+        if instance.render_state.kind.player().is_spectator {
+            return;
+        }
         render_player_stuck_arrow_layer(self.meshes, instance, self.atlas);
         render_player_extra_ears_layer(
             self.meshes,
@@ -1592,6 +1597,7 @@ pub(in crate::entity_models) fn dispatch_vanilla_entity_layers(
     sink: &mut TexturedSink<'_>,
 ) {
     match instance.kind {
+        EntityModelKind::Player { .. } if instance.render_state.kind.player().is_spectator => {}
         EntityModelKind::Player { .. } => {
             sink.worn_humanoid_armor(instance);
             sink.custom_head_skull_layer(instance);
@@ -1658,6 +1664,7 @@ pub(in crate::entity_models) fn dispatch_invisible_living_ungated_layers(
         sink.wolf_body_armor_layer(instance);
     }
     match instance.kind {
+        EntityModelKind::Player { .. } if instance.render_state.kind.player().is_spectator => {}
         EntityModelKind::Player { .. } => {
             sink.worn_humanoid_armor(instance);
             // Force-transparent / outline players already submitted ArrowLayer beside their base

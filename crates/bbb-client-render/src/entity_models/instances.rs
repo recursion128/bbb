@@ -186,6 +186,52 @@ impl EntityModelInstance {
         self.render_state.appears_glowing = outline_color != 0;
         self
     }
+
+    /// Attaches exact `f64` world coordinates so camera-relative rendering near
+    /// the ±30M world border preserves sub-block precision without losing `f32`
+    /// compatibility for callers reading `position`.
+    pub fn with_precise_position(mut self, position: [f64; 3]) -> Self {
+        self.position = position.map(|coord| coord as f32);
+        self.precise_position = (position != self.position.map(f64::from)).then_some(position);
+        self
+    }
+
+    /// Returns the highest-precision world position available for this instance.
+    pub fn world_position(&self) -> [f64; 3] {
+        self.precise_position
+            .unwrap_or_else(|| self.position.map(f64::from))
+    }
+
+    /// Returns this instance's position shifted into `origin`-relative `f32` space.
+    pub fn position_relative_to(&self, origin: [f64; 3]) -> [f32; 3] {
+        if origin == [0.0; 3] {
+            return self.position;
+        }
+        let world = self.world_position();
+        [
+            (world[0] - origin[0]) as f32,
+            (world[1] - origin[1]) as f32,
+            (world[2] - origin[2]) as f32,
+        ]
+    }
+
+    /// Returns a copy whose geometry coordinates are shifted relative to `origin`.
+    pub(crate) fn relative_to(&self, origin: [f64; 3]) -> Self {
+        if origin == [0.0; 3] {
+            return *self;
+        }
+        let mut shifted = *self;
+        shifted.position = self.position_relative_to(origin);
+        shifted.precise_position = None;
+        if let Some(crumbling) = &mut shifted.block_entity.block_entity_crumbling {
+            crumbling.origin = [
+                (f64::from(crumbling.origin[0]) - origin[0]) as f32,
+                (f64::from(crumbling.origin[1]) - origin[1]) as f32,
+                (f64::from(crumbling.origin[2]) - origin[2]) as f32,
+            ];
+        }
+        shifted
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -193,6 +239,8 @@ pub struct EntityModelInstance {
     pub entity_id: i32,
     pub kind: EntityModelKind,
     pub position: [f32; 3],
+    /// Exact `f64` world coordinates when supplied by the world scene extractor.
+    pub precise_position: Option<[f64; 3]>,
     /// Optional runtime texture for the model's base pass. Native only publishes this after the
     /// corresponding image has been uploaded, so geometry and custom texture selection switch as
     /// one render-frame value.

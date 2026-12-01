@@ -33,11 +33,14 @@ pub(crate) fn decode_trial_spawner_block_entity_data(
     }))
 }
 
-fn decode_entity_projection(entries: &[NbtSummaryEntry]) -> TrialSpawnerEntityNbtProjection {
+pub(super) fn decode_entity_projection(
+    entries: &[NbtSummaryEntry],
+) -> TrialSpawnerEntityNbtProjection {
     TrialSpawnerEntityNbtProjection {
-        entity_id: string_field(entries, "id"),
+        entity_id: string_field(entries, "id").filter(|id| !id.is_empty()),
         rotation_bits: rotation_bits(entries),
         glowing: boolean_field(entries, "Glowing").unwrap_or(false),
+        invisible: boolean_field(entries, "Invisible").unwrap_or(false),
         ticks_frozen: integer_field(entries, "TicksFrozen")
             .unwrap_or(0)
             .clamp(0, i64::from(i32::MAX)) as i32,
@@ -45,6 +48,22 @@ fn decode_entity_projection(entries: &[NbtSummaryEntry]) -> TrialSpawnerEntityNb
         baby: boolean_field(entries, "IsBaby").unwrap_or(false)
             || integer_field(entries, "Age").is_some_and(|age| age < 0),
         left_handed: boolean_field(entries, "LeftHanded").unwrap_or(false),
+        custom_name: field(entries, "CustomName").cloned(),
+        sheared: boolean_field(entries, "Sheared").unwrap_or(false),
+        bogged_sheared: boolean_field(entries, "sheared").unwrap_or(false),
+        color: integer_field(entries, "Color").and_then(|value| u8::try_from(value).ok()),
+        powered: boolean_field(entries, "powered").unwrap_or(false),
+        size: integer_field(entries, "Size")
+            .map(|value| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
+        variant: integer_field(entries, "Variant")
+            .map(|value| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
+        rabbit_type: integer_field(entries, "RabbitType")
+            .map(|value| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
+        pumpkin: boolean_field(entries, "Pumpkin"),
+        armor_stand_small: boolean_field(entries, "Small").unwrap_or(false),
+        armor_stand_show_arms: boolean_field(entries, "ShowArms").unwrap_or(false),
+        armor_stand_no_base_plate: boolean_field(entries, "NoBasePlate").unwrap_or(false),
+        armor_stand_marker: boolean_field(entries, "Marker").unwrap_or(false),
         equipment: equipment(entries),
     }
 }

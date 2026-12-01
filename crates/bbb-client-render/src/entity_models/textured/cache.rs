@@ -9,7 +9,7 @@ struct EntityCacheKey {
     /// Block-entity sentinels share negative `entity_id`s (typically `-1`) and are stably
     /// identified by their world block position; network entities (`entity_id >= 0`) keep `[0; 3]`
     /// so moving entities update their entry in place without churning keys.
-    sentinel_pos_bits: [u32; 3],
+    sentinel_pos_bits: [u64; 3],
     /// Disambiguates multi-part submissions that share `(entity_id, kind_tag, sentinel_pos_bits)`
     /// within the same frame (e.g. PaintingTile segments, Conduit parts, BeaconBeam sections).
     occurrence: u32,
@@ -21,7 +21,7 @@ impl EntityCacheKey {
             entity_id: instance.entity_id,
             kind_tag: std::mem::discriminant(&instance.kind),
             sentinel_pos_bits: if instance.entity_id < 0 {
-                instance.position.map(f32::to_bits)
+                instance.world_position().map(f64::to_bits)
             } else {
                 [0; 3]
             },
@@ -34,6 +34,7 @@ impl EntityCacheKey {
 pub(crate) struct EntityExtractionCache {
     entries: HashMap<EntityCacheKey, CachedEntity>,
     generation: u64,
+    render_origin: [f64; 3],
     solid_scratch: EntityModelTexturedMesh,
     cutout_scratch: EntityModelTexturedMesh,
     cutout_cull_scratch: EntityModelTexturedMesh,
@@ -86,7 +87,12 @@ impl EntityExtractionCache {
         data_driven_rigs: &[crate::entity_models::BakedDataDrivenRig],
         camera: Option<[f32; 3]>,
         pose: Option<crate::CameraPose>,
+        render_origin: [f64; 3],
     ) -> (EntityModelTexturedMeshes, EntityModelMesh) {
+        if self.render_origin != render_origin {
+            self.entries.clear();
+            self.render_origin = render_origin;
+        }
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.entries.clear();
@@ -105,6 +111,7 @@ impl EntityExtractionCache {
         result.cutout_cull = std::mem::take(&mut self.cutout_cull_scratch);
         let mut water = EntityModelMesh::new();
         for instance in instances {
+            let local_instance = instance.relative_to(render_origin);
             let orientation = super::super::gpu::entity_model_instances_have_camera_billboards(
                 std::slice::from_ref(instance),
             )
@@ -122,8 +129,8 @@ impl EntityExtractionCache {
                     dynamic_player_texture_atlas: textures,
                     data_driven_rigs,
                 }
-                .emit_instance(instance);
-                special_models::emit_entity_water_mask(water, instance);
+                .emit_instance(&local_instance);
+                special_models::emit_entity_water_mask(water, &local_instance);
             };
             let mut key = EntityCacheKey::base(instance);
             while self
@@ -531,6 +538,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                [0.0; 3],
             );
             cache.recycle_surface_meshes(meshes.solid, meshes.cutout, meshes.cutout_cull);
             (cache.last_build_hits, cache.last_build_misses)

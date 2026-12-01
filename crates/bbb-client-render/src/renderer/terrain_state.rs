@@ -327,6 +327,23 @@ impl Renderer {
         })
     }
 
+    pub(crate) fn entity_camera_sort_position(&self) -> Option<[f32; 3]> {
+        if let Some(eye) = self.camera_eye {
+            return Some([
+                (eye[0] - self.entity_render_origin[0]) as f32,
+                (eye[1] - self.entity_render_origin[1]) as f32,
+                (eye[2] - self.entity_render_origin[2]) as f32,
+            ]);
+        }
+        self.camera_sort_position().map(|pos| {
+            [
+                (f64::from(pos[0]) - self.entity_render_origin[0]) as f32,
+                (f64::from(pos[1]) - self.entity_render_origin[1]) as f32,
+                (f64::from(pos[2]) - self.entity_render_origin[2]) as f32,
+            ]
+        })
+    }
+
     /// Test fixture: one always-visible opaque section at the origin.
     #[cfg(test)]
     pub(crate) fn show_test_terrain_mesh(&mut self, mesh: terrain::TerrainMesh) {

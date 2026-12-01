@@ -70,7 +70,9 @@ pub(crate) fn item_entity_billboards_from_world(
         for state in candidates
             .iter()
             .filter(|candidate| candidate.entity_type_id == type_id)
-            .filter_map(|candidate| world.entity_item_stack(candidate.entity_id))
+            .filter_map(|candidate| {
+                world.entity_item_stack_for_candidate(candidate.entity_id, candidate.position, 0.0)
+            })
         {
             if let Some(icon) = item_icon_for_world_stack(
                 &icon_context,
@@ -233,6 +235,7 @@ mod tests {
                 z: -2.25,
             },
             light: TerrainLight { sky: 12, block: 5 },
+            age_ticks: 0.0,
             bob_offset: 0.0,
             stack: &ItemStackSummary {
                 item_id: Some(42),
@@ -314,6 +317,7 @@ mod tests {
                 z: -4.0,
             },
             light: TerrainLight { sky: 7, block: 15 },
+            age_ticks: 0.0,
             bob_offset: 0.0,
             stack: &ItemStackSummary {
                 item_id: Some(11),

@@ -12,12 +12,14 @@ use bbb_protocol::{
     entity_data_serializers::{
         VANILLA_ENTITY_DATA_SERIALIZER_BOOLEAN_ID, VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
         VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+        VANILLA_ENTITY_DATA_SERIALIZER_OPTIONAL_COMPONENT_ID,
     },
     entity_types::{vanilla_entity_type_for_resource_id, vanilla_entity_type_is_serializable},
     packets::{
         AddEntity as ProtocolAddEntity, EntityDataValue, EntityDataValueKind, EquipmentSlotUpdate,
         SetEntityData, SetEquipment, Vec3d,
     },
+    NbtSummaryValue, RichTextComponent,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -28,10 +30,24 @@ use crate::{
         TrialSpawnerEquipmentNbtProjection,
     },
     entities::{
+        vanilla_entity_metadata_armor_stand_accessors_for_entity_type,
+        vanilla_entity_metadata_axolotl_variant_accessor_for_entity_type,
         vanilla_entity_metadata_baby_accessor_for_entity_type,
+        vanilla_entity_metadata_bogged_sheared_accessor_for_entity_type,
+        vanilla_entity_metadata_creeper_accessors_for_entity_type,
         vanilla_entity_metadata_entity_accessors,
+        vanilla_entity_metadata_horse_variant_accessor_for_entity_type,
         vanilla_entity_metadata_living_entity_accessors_for_entity_type,
+        vanilla_entity_metadata_llama_accessors_for_entity_type,
         vanilla_entity_metadata_mob_accessors_for_entity_type,
+        vanilla_entity_metadata_parrot_variant_accessor_for_entity_type,
+        vanilla_entity_metadata_phantom_size_accessor_for_entity_type,
+        vanilla_entity_metadata_rabbit_type_accessor_for_entity_type,
+        vanilla_entity_metadata_sheep_wool_accessor_for_entity_type,
+        vanilla_entity_metadata_shulker_accessors_for_entity_type,
+        vanilla_entity_metadata_slime_size_accessor_for_entity_type,
+        vanilla_entity_metadata_snow_golem_pumpkin_accessor_for_entity_type,
+        vanilla_entity_metadata_tropical_fish_variant_accessor_for_entity_type,
     },
     BlockPos, TrialSpawnerClientState, WorldStore,
 };
@@ -51,14 +67,42 @@ pub struct TrialSpawnerBlockRenderState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct TrialSpawnerDisplayEntityProjection {
-    entity_type_id: i32,
+pub(super) struct TrialSpawnerDisplayEntityProjection {
+    pub(super) entity_type_id: i32,
     rotation: [f32; 2],
     glowing: bool,
+    #[serde(default)]
+    invisible: bool,
     ticks_frozen: i32,
     fall_flying: bool,
     baby: bool,
     left_handed: bool,
+    #[serde(default)]
+    custom_name: Option<NbtSummaryValue>,
+    #[serde(default)]
+    sheared: bool,
+    #[serde(default)]
+    bogged_sheared: bool,
+    #[serde(default)]
+    color: Option<u8>,
+    #[serde(default)]
+    powered: bool,
+    #[serde(default)]
+    size: Option<i32>,
+    #[serde(default)]
+    variant: Option<i32>,
+    #[serde(default)]
+    rabbit_type: Option<i32>,
+    #[serde(default)]
+    pumpkin: Option<bool>,
+    #[serde(default)]
+    armor_stand_small: bool,
+    #[serde(default)]
+    armor_stand_show_arms: bool,
+    #[serde(default)]
+    armor_stand_no_base_plate: bool,
+    #[serde(default)]
+    armor_stand_marker: bool,
     equipment: Vec<EquipmentSlotUpdate>,
 }
 
@@ -219,7 +263,7 @@ impl WorldStore {
             .collect()
     }
 
-    fn trial_spawner_display_projection(
+    pub(super) fn trial_spawner_display_projection(
         &self,
         value: &TrialSpawnerEntityNbtProjection,
     ) -> Option<TrialSpawnerDisplayEntityProjection> {
@@ -247,10 +291,24 @@ impl WorldStore {
             entity_type_id,
             rotation,
             glowing: value.glowing,
+            invisible: value.invisible,
             ticks_frozen: value.ticks_frozen,
             fall_flying: is_living && value.fall_flying,
             baby: value.baby,
             left_handed: value.left_handed,
+            custom_name: value.custom_name.clone(),
+            sheared: value.sheared,
+            bogged_sheared: value.bogged_sheared,
+            color: value.color,
+            powered: value.powered,
+            size: value.size,
+            variant: value.variant,
+            rabbit_type: value.rabbit_type,
+            pumpkin: value.pumpkin,
+            armor_stand_small: value.armor_stand_small,
+            armor_stand_show_arms: value.armor_stand_show_arms,
+            armor_stand_no_base_plate: value.armor_stand_no_base_plate,
+            armor_stand_marker: value.armor_stand_marker,
             equipment: if is_living {
                 self.trial_spawner_equipment(&value.equipment)
             } else {
@@ -284,6 +342,15 @@ impl WorldStore {
         pos: BlockPos,
         projection: &TrialSpawnerDisplayEntityProjection,
     ) -> Option<WorldStore> {
+        self.spawner_display_entity_world(pos, TRIAL_SPAWNER_DISPLAY_ENTITY_ID, projection)
+    }
+
+    pub(super) fn spawner_display_entity_world(
+        &self,
+        pos: BlockPos,
+        display_entity_id: i32,
+        projection: &TrialSpawnerDisplayEntityProjection,
+    ) -> Option<WorldStore> {
         let mut world = WorldStore::with_dimension(self.dimension);
         world.level = self.level.clone();
         world.gameplay = self.gameplay.clone();
@@ -295,7 +362,7 @@ impl WorldStore {
         world.selected_known_pack_data = self.selected_known_pack_data.clone();
         world.items = self.items.clone();
         world.apply_add_entity(ProtocolAddEntity {
-            id: TRIAL_SPAWNER_DISPLAY_ENTITY_ID,
+            id: display_entity_id,
             uuid: Uuid::nil(),
             entity_type_id: projection.entity_type_id,
             position: Vec3d {
@@ -312,6 +379,9 @@ impl WorldStore {
 
         let entity_accessors = vanilla_entity_metadata_entity_accessors()?;
         let mut shared_flags = entity_accessors.shared_flags_default;
+        if projection.invisible {
+            shared_flags |= entity_accessors.invisible_mask;
+        }
         if projection.glowing {
             shared_flags |= entity_accessors.glowing_mask;
         }
@@ -330,6 +400,18 @@ impl WorldStore {
                 value: EntityDataValueKind::Int(projection.ticks_frozen),
             },
         ];
+        if let Some(custom_name) = &projection.custom_name {
+            if let Ok(component) = RichTextComponent::try_from_component_nbt_with_registry(
+                custom_name.clone(),
+                self.content_registry(),
+            ) {
+                values.push(EntityDataValue {
+                    data_id: entity_accessors.custom_name_data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_OPTIONAL_COMPONENT_ID,
+                    value: EntityDataValueKind::OptionalComponent(Some(component)),
+                });
+            }
+        }
         if let Some((data_id, _)) =
             vanilla_entity_metadata_baby_accessor_for_entity_type(projection.entity_type_id)
         {
@@ -355,15 +437,176 @@ impl WorldStore {
                 ),
             });
         }
+        if let Some((data_id, default, sheared_mask, color_mask)) =
+            vanilla_entity_metadata_sheep_wool_accessor_for_entity_type(projection.entity_type_id)
+        {
+            // Vanilla `Sheep.java:195-196`: `Sheared` (bit 4) and `Color` (`DyeColor.LEGACY_ID_CODEC`, bits 0..=3).
+            let mut wool = default;
+            if let Some(color) = projection.color {
+                wool = (wool & !(color_mask as i8)) | ((color & color_mask) as i8);
+            }
+            if projection.sheared {
+                wool |= sheared_mask;
+            }
+            values.push(EntityDataValue {
+                data_id,
+                serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                value: EntityDataValueKind::Byte(wool),
+            });
+        }
+        if let Some((data_id, _)) =
+            vanilla_entity_metadata_bogged_sheared_accessor_for_entity_type(
+                projection.entity_type_id,
+            )
+        {
+            values.push(EntityDataValue {
+                data_id,
+                serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BOOLEAN_ID,
+                value: EntityDataValueKind::Boolean(projection.bogged_sheared),
+            });
+        }
+        if let Some(accessors) =
+            vanilla_entity_metadata_shulker_accessors_for_entity_type(projection.entity_type_id)
+        {
+            if let Some(color) = projection.color {
+                values.push(EntityDataValue {
+                    data_id: accessors.color_data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                    value: EntityDataValueKind::Byte(color as i8),
+                });
+            }
+        }
+        if let Some(accessors) =
+            vanilla_entity_metadata_creeper_accessors_for_entity_type(projection.entity_type_id)
+        {
+            if projection.powered {
+                values.push(EntityDataValue {
+                    data_id: accessors.powered_data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BOOLEAN_ID,
+                    value: EntityDataValueKind::Boolean(true),
+                });
+            }
+        }
+        if let Some((data_id, _)) =
+            vanilla_entity_metadata_slime_size_accessor_for_entity_type(projection.entity_type_id)
+        {
+            if let Some(size) = projection.size {
+                // Vanilla `Slime.java:120`: `setSize(input.getIntOr("Size", 0) + 1, false)` clamped to `1..=127`.
+                values.push(EntityDataValue {
+                    data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                    value: EntityDataValueKind::Int(size.saturating_add(1).clamp(1, 127)),
+                });
+            }
+        }
+        if let Some((data_id, _)) =
+            vanilla_entity_metadata_phantom_size_accessor_for_entity_type(projection.entity_type_id)
+        {
+            if let Some(size) = projection.size {
+                values.push(EntityDataValue {
+                    data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                    value: EntityDataValueKind::Int(size.clamp(0, 64)),
+                });
+            }
+        }
+        if let Some(variant) = projection.variant {
+            let variant_data_id = vanilla_entity_metadata_horse_variant_accessor_for_entity_type(
+                projection.entity_type_id,
+            )
+            .map(|(data_id, _)| data_id)
+            .or_else(|| {
+                vanilla_entity_metadata_llama_accessors_for_entity_type(projection.entity_type_id)
+                    .map(|accessors| accessors.variant_data_id)
+            })
+            .or_else(|| {
+                vanilla_entity_metadata_parrot_variant_accessor_for_entity_type(
+                    projection.entity_type_id,
+                )
+                .map(|(data_id, _)| data_id)
+            })
+            .or_else(|| {
+                vanilla_entity_metadata_axolotl_variant_accessor_for_entity_type(
+                    projection.entity_type_id,
+                )
+                .map(|(data_id, _)| data_id)
+            })
+            .or_else(|| {
+                vanilla_entity_metadata_tropical_fish_variant_accessor_for_entity_type(
+                    projection.entity_type_id,
+                )
+                .map(|accessors| accessors.variant_data_id)
+            });
+            if let Some(data_id) = variant_data_id {
+                values.push(EntityDataValue {
+                    data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                    value: EntityDataValueKind::Int(variant),
+                });
+            }
+        }
+        if let Some(rabbit_type) = projection.rabbit_type {
+            if let Some((data_id, _)) =
+                vanilla_entity_metadata_rabbit_type_accessor_for_entity_type(
+                    projection.entity_type_id,
+                )
+            {
+                values.push(EntityDataValue {
+                    data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                    value: EntityDataValueKind::Int(rabbit_type),
+                });
+            }
+        }
+        if let Some(pumpkin) = projection.pumpkin {
+            if let Some((data_id, default, pumpkin_mask)) =
+                vanilla_entity_metadata_snow_golem_pumpkin_accessor_for_entity_type(
+                    projection.entity_type_id,
+                )
+            {
+                let flags = if pumpkin {
+                    default | pumpkin_mask
+                } else {
+                    default & !pumpkin_mask
+                };
+                values.push(EntityDataValue {
+                    data_id,
+                    serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                    value: EntityDataValueKind::Byte(flags),
+                });
+            }
+        }
+        if let Some(accessors) =
+            vanilla_entity_metadata_armor_stand_accessors_for_entity_type(projection.entity_type_id)
+        {
+            let mut flags = accessors.client_flags_default;
+            if projection.armor_stand_small {
+                flags |= accessors.small_mask;
+            }
+            if projection.armor_stand_show_arms {
+                flags |= accessors.show_arms_mask;
+            }
+            if projection.armor_stand_no_base_plate {
+                flags |= accessors.no_baseplate_mask;
+            }
+            if projection.armor_stand_marker {
+                flags |= accessors.marker_mask;
+            }
+            values.push(EntityDataValue {
+                data_id: accessors.client_flags_data_id,
+                serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                value: EntityDataValueKind::Byte(flags),
+            });
+        }
         if !world.apply_set_entity_data(SetEntityData {
-            id: TRIAL_SPAWNER_DISPLAY_ENTITY_ID,
+            id: display_entity_id,
             values,
         }) {
             return None;
         }
         if !projection.equipment.is_empty()
             && !world.apply_set_equipment(SetEquipment {
-                entity_id: TRIAL_SPAWNER_DISPLAY_ENTITY_ID,
+                entity_id: display_entity_id,
                 slots: projection.equipment.clone(),
             })
         {

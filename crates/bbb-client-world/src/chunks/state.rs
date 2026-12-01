@@ -466,10 +466,38 @@ pub struct TrialSpawnerEntityNbtProjection {
     pub entity_id: Option<String>,
     pub rotation_bits: [u32; 2],
     pub glowing: bool,
+    #[serde(default)]
+    pub invisible: bool,
     pub ticks_frozen: i32,
     pub fall_flying: bool,
     pub baby: bool,
     pub left_handed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<NbtSummaryValue>,
+    #[serde(default)]
+    pub sheared: bool,
+    #[serde(default)]
+    pub bogged_sheared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
+    #[serde(default)]
+    pub powered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rabbit_type: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pumpkin: Option<bool>,
+    #[serde(default)]
+    pub armor_stand_small: bool,
+    #[serde(default)]
+    pub armor_stand_show_arms: bool,
+    #[serde(default)]
+    pub armor_stand_no_base_plate: bool,
+    #[serde(default)]
+    pub armor_stand_marker: bool,
     pub equipment: Vec<TrialSpawnerEquipmentNbtProjection>,
 }
 
@@ -490,12 +518,14 @@ pub struct EndGatewayBlockEntityData {
 }
 
 /// The ordinary mob spawner block entity fields used by vanilla
-/// `SpawnerRenderer`: the next display entity id and the client-side spin
-/// delay counters. Decoded from chunk block-entity data and
-/// `BlockEntityData` updates.
+/// `SpawnerRenderer`: the next display entity projection (`SpawnData.entity`)
+/// and the client-side spin delay counters. Decoded from chunk block-entity
+/// data and `BlockEntityData` updates (`BaseSpawner.java:226-233`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnerBlockEntityData {
     pub entity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_entity: Option<TrialSpawnerEntityNbtProjection>,
     pub spawn_delay: i32,
     pub min_spawn_delay: i32,
     pub required_player_range: i32,

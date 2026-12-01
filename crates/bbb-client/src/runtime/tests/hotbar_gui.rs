@@ -2606,7 +2606,6 @@ fn dropped_item_models_use_world_trim_material_select_context() {
         Some(&item_runtime),
         None,
         None,
-        0.0,
         &crate::item_models::ItemRegistryKeySet::default(),
     );
     let trim_material_keys = crate::item_models::world_trim_material_keys(&world).unwrap();
@@ -2616,7 +2615,6 @@ fn dropped_item_models_use_world_trim_material_select_context() {
         Some(&item_runtime),
         None,
         None,
-        0.0,
         &crate::item_models::ItemRegistryKeySet {
             trim_materials: Some(trim_material_keys.clone()),
             ..Default::default()

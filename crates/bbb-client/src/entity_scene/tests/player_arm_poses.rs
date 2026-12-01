@@ -191,6 +191,15 @@ fn entity_model_instances_project_player_held_spear_arm_pose() {
 
     let mut world = WorldStore::new();
     install_kinetic_runtime_defaults(&mut world, &runtime);
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:item".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:spears".to_string(),
+                entries: vec![WOODEN_SPEAR_ID, IRON_SPEAR_ID],
+            }],
+        }],
+    });
     world.apply_add_entity(protocol_add_entity(
         243,
         VANILLA_ENTITY_TYPE_PLAYER_ID,
@@ -298,6 +307,15 @@ fn entity_model_instances_project_humanoid_mob_held_spear_arm_pose() {
 
     let mut world = WorldStore::new();
     install_kinetic_runtime_defaults(&mut world, &runtime);
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:item".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:spears".to_string(),
+                entries: vec![WOODEN_SPEAR_ID, IRON_SPEAR_ID],
+            }],
+        }],
+    });
     world.apply_add_entity(protocol_add_entity(
         246,
         VANILLA_ENTITY_TYPE_SKELETON_ID,
@@ -368,6 +386,97 @@ fn entity_model_instances_project_humanoid_mob_held_spear_arm_pose() {
     let zombified_off = state(&world, 251);
     assert!(!zombified_off.humanoid_mob_main_hand_spear_pose);
     assert!(zombified_off.humanoid_mob_off_hand_spear_pose);
+}
+
+#[test]
+fn entity_model_instances_idle_spear_pose_follows_spears_item_tag() {
+    const WOODEN_SPEAR_ID: i32 = 0;
+    const TAGGED_STICK_ID: i32 = 1;
+
+    let registry: bbb_client_assets::ItemRegistryCatalog =
+        serde_json::from_value(serde_json::json!({
+            "resource_ids": ["minecraft:wooden_spear", "minecraft:stick"],
+            "protocol_ids": {
+                "minecraft:wooden_spear": WOODEN_SPEAR_ID,
+                "minecraft:stick": TAGGED_STICK_ID
+            },
+            "default_component_codec_values": vanilla_kinetic_weapon_fixture(&["minecraft:wooden_spear"])
+        }))
+        .unwrap();
+    let runtime = NativeItemRuntime::for_test_with_registry_and_equipment_assets(
+        registry,
+        bbb_client_assets::EquipmentAssetCatalog::default(),
+    );
+    let equip = |entity_id: i32, item_id: i32| SetEquipment {
+        entity_id,
+        slots: vec![EquipmentSlotUpdate {
+            slot: EquipmentSlot::MainHand,
+            item: ItemStackSummary {
+                item_id: Some(item_id),
+                count: 1,
+                component_patch: DataComponentPatchSummary::default().into(),
+            },
+        }],
+    };
+    let state = |world: &WorldStore, id: i32| {
+        entity_model_instances_from_world_at_partial_tick(world, Some(&runtime), 0.0)
+            .into_iter()
+            .find(|instance| instance.entity_id == id)
+            .unwrap()
+            .render_state
+    };
+
+    let mut world = WorldStore::new();
+    install_kinetic_runtime_defaults(&mut world, &runtime);
+    // Tag only `minecraft:stick` as a spear, removing `minecraft:wooden_spear`.
+    world.apply_update_tags(bbb_protocol::packets::UpdateTags {
+        registries: vec![bbb_protocol::packets::RegistryTags {
+            registry: "minecraft:item".to_string(),
+            tags: vec![bbb_protocol::packets::TagNetworkPayload {
+                tag: "minecraft:spears".to_string(),
+                entries: vec![TAGGED_STICK_ID],
+            }],
+        }],
+    });
+
+    world.apply_add_entity(protocol_add_entity(
+        301,
+        VANILLA_ENTITY_TYPE_PLAYER_ID,
+        [1.0, 64.0, 0.0],
+    ));
+    world.apply_add_entity(protocol_add_entity(
+        302,
+        VANILLA_ENTITY_TYPE_PLAYER_ID,
+        [2.0, 64.0, 0.0],
+    ));
+    world.apply_add_entity(protocol_add_entity(
+        303,
+        VANILLA_ENTITY_TYPE_SKELETON_ID,
+        [3.0, 64.0, 0.0],
+    ));
+    world.apply_add_entity(protocol_add_entity(
+        304,
+        VANILLA_ENTITY_TYPE_SKELETON_ID,
+        [4.0, 64.0, 0.0],
+    ));
+    assert!(world.apply_set_equipment(equip(301, WOODEN_SPEAR_ID)));
+    assert!(world.apply_set_equipment(equip(302, TAGGED_STICK_ID)));
+    assert!(world.apply_set_equipment(equip(303, WOODEN_SPEAR_ID)));
+    assert!(world.apply_set_equipment(equip(304, TAGGED_STICK_ID)));
+
+    let untagged_spear_player = state(&world, 301);
+    assert!(!untagged_spear_player.kind.player().main_hand_spear_pose);
+    assert!(untagged_spear_player.kind.player().main_hand_item_pose);
+
+    let tagged_stick_player = state(&world, 302);
+    assert!(tagged_stick_player.kind.player().main_hand_spear_pose);
+    assert!(!tagged_stick_player.kind.player().main_hand_item_pose);
+
+    let untagged_spear_skeleton = state(&world, 303);
+    assert!(!untagged_spear_skeleton.humanoid_mob_main_hand_spear_pose);
+
+    let tagged_stick_skeleton = state(&world, 304);
+    assert!(tagged_stick_skeleton.humanoid_mob_main_hand_spear_pose);
 }
 
 #[test]

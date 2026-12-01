@@ -1,9 +1,11 @@
-use crate::Result;
-use bbb_protocol::JavaString;
+use bbb_protocol::nbt_summary::compound_field as field;
+use bbb_protocol::{decode_nbt_summary, NbtSummaryEntry, NbtSummaryValue};
+
+use crate::{Result, WorldDecodeError};
 
 use super::{
-    nbt::{decode_nbt_root, find_entry, NbtValue},
-    state::SpawnerBlockEntityData,
+    state::{SpawnerBlockEntityData, TrialSpawnerEntityNbtProjection},
+    trial_spawner::decode_entity_projection,
 };
 
 const DEFAULT_SPAWN_DELAY: i32 = 20;
@@ -13,56 +15,59 @@ const DEFAULT_REQUIRED_PLAYER_RANGE: i32 = 16;
 pub(crate) fn decode_spawner_block_entity_data(
     raw_nbt: &[u8],
 ) -> Result<Option<SpawnerBlockEntityData>> {
-    let Some(root) = decode_nbt_root(raw_nbt)? else {
+    let Some(root) = decode_nbt_summary(raw_nbt).map_err(WorldDecodeError::Protocol)? else {
         return Ok(None);
     };
-    let NbtValue::Compound(entries) = root else {
+    let NbtSummaryValue::Compound(entries) = root else {
         return Ok(None);
     };
 
-    let entity_id = spawner_entity_id(&entries);
-    let spawn_delay = nbt_i32(find_entry(&entries, "Delay")).unwrap_or(DEFAULT_SPAWN_DELAY);
+    let spawn_entity = spawner_entity_projection(&entries);
+    let entity_id = spawn_entity
+        .as_ref()
+        .and_then(|entity| entity.entity_id.clone());
+    let spawn_delay = nbt_i32(field(&entries, "Delay")).unwrap_or(DEFAULT_SPAWN_DELAY);
     let min_spawn_delay =
-        nbt_i32(find_entry(&entries, "MinSpawnDelay")).unwrap_or(DEFAULT_MIN_SPAWN_DELAY);
-    let required_player_range = nbt_i32(find_entry(&entries, "RequiredPlayerRange"))
-        .unwrap_or(DEFAULT_REQUIRED_PLAYER_RANGE);
+        nbt_i32(field(&entries, "MinSpawnDelay")).unwrap_or(DEFAULT_MIN_SPAWN_DELAY);
+    let required_player_range =
+        nbt_i32(field(&entries, "RequiredPlayerRange")).unwrap_or(DEFAULT_REQUIRED_PLAYER_RANGE);
 
     if entity_id.is_none()
-        && find_entry(&entries, "Delay").is_none()
-        && find_entry(&entries, "MinSpawnDelay").is_none()
-        && find_entry(&entries, "RequiredPlayerRange").is_none()
+        && field(&entries, "Delay").is_none()
+        && field(&entries, "MinSpawnDelay").is_none()
+        && field(&entries, "RequiredPlayerRange").is_none()
     {
         return Ok(None);
     }
 
     Ok(Some(SpawnerBlockEntityData {
         entity_id,
+        spawn_entity,
         spawn_delay,
         min_spawn_delay,
         required_player_range,
     }))
 }
 
-fn spawner_entity_id(entries: &[(JavaString, NbtValue<'_>)]) -> Option<String> {
-    let NbtValue::Compound(spawn_data) = find_entry(entries, "SpawnData")? else {
+fn spawner_entity_projection(
+    entries: &[NbtSummaryEntry],
+) -> Option<TrialSpawnerEntityNbtProjection> {
+    let NbtSummaryValue::Compound(spawn_data) = field(entries, "SpawnData")? else {
         return None;
     };
-    let nested = match find_entry(spawn_data, "entity") {
-        Some(NbtValue::Compound(entity)) => entity,
+    let nested = match field(spawn_data, "entity") {
+        Some(NbtSummaryValue::Compound(entity)) => entity,
         _ => spawn_data,
     };
-    let Some(NbtValue::String(id)) = find_entry(nested, "id") else {
-        return None;
-    };
-    (!id.is_empty())
-        .then(|| String::from_utf16(id.units()).ok())
-        .flatten()
+    let projection = decode_entity_projection(nested);
+    projection.entity_id.as_ref()?;
+    Some(projection)
 }
 
-fn nbt_i32(value: Option<&NbtValue<'_>>) -> Option<i32> {
+fn nbt_i32(value: Option<&NbtSummaryValue>) -> Option<i32> {
     match value? {
-        NbtValue::Short(value) => Some(i32::from(*value)),
-        NbtValue::Int(value) => Some(*value),
+        NbtSummaryValue::Short(value) => Some(i32::from(*value)),
+        NbtSummaryValue::Int(value) => Some(*value),
         _ => None,
     }
 }

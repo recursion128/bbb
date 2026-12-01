@@ -334,6 +334,12 @@ pub(in crate::entity_models) fn player_model(
         !spyglass_left,
     );
     apply_player_swim_pose(&mut root, instance);
+    // Vanilla `PlayerModel.setupAnim` (`PlayerModel.java:107-113`): spectators show only head/hat.
+    if render_state.kind.player().is_spectator {
+        for part in ["body", "right_arm", "left_arm", "right_leg", "left_leg"] {
+            root.child_mut(part).visible = false;
+        }
+    }
     root
 }
 

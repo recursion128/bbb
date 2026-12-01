@@ -113,15 +113,15 @@ impl Renderer {
             .pack
             .entity_model_texture_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let skin = self
             .entity_dynamic_player_skin_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let texture = self
             .entity_dynamic_player_texture_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let translucent = &self.pipelines.entity_model_translucent;
         let translucent_cull = &self.pipelines.entity_model_translucent_cull;
         let meshes = &self.pack.entity_meshes;
@@ -239,14 +239,18 @@ impl Renderer {
             return match draw.atlas {
                 EntityModelTexturedDrawAtlas::Static => Some((
                     meshes[EntityMeshLane::Translucent].as_ref()?,
-                    &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                    &self
+                        .pack
+                        .entity_model_texture_atlas
+                        .as_ref()?
+                        .world_relative_bind_group,
                 )),
                 EntityModelTexturedDrawAtlas::DynamicPlayerTexture => Some((
                     meshes[EntityMeshLane::PlayerTextureTranslucent].as_ref()?,
                     &self
                         .entity_dynamic_player_texture_atlas
                         .as_ref()?
-                        .bind_group,
+                        .world_relative_bind_group,
                 )),
                 EntityModelTexturedDrawAtlas::DynamicPlayerSkin => None,
             };
@@ -260,7 +264,11 @@ impl Renderer {
             }
             return Some((
                 meshes[EntityMeshLane::TranslucentEmissive].as_ref()?,
-                &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                &self
+                    .pack
+                    .entity_model_texture_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             ));
         }
         if draw.render_type == EntityModelLayerRenderType::ArmorTranslucent {
@@ -272,7 +280,11 @@ impl Renderer {
             }
             return Some((
                 meshes[EntityMeshLane::ArmorTranslucent].as_ref()?,
-                &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                &self
+                    .pack
+                    .entity_model_texture_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             ));
         }
         if draw.render_type == EntityModelLayerRenderType::Eyes {
@@ -284,54 +296,79 @@ impl Renderer {
             }
             return Some((
                 meshes[EntityMeshLane::Eyes].as_ref()?,
-                &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                &self
+                    .pack
+                    .entity_model_texture_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             ));
         }
         match (draw.atlas, item_entity_target, draw.surface_cull) {
             (EntityModelTexturedDrawAtlas::Static, false, false) => Some((
                 meshes[EntityMeshLane::Translucent].as_ref()?,
-                &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                &self
+                    .pack
+                    .entity_model_texture_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::DynamicPlayerSkin, false, false) => Some((
                 meshes[EntityMeshLane::SkinTranslucent].as_ref()?,
-                &self.entity_dynamic_player_skin_atlas.as_ref()?.bind_group,
+                &self
+                    .entity_dynamic_player_skin_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::DynamicPlayerTexture, false, false) => Some((
                 meshes[EntityMeshLane::PlayerTextureTranslucent].as_ref()?,
                 &self
                     .entity_dynamic_player_texture_atlas
                     .as_ref()?
-                    .bind_group,
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::Static, true, false) => Some((
                 meshes[EntityMeshLane::ItemEntityTranslucent].as_ref()?,
-                &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                &self
+                    .pack
+                    .entity_model_texture_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::Static, true, true) => Some((
                 meshes[EntityMeshLane::ItemEntityTranslucentCull].as_ref()?,
-                &self.pack.entity_model_texture_atlas.as_ref()?.bind_group,
+                &self
+                    .pack
+                    .entity_model_texture_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::DynamicPlayerSkin, true, false) => Some((
                 meshes[EntityMeshLane::SkinItemEntityTranslucent].as_ref()?,
-                &self.entity_dynamic_player_skin_atlas.as_ref()?.bind_group,
+                &self
+                    .entity_dynamic_player_skin_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::DynamicPlayerSkin, true, true) => Some((
                 meshes[EntityMeshLane::SkinItemEntityTranslucentCull].as_ref()?,
-                &self.entity_dynamic_player_skin_atlas.as_ref()?.bind_group,
+                &self
+                    .entity_dynamic_player_skin_atlas
+                    .as_ref()?
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::DynamicPlayerTexture, true, false) => Some((
                 meshes[EntityMeshLane::PlayerTextureItemEntityTranslucent].as_ref()?,
                 &self
                     .entity_dynamic_player_texture_atlas
                     .as_ref()?
-                    .bind_group,
+                    .world_relative_bind_group,
             )),
             (EntityModelTexturedDrawAtlas::DynamicPlayerTexture, true, true) => Some((
                 meshes[EntityMeshLane::PlayerTextureItemEntityTranslucentCull].as_ref()?,
                 &self
                     .entity_dynamic_player_texture_atlas
                     .as_ref()?
-                    .bind_group,
+                    .world_relative_bind_group,
             )),
             _ => None,
         }
@@ -376,8 +413,8 @@ impl Renderer {
             .pack
             .entity_model_texture_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
-        let terrain = Some(&self.pack.terrain_bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
+        let terrain = Some(&self.pack.terrain_world_relative_bind_group);
         let lightmap = Some(&self.lightmap.sample_bind_group);
         let meshes = &self.pack.entity_meshes;
         let (mesh, pipeline, group0, group1) = match draw.render_type {
@@ -500,7 +537,7 @@ impl Renderer {
             .pack
             .entity_model_texture_atlas
             .as_ref()
-            .map(|atlas| &atlas.bind_group);
+            .map(|atlas| &atlas.world_relative_bind_group);
         let translucent = &self.pipelines.entity_model_translucent;
         let meshes = &self.pack.entity_meshes;
         draw_mesh_lanes(
@@ -529,7 +566,7 @@ impl Renderer {
                     translucent,
                     self.entity_dynamic_player_skin_atlas
                         .as_ref()
-                        .map(|atlas| &atlas.bind_group),
+                        .map(|atlas| &atlas.world_relative_bind_group),
                     lightmap,
                 ),
                 lane(
@@ -537,14 +574,14 @@ impl Renderer {
                     translucent,
                     self.entity_dynamic_player_texture_atlas
                         .as_ref()
-                        .map(|atlas| &atlas.bind_group),
+                        .map(|atlas| &atlas.world_relative_bind_group),
                     lightmap,
                 ),
             ],
             pipeline_switches,
             entity_model_draw_calls,
         );
-        let terrain = Some(&self.pack.terrain_bind_group);
+        let terrain = Some(&self.pack.terrain_world_relative_bind_group);
         draw_mesh_lanes(
             pass,
             &[

@@ -495,6 +495,15 @@ impl EntityStore {
     }
 
     pub(crate) fn item_stack(&self, id: i32) -> Option<ItemEntityStackState<'_>> {
+        self.item_stack_at(id, None, 0.0)
+    }
+
+    pub(crate) fn item_stack_at(
+        &self,
+        id: i32,
+        position_override: Option<EntityVec3>,
+        partial_ticks: f32,
+    ) -> Option<ItemEntityStackState<'_>> {
         let entity = self.record(id)?;
         let identity = &entity.identity;
         let transform = &entity.transform;
@@ -514,8 +523,9 @@ impl EntityStore {
             .filter(|stack| stack.item_id.is_some() && stack.count > 0)?;
         Some(ItemEntityStackState {
             entity_id: identity.id,
-            position: transform.position,
+            position: position_override.unwrap_or(transform.position),
             light: super::super::ENTITY_LIGHT_PROBE_FULL_BRIGHT,
+            age_ticks: client_animations.age_ticks as f32 + partial_ticks.clamp(0.0, 1.0),
             bob_offset: client_animations.item_bob_offset(),
             stack,
         })

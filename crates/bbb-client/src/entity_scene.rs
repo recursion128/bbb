@@ -290,6 +290,23 @@ pub(crate) fn entity_scene_outline_from_world_at_partial_tick_with_server_detail
     entity_partial_tick: f32,
     show_local_server_entity_hit_boxes: bool,
 ) -> Option<SelectionOutline> {
+    entity_scene_outline_from_world_at_partial_tick_with_origin(
+        world,
+        entity_partial_tick,
+        show_local_server_entity_hit_boxes,
+        [0.0; 3],
+    )
+}
+
+/// Extracts F3+B entity hitboxes shifted relative to `render_origin` in `f64`
+/// before converting to `f32`, preserving sub-block box widths near ±30M blocks
+/// (`LevelRenderer.java:823-834`).
+pub(crate) fn entity_scene_outline_from_world_at_partial_tick_with_origin(
+    world: &WorldStore,
+    entity_partial_tick: f32,
+    show_local_server_entity_hit_boxes: bool,
+    render_origin: [f64; 3],
+) -> Option<SelectionOutline> {
     let entity_partial_tick = entity_partial_tick.clamp(0.0, 1.0);
     let local_player_id = world.local_player_id();
     let camera_entity_id = world.camera_entity_id();
@@ -314,6 +331,7 @@ pub(crate) fn entity_scene_outline_from_world_at_partial_tick_with_server_detail
             boxes.push(entity_debug_hitbox_box_with_color(
                 target,
                 ENTITY_DRAGON_PART_HITBOX_COLOR,
+                render_origin,
             ));
             continue;
         };
@@ -327,6 +345,7 @@ pub(crate) fn entity_scene_outline_from_world_at_partial_tick_with_server_detail
             target,
             sources_by_id.get(&target.entity_id).copied(),
             world,
+            render_origin,
         );
         if show_local_server_entity_hit_boxes {
             text_labels.push(entity_debug_missing_server_label(target));
@@ -531,12 +550,13 @@ pub(crate) fn visible_entity_model_instances_from_world_with_variant_textures_at
             }));
         partition_occluded_entity_survivors(world, camera_pose, visibility, scratch);
     } else {
+        let local_spectator = world.local_player_is_spectator();
         scratch.survivors.extend(
             scratch
                 .candidates
                 .iter()
                 .copied()
-                .filter(|candidate| !candidate.is_spectator),
+                .filter(|candidate| !candidate.is_spectator || local_spectator),
         );
         scratch
             .render_survivors
@@ -910,7 +930,9 @@ fn entity_render_candidate_is_visible(
     camera_sleeping: bool,
     visibility: EntityRenderVisibilityContext<'_>,
 ) -> bool {
-    if candidate.is_spectator {
+    // Vanilla `ServerPlayer.java:1157-1160` + `Entity.java:2676-2678`: spectators see other
+    // tracked spectators as head-only translucent avatars; non-spectators never see spectators.
+    if candidate.is_spectator && !world.local_player_is_spectator() {
         return false;
     }
     // Vanilla `LevelRenderer.extractVisibleEntities`: dispatcher visibility
@@ -1342,17 +1364,20 @@ pub(crate) fn entity_model_kind_for_world_entity_type_at_partial_tick(
     )
 }
 
-fn entity_pick_target_box(target: EntityPickTargetState) -> SelectionBox {
+fn entity_pick_target_box(target: EntityPickTargetState, render_origin: [f64; 3]) -> SelectionBox {
+    let rel_x = target.position.x - render_origin[0];
+    let rel_y = target.position.y - render_origin[1];
+    let rel_z = target.position.z - render_origin[2];
     SelectionBox {
         min: [
-            (target.position.x + f64::from(target.bounds.min[0])) as f32,
-            (target.position.y + f64::from(target.bounds.min[1])) as f32,
-            (target.position.z + f64::from(target.bounds.min[2])) as f32,
+            (rel_x + f64::from(target.bounds.min[0])) as f32,
+            (rel_y + f64::from(target.bounds.min[1])) as f32,
+            (rel_z + f64::from(target.bounds.min[2])) as f32,
         ],
         max: [
-            (target.position.x + f64::from(target.bounds.max[0])) as f32,
-            (target.position.y + f64::from(target.bounds.max[1])) as f32,
-            (target.position.z + f64::from(target.bounds.max[2])) as f32,
+            (rel_x + f64::from(target.bounds.max[0])) as f32,
+            (rel_y + f64::from(target.bounds.max[1])) as f32,
+            (rel_z + f64::from(target.bounds.max[2])) as f32,
         ],
     }
 }
@@ -1364,15 +1389,18 @@ fn push_entity_debug_gizmos(
     target: EntityPickTargetState,
     source: Option<&EntityRenderSource>,
     world: &WorldStore,
+    render_origin: [f64; 3],
 ) {
-    boxes.push(entity_debug_hitbox_box(target));
-    points.push(entity_debug_position_point([
-        target.position.x,
-        target.position.y,
-        target.position.z,
-    ]));
+    boxes.push(entity_debug_hitbox_box(target, render_origin));
+    points.push(entity_debug_position_point(
+        [target.position.x, target.position.y, target.position.z],
+        render_origin,
+    ));
     if let Some(vehicle_target) = world.entity_debug_passenger_vehicle_target(target.entity_id) {
-        boxes.push(entity_debug_passenger_vehicle_box(vehicle_target));
+        boxes.push(entity_debug_passenger_vehicle_box(
+            vehicle_target,
+            render_origin,
+        ));
     }
     let Some(pose) = world.probe_entity_camera_pose(target.entity_id) else {
         return;
@@ -1381,7 +1409,11 @@ fn push_entity_debug_gizmos(
         .map(|source| source.entity_type_id)
         .or_else(|| world.entity_type_id(target.entity_id));
     if entity_type_id.is_some_and(entity_debug_target_type_is_living) {
-        boxes.push(entity_debug_eye_height_box(target, pose.eye_height));
+        boxes.push(entity_debug_eye_height_box(
+            target,
+            pose.eye_height,
+            render_origin,
+        ));
     }
     let y_rot = source.map_or(pose.y_rot, |source| source.y_rot);
     let x_rot = source.map_or(pose.x_rot, |source| source.x_rot);
@@ -1390,6 +1422,7 @@ fn push_entity_debug_gizmos(
         pose.eye_height,
         y_rot,
         x_rot,
+        render_origin,
     ));
 }
 
@@ -1398,12 +1431,18 @@ fn entity_debug_target_type_is_living(entity_type_id: i32) -> bool {
         || entity_type_id == VANILLA_ENTITY_TYPE_ENDER_DRAGON_ID
 }
 
-fn entity_debug_hitbox_box(target: EntityPickTargetState) -> SelectionColoredBox {
-    entity_debug_hitbox_box_with_color(target, ENTITY_HITBOX_COLOR)
+fn entity_debug_hitbox_box(
+    target: EntityPickTargetState,
+    render_origin: [f64; 3],
+) -> SelectionColoredBox {
+    entity_debug_hitbox_box_with_color(target, ENTITY_HITBOX_COLOR, render_origin)
 }
 
-fn entity_debug_passenger_vehicle_box(target: EntityPickTargetState) -> SelectionColoredBox {
-    entity_debug_hitbox_box_with_color(target, ENTITY_PASSENGER_VEHICLE_COLOR)
+fn entity_debug_passenger_vehicle_box(
+    target: EntityPickTargetState,
+    render_origin: [f64; 3],
+) -> SelectionColoredBox {
+    entity_debug_hitbox_box_with_color(target, ENTITY_PASSENGER_VEHICLE_COLOR, render_origin)
 }
 
 fn entity_debug_missing_server_label(target: EntityPickTargetState) -> SelectionTextLabel {
@@ -1426,8 +1465,9 @@ fn entity_debug_bounds_height(target: EntityPickTargetState) -> f32 {
 fn entity_debug_hitbox_box_with_color(
     target: EntityPickTargetState,
     color: [f32; 4],
+    render_origin: [f64; 3],
 ) -> SelectionColoredBox {
-    let selection_box = entity_pick_target_box(target);
+    let selection_box = entity_pick_target_box(target, render_origin);
     SelectionColoredBox {
         min: selection_box.min,
         max: selection_box.max,
@@ -1440,8 +1480,9 @@ fn entity_debug_hitbox_box_with_color(
 fn entity_debug_eye_height_box(
     target: EntityPickTargetState,
     eye_height: f32,
+    render_origin: [f64; 3],
 ) -> SelectionColoredBox {
-    let selection_box = entity_pick_target_box(target);
+    let selection_box = entity_pick_target_box(target, render_origin);
     let eye_y = selection_box.min[1] + eye_height;
     SelectionColoredBox {
         min: [
@@ -1460,9 +1501,13 @@ fn entity_debug_eye_height_box(
     }
 }
 
-fn entity_debug_position_point(position: [f64; 3]) -> SelectionPoint {
+fn entity_debug_position_point(position: [f64; 3], render_origin: [f64; 3]) -> SelectionPoint {
     SelectionPoint {
-        position: [position[0] as f32, position[1] as f32, position[2] as f32],
+        position: [
+            (position[0] - render_origin[0]) as f32,
+            (position[1] - render_origin[1]) as f32,
+            (position[2] - render_origin[2]) as f32,
+        ],
         color: ENTITY_HITBOX_COLOR,
         size: ENTITY_POSITION_POINT_SIZE,
     }
@@ -1473,12 +1518,13 @@ fn entity_debug_view_vector_line(
     eye_height: f32,
     y_rot: f32,
     x_rot: f32,
+    render_origin: [f64; 3],
 ) -> SelectionLine {
     let direction = entity_view_vector(y_rot, x_rot);
     let from = [
-        position[0] as f32,
-        position[1] as f32 + eye_height,
-        position[2] as f32,
+        (position[0] - render_origin[0]) as f32,
+        (position[1] - render_origin[1] + f64::from(eye_height)) as f32,
+        (position[2] - render_origin[2]) as f32,
     ];
     let to = [
         from[0] + direction[0] * ENTITY_VIEW_VECTOR_LENGTH,

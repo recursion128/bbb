@@ -107,6 +107,7 @@ pub(crate) struct EntityModelTextureAtlasGpu {
     _view: wgpu::TextureView,
     _sampler: wgpu::Sampler,
     pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) world_relative_bind_group: wgpu::BindGroup,
     pub(crate) hud3d_bind_group: wgpu::BindGroup,
     pub(crate) gui_bind_group: wgpu::BindGroup,
     pub(crate) hud_bind_group: wgpu::BindGroup,
@@ -183,6 +184,7 @@ pub(crate) struct EntityDynamicPlayerSkinAtlasGpu {
     pub(super) view: wgpu::TextureView,
     pub(super) sampler: wgpu::Sampler,
     pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) world_relative_bind_group: wgpu::BindGroup,
     pub(crate) hud3d_bind_group: wgpu::BindGroup,
     pub(crate) gui_bind_group: wgpu::BindGroup,
     pub(crate) layout: EntityDynamicPlayerSkinAtlasLayout,
@@ -265,6 +267,7 @@ pub(crate) struct EntityDynamicPlayerTextureAtlasGpu {
     pub(super) view: wgpu::TextureView,
     pub(super) sampler: wgpu::Sampler,
     pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) world_relative_bind_group: wgpu::BindGroup,
     pub(crate) hud3d_bind_group: wgpu::BindGroup,
     pub(crate) gui_bind_group: wgpu::BindGroup,
     pub(crate) hud_bind_group: wgpu::BindGroup,
@@ -462,6 +465,7 @@ impl Renderer {
             &self.terrain_bind_group_layout,
             &self.hud_bind_group_layout,
             &self.camera_buffers.world(),
+            &self.camera_buffers.world_relative(),
             &self.camera_buffers.hud3d(),
             &self.camera_buffers.gui(),
             images,
@@ -665,6 +669,7 @@ impl Renderer {
             &self.queue,
             &self.terrain_bind_group_layout,
             &self.camera_buffers.world(),
+            &self.camera_buffers.world_relative(),
             &self.camera_buffers.hud3d(),
             &self.camera_buffers.gui(),
             next_capacity,
@@ -939,6 +944,7 @@ impl Renderer {
             &self.terrain_bind_group_layout,
             &self.hud_bind_group_layout,
             &self.camera_buffers.world(),
+            &self.camera_buffers.world_relative(),
             &self.camera_buffers.hud3d(),
             &self.camera_buffers.gui(),
             min_dimensions,
@@ -1045,7 +1051,7 @@ impl Renderer {
     }
 
     pub(crate) fn resort_entity_model_draws(&mut self) {
-        let camera = self.camera_sort_position().unwrap_or([0.0; 3]);
+        let camera = self.entity_camera_sort_position().unwrap_or([0.0; 3]);
         let meshes = &mut self.pack.entity_meshes;
         super::textured::resort_ranges(
             &mut meshes.opaque_beam_draws,
@@ -1065,6 +1071,9 @@ pub(super) fn sanitize_entity_model_instances(
                 .position
                 .iter()
                 .all(|component| component.is_finite())
+            && instance
+                .precise_position
+                .is_none_or(|position| position.iter().all(|component| component.is_finite()))
     });
     instances
 }

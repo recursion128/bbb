@@ -62,7 +62,7 @@ fn fishing_hook_quad_matches_vanilla_renderer() {
 
 #[test]
 fn fishing_hook_line_uses_vanilla_sixteen_step_parabola() {
-    let lines = fishing_hook_line_segments(&fishing_hook_instance(), 3.75).unwrap();
+    let lines = fishing_hook_line_segments(&fishing_hook_instance(), 3.75, [0.0; 3]).unwrap();
 
     assert_eq!(lines.len(), 16);
     assert_eq!(lines[0].from, [10.0, 20.25, 30.0]);
@@ -96,7 +96,7 @@ fn fishing_hook_requires_owner_line_state_and_camera() {
     );
 
     assert!(meshes.cutout_cull.vertices.is_empty());
-    assert!(fishing_hook_line_segments(&without_owner, 2.5).is_none());
+    assert!(fishing_hook_line_segments(&without_owner, 2.5, [0.0; 3]).is_none());
 
     let meshes = entity_model_textured_meshes_with_dynamic_textures_for_camera(
         &[fishing_hook_instance()],
@@ -113,4 +113,34 @@ fn fishing_hook_requires_owner_line_state_and_camera() {
 #[test]
 fn fishing_hook_texture_and_catalog_selection_are_registered() {
     assert!(entity_model_texture_refs().contains(&FISHING_HOOK_TEXTURE_REF));
+}
+
+#[test]
+fn fishing_hook_line_preserves_sub_block_precision_near_world_border() {
+    let origin = crate::snapped_world_render_origin(Some([29_999_990.5, 64.0, -29_999_990.5]));
+    let hook_world = [29_999_990.35_f64, 64.25, -29_999_991.65];
+    let instance = EntityModelInstance::new(
+        19,
+        EntityModelKind::FishingHook,
+        hook_world.map(|v| v as f32),
+        0.0,
+    )
+    .with_precise_position(hook_world)
+    .with(|s| {
+        s.kind.fishing_hook_mut().line_origin_offset = Some([0.35, 1.3, 1.8]);
+    });
+
+    let lines = fishing_hook_line_segments(&instance, 2.0, origin).unwrap();
+    let expected_start = [
+        (hook_world[0] - origin[0]) as f32,
+        (hook_world[1] - origin[1]) as f32 + 0.25,
+        (hook_world[2] - origin[2]) as f32,
+    ];
+    for i in 0..3 {
+        assert!((lines[0].from[i] - expected_start[i]).abs() < 1e-4);
+        assert!(
+            (lines[15].to[i] - (expected_start[i] + [0.35, 1.3, 1.8][i])).abs() < 1e-4,
+            "world-border line endpoint must keep sub-block hand offset along axis {i}"
+        );
+    }
 }

@@ -45,13 +45,20 @@ pub(crate) fn entity_shadow_surfaces(
     sources: &[EntityShadowRenderSourceState],
     instances: &[EntityModelInstance],
 ) -> Vec<EntityShadowSurface> {
+    if sources.is_empty() || instances.is_empty() {
+        return Vec::new();
+    }
+    let mut first_instance_by_id = bbb_client_world::FxHashMap::with_capacity_and_hasher(
+        instances.len(),
+        Default::default(),
+    );
+    for (index, instance) in instances.iter().enumerate() {
+        first_instance_by_id.entry(instance.entity_id).or_insert(index);
+    }
     sources
         .iter()
         .filter_map(|source| {
-            let instance = instances
-                .iter()
-                .copied()
-                .find(|instance| instance.entity_id == source.entity_id)?;
+            let instance = instances[*first_instance_by_id.get(&source.entity_id)?];
             let pieces = source.pieces.iter().map(|piece| EntityShadowPiece {
                 relative_position: piece.relative_position,
                 shape_min: piece.shape_min,
