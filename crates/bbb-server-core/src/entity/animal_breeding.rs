@@ -74,6 +74,31 @@ pub(crate) fn spawn_child_from_breeding(
     partner_id: i32,
     random: &GameRandom,
 ) -> bool {
+    let body_id = body.id();
+    spawn_child_from_breeding_with_self_memory(
+        body,
+        store,
+        level,
+        partner_id,
+        random,
+        |body, store, memory_type, value| {
+            store.set_mob_brain_memory(body_id, Some(body), memory_type, Some(value))
+        },
+    )
+}
+
+/// Variant for callers running inside `with_mob_ai_control`, where `body`'s own
+/// `MobAiRuntime` is checked out of `store` and `Frog.spawnChildFromBreeding`
+/// (`Frog.java:259-262`) must write `MemoryModuleType::IsPregnant` onto that
+/// checked-out brain rather than looking it up in `store`.
+pub(crate) fn spawn_child_from_breeding_with_self_memory(
+    body: &mut Entity,
+    store: &mut EntityStore,
+    level: &mut LevelCtx<'_, '_>,
+    partner_id: i32,
+    random: &GameRandom,
+    set_self_memory: impl FnOnce(&Entity, &mut EntityStore, MemoryModuleType, MemoryValue) -> bool,
+) -> bool {
     if body.entity_type_id() == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_SNIFFER_ID {
         // Sniffers lay an item even when mob drops are disabled (`Sniffer.java:345-352`).
         let egg = crate::entity::item::plain_stack("minecraft:sniffer_egg", 1).unwrap();
@@ -111,12 +136,8 @@ pub(crate) fn spawn_child_from_breeding(
     if !finalize_spawn_child_from_breeding(body, store, level, partner_id, random, None) {
         return false;
     }
-    store.set_mob_brain_memory(
-        body.id(),
-        Some(body),
-        MemoryModuleType::IsPregnant,
-        Some(MemoryValue::Unit),
-    )
+    // `Frog.spawnChildFromBreeding` (`Frog.java:259-262`).
+    set_self_memory(body, store, MemoryModuleType::IsPregnant, MemoryValue::Unit)
 }
 
 fn is_fox(body: &Entity) -> bool {

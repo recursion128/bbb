@@ -747,20 +747,28 @@ impl MobAiRuntime {
             crate::entity::camel::stand_up_if_ready(entity, store, level)?;
         }
         let mob = navigation::MobPathingSnapshot::from_context(&context);
-        if !self.tick_brain(
+        match self.tick_brain(
             entity,
             store,
             level,
             (mob, context.nav.inherits_malus),
             &context.random,
         ) {
-            return None;
-        }
-        context.body.y_rot = entity.y_rot();
-        context.body.x_rot = entity.x_rot();
-        if let Some(living) = entity.living() {
-            context.body.y_body_rot = living.y_body_rot;
-            context.body.y_head_rot = living.y_head_rot;
+            brain_runtime::BrainTickOutcome::Aborted => return None,
+            brain_runtime::BrainTickOutcome::Completed {
+                rotation_updated: true,
+            } => {
+                context.body.y_rot = entity.y_rot();
+                context.body.x_rot = entity.x_rot();
+                if let Some(living) = entity.living() {
+                    context.body.y_body_rot = living.y_body_rot;
+                    context.body.y_head_rot = living.y_head_rot;
+                }
+            }
+            brain_runtime::BrainTickOutcome::Completed {
+                rotation_updated: false,
+            }
+            | brain_runtime::BrainTickOutcome::NoBrain => {}
         }
         if let Some(request) = self.take_brain_look_request() {
             context.set_look_at(request.x, request.y, request.z);

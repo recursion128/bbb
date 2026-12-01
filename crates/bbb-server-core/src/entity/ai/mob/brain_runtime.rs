@@ -219,6 +219,19 @@ impl BrainBodyFacts {
 /// body's effect list for (`LivingEntity.java:2338-2340`).
 const JUMP_BOOST_EFFECT: &str = "minecraft:jump_boost";
 
+/// Result of running [`MobAiRuntime::tick_brain`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrainTickOutcome {
+    /// The mob does not use a `Brain`; goal-driven state on `MobAiContext` is untouched.
+    NoBrain,
+    /// The `Brain` ticked cleanly; `rotation_updated` indicates whether a brain
+    /// action modified the body's yaw/pitch directly and must be synced back to
+    /// `MobAiContext` before `apply_pre_control`.
+    Completed { rotation_updated: bool },
+    /// A chunk-dependent mutation could not complete.
+    Aborted,
+}
+
 /// The body, the level, the navigation and the tick's live world borrows one
 /// brain tick reaches, matching Vanilla's `(ServerLevel level, E body)` pair.
 pub(crate) struct MobBrainWorld<'a, 'l, 'w> {
@@ -236,6 +249,7 @@ pub(crate) struct MobBrainWorld<'a, 'l, 'w> {
     look_request: &'a mut Option<Vec3d>,
     jump_request: &'a mut bool,
     self_memory_writes: &'a mut Vec<(MemoryModuleType, Option<MemoryValue>)>,
+    rotation_updated: &'a mut bool,
     aborted: &'a mut bool,
 }
 
@@ -751,8 +765,17 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
             }
             BrainWorldEffect::SpawnChildFromBreeding { partner_id } => {
                 let random = store.random().clone();
-                if !crate::entity::animal_breeding::spawn_child_from_breeding(
-                    entity, store, level, partner_id, &random,
+                let self_memory_writes = &mut *self.self_memory_writes;
+                if !crate::entity::animal_breeding::spawn_child_from_breeding_with_self_memory(
+                    entity,
+                    store,
+                    level,
+                    partner_id,
+                    &random,
+                    |_, _, memory_type, value| {
+                        self_memory_writes.push((memory_type, Some(value)));
+                        true
+                    },
                 ) {
                     *self.aborted = true;
                 }
@@ -763,6 +786,7 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
             }
             BrainWorldEffect::SetBodyYRot { y_rot } => {
                 entity.set_rot(y_rot, entity.x_rot());
+                *self.rotation_updated = true;
             }
             BrainWorldEffect::SetBodyDiscardFriction { discard } => {
                 entity.set_discard_friction(discard);
@@ -869,6 +893,7 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
                 if crate::entity::living::start_sleeping(entity, store, level, pos).is_none() {
                     *self.aborted = true;
                 } else {
+                    *self.rotation_updated = true;
                     self.body.position = entity.position();
                     self.body.block_position = entity.block_position();
                     self.body.bounding_box = entity.bounding_box();
@@ -889,6 +914,7 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
                     {
                         *self.aborted = true;
                     } else {
+                        *self.rotation_updated = true;
                         self.body.position = entity.position();
                         self.body.block_position = entity.block_position();
                         self.body.bounding_box = entity.bounding_box();
@@ -1466,7 +1492,7 @@ impl MobAiRuntime {
     }
 
     /// Runs one brain tick directly against the live body, entity store, and
-    /// level. Returns `false` if a chunk-dependent mutation could not complete.
+    /// level.
     pub(crate) fn tick_brain(
         &mut self,
         entity: &mut crate::entity::Entity,
@@ -1474,7 +1500,7 @@ impl MobAiRuntime {
         level: &mut LevelCtx<'_, '_>,
         (mob, inherits_malus): (MobPathingSnapshot, bool),
         random: &GameRandom,
-    ) -> bool {
+    ) -> BrainTickOutcome {
         let game_time = level.game_time();
         if entity.entity_type_id() == VANILLA_ENTITY_TYPE_VILLAGER_ID
             && game_time.rem_euclid(20) == i64::from(entity.id().rem_euclid(20))
@@ -1482,7 +1508,7 @@ impl MobAiRuntime {
             self.villager_raid_activity = level.villager_raid_activity(entity.block_position());
         }
         let Some(brain) = self.brain.as_mut() else {
-            return true;
+            return BrainTickOutcome::NoBrain;
         };
         let mut body = BrainBodyFacts::of(
             entity,
@@ -1510,6 +1536,7 @@ impl MobAiRuntime {
         let mut look_request = None;
         let mut jump_request = false;
         let mut self_memory_writes = Vec::new();
+        let mut rotation_updated = false;
         let mut aborted = false;
         let own_malus = std::cell::Cell::new(self.pathfinding_malus);
         let navigation = &mut self.navigation;
@@ -1533,6 +1560,7 @@ impl MobAiRuntime {
             look_request: &mut look_request,
             jump_request: &mut jump_request,
             self_memory_writes: &mut self_memory_writes,
+            rotation_updated: &mut rotation_updated,
             aborted: &mut aborted,
         });
         brain.tick(&mut context, world);
@@ -1554,7 +1582,11 @@ impl MobAiRuntime {
             &body,
             self.villager_raid_activity,
         );
-        !aborted
+        if aborted {
+            BrainTickOutcome::Aborted
+        } else {
+            BrainTickOutcome::Completed { rotation_updated }
+        }
     }
 
     pub(crate) fn take_brain_look_request(&mut self) -> Option<Vec3d> {

@@ -521,11 +521,13 @@ fn particle_payload(
     value: &bbb_registry_codec::RegistryJsonValue,
     lookup: &FrozenDatapackRegistryLookup<'_>,
 ) -> Result<ParticlePayload, String> {
-    let particle = bbb_registry_codec::registry_codec::environment_source::particles::particle_nbt_from_source(
+    let particle = bbb_registry_codec::registry_codec::environment_source::particles::particle_nbt_from_source_with_content_registry(
         bbb_registry_codec::RegistryElementValueRef::Json(value),
         bbb_registry_codec::RegistryElementSource::ServerDatapackJson,
         Default::default(),
-    ).map_err(|error| error.to_string())?;
+        lookup.content_registry(),
+    )
+    .map_err(|error| error.to_string())?;
     let resource_id = bbb_registry_codec::RegistryElementValueRef::Nbt(&particle)
         .field("type")
         .and_then(|value| value.utf8_string())
@@ -569,12 +571,17 @@ pub(crate) fn parse_entity_effect(
             let provider = value
                 .get("block_state")
                 .ok_or("a block replacement without its retained block_state codec")?;
-            let block_state = BlockStateProvider::decode(provider)
-                .map_err(|error| format!("block_state: {error}"))?;
+            let content_registry = lookup.content_registry();
+            let block_state =
+                BlockStateProvider::decode_with_content_registry(provider, content_registry)
+                    .map_err(|error| format!("block_state: {error}"))?;
             let predicate = value
                 .get("predicate")
                 .filter(|value| !value.is_null())
-                .map(|value| BlockPredicate::decode(value).map_err(|error| error.to_string()))
+                .map(|value| {
+                    BlockPredicate::decode_with_content_registry(value, content_registry)
+                        .map_err(|error| error.to_string())
+                })
                 .transpose()?;
             let offset = effect_offset(value)?;
             let trigger_game_event = value.get("trigger_game_event").and_then(resource_id);
@@ -982,5 +989,114 @@ mod tests {
             post_attack_effects(None, "minecraft:sharpness"),
             Ok(Vec::new())
         );
+    }
+
+    #[test]
+    fn custom_block_in_replace_block_and_predicate_loads_at_startup_and_reload() {
+        let mut builder = crate::plugin::ServerPluginRegistryBuilder::new();
+        builder.register_block(bbb_protocol::content_registry::ModBlockRegistration {
+            resource_id: "testmod:custom_rock".into(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        let plugins = Arc::new(builder.freeze().unwrap());
+        let content_registry = Arc::clone(plugins.content_registry());
+        let custom_block = content_registry
+            .block_by_resource_id("testmod:custom_rock")
+            .unwrap();
+
+        let root = std::env::temp_dir().join(format!(
+            "bbb-custom-block-enchantment-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let pack = root.join("custom_enchant");
+        std::fs::create_dir_all(pack.join("data/minecraft/enchantment")).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"custom block enchantment","pack_format":1000,"supported_formats":[0,10000]}}"#,
+        )
+        .unwrap();
+        let builtin = crate::registry_sync::builtin_datapack_startup_shared();
+        let mut document: serde_json::Value = serde_json::from_slice(
+            &builtin
+                .registries
+                .element("minecraft:enchantment", "minecraft:fire_aspect")
+                .unwrap()
+                .source_json,
+        )
+        .unwrap();
+        document["effects"] = serde_json::json!({
+            "minecraft:hit_block": [{
+                "effect": {
+                    "type": "minecraft:replace_block",
+                    "block_state": {
+                        "type": "minecraft:simple_state_provider",
+                        "state": { "Name": "testmod:custom_rock" }
+                    },
+                    "predicate": {
+                        "type": "minecraft:matching_blocks",
+                        "blocks": "testmod:custom_rock"
+                    }
+                }
+            }]
+        });
+        std::fs::write(
+            pack.join("data/minecraft/enchantment/fire_aspect.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+
+        let options = bbb_server_datapack::startup::DatapackStartupOptions {
+            datapacks_dir: Some(root.clone()),
+            saved_data_packs: None,
+            safe_mode: false,
+            limits: bbb_server_datapack::registry_data_loader::DatapackLoadLimits::default(),
+        };
+        let startup = Arc::new(
+            bbb_server_datapack::startup::DatapackStartup::load_with_content_registry(
+                &options,
+                &content_registry,
+            )
+            .expect("datapack with custom block enchantment loads"),
+        );
+
+        let mut world = crate::world::ServerWorld::new(crate::world::ServerWorldConfig {
+            datapacks: Some(Arc::clone(&startup)),
+            plugins,
+            ..crate::world::ServerWorldConfig::default()
+        })
+        .expect("startup accepts enchantment referencing registered custom block");
+
+        let table = load_enchantment_entity_effects(Some(&startup)).expect("effects decode");
+        let hit_block = &table["minecraft:fire_aspect"].hit_block;
+        assert_eq!(hit_block.len(), 1);
+        assert!(matches!(
+            &hit_block[0].effect,
+            EnchantmentEntityEffect::ReplaceBlock {
+                block_state: BlockStateProvider::Simple(state_id),
+                predicate: Some(BlockPredicate::MatchingBlocks { .. }),
+                ..
+            } if *state_id == custom_block.first_state_id
+        ));
+
+        let reloaded = Arc::new(
+            bbb_server_datapack::startup::DatapackStartup::load_with_content_registry(
+                &options,
+                &content_registry,
+            )
+            .expect("reloaded datapack loads"),
+        );
+        let mut events = Vec::new();
+        assert!(
+            world.apply_reloaded_datapacks(
+                crate::world::ReloadedDatapacks::Built(reloaded),
+                &mut events
+            ),
+            "reload accepts enchantment referencing registered custom block"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -957,3 +957,37 @@ fn nautilus_charge_armor_stand_hits_use_live_damage_tags_and_mob_griefing() {
         assert_eq!(mob_health(&world, target), 20.0);
     }
 }
+
+#[test]
+fn north_facing_nautilus_charging_east_knocks_target_east() {
+    let (sender, receiver, mut world) = pool();
+    let (target, target_uuid) = frozen_target(
+        &sender,
+        &receiver,
+        &mut world,
+        VANILLA_ENTITY_TYPE_VILLAGER_ID,
+    );
+    let (id, uuid) = spawn(&mut world, VANILLA_ENTITY_TYPE_NAUTILUS_ID, START);
+    // Start facing north (yaw 180°); target lies strictly east (+x).
+    // `tick_brain` must not clobber the charge goal's target-facing yaw.
+    world
+        .stored_entity_mut_for_test(DIMENSION, id)
+        .unwrap()
+        .set_rot(180.0, 0.0);
+    let before = mob_health(&world, target);
+    command(
+        &sender,
+        &receiver,
+        &mut world,
+        &format!("damage {uuid} 1 minecraft:generic by {target_uuid}"),
+    );
+    tick_until(&mut world, 50, |world| mob_health(world, target) < before);
+    let knockback = world
+        .stored_entity_for_test(DIMENSION, target)
+        .unwrap()
+        .delta_movement();
+    assert!(
+        knockback.x > 0.0 && knockback.x > knockback.z.abs(),
+        "expected eastward knockback, got {knockback:?}"
+    );
+}
