@@ -1,6 +1,6 @@
 use super::*;
 use bbb_protocol::{
-    block_sound_facts_26_1::vanilla_block_state_sound_type_26_1,
+    block_sound_facts_26_1::{vanilla_block_state_sound_type_26_1, VanillaBlockSoundType26_1},
     block_state_types::{vanilla_block_state_id, vanilla_block_state_name},
 };
 
@@ -315,12 +315,7 @@ impl WorldStore {
 
     pub fn local_block_hit_sound(&self, pos: crate::BlockPos) -> Option<SoundEventState> {
         let block = self.block_view(pos)?;
-        let block_name = block.block_name?;
-        if block_name_is_air(block_name) {
-            return None;
-        }
-        let state_id = vanilla_block_state_id(block.block_state_id)?;
-        let profile = vanilla_block_state_sound_type_26_1(state_id);
+        let profile = self.block_state_sound_profile(block.block_state_id)?;
         Some(block_sound_state(
             pos,
             profile.hit_sound,
@@ -478,12 +473,7 @@ impl WorldStore {
         if event.event_type != BLOCK_BREAK_LEVEL_EVENT {
             return None;
         }
-        let block_name = vanilla_block_state_name(event.data)?;
-        if block_name_is_air(block_name) {
-            return None;
-        }
-        let state_id = vanilla_block_state_id(event.data)?;
-        let profile = vanilla_block_state_sound_type_26_1(state_id);
+        let profile = self.block_state_sound_profile(event.data)?;
         Some(block_sound_state(
             event.pos,
             profile.break_sound,
@@ -491,6 +481,22 @@ impl WorldStore {
             profile.pitch * 0.8,
             "block",
         ))
+    }
+
+    fn block_state_sound_profile(
+        &self,
+        block_state_id: i32,
+    ) -> Option<&'static VanillaBlockSoundType26_1> {
+        if let Some(block_name) = vanilla_block_state_name(block_state_id) {
+            if block_name_is_air(block_name) {
+                return None;
+            }
+            let state_id = vanilla_block_state_id(block_state_id)?;
+            return Some(vanilla_block_state_sound_type_26_1(state_id));
+        }
+        self.content_registry()
+            .block_by_state_id(block_state_id)
+            .map(|_| vanilla_block_state_sound_type_26_1(0))
     }
 
     pub(super) fn level_event_brush_complete_sound_state(

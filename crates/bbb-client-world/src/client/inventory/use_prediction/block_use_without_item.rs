@@ -3,9 +3,7 @@ use super::{
     LocalInteractionResult, LocalInteractionSoundAction, LocalInteractionSuccess,
     LocalLeverAttachFace, LocalTargetUsePrediction,
 };
-#[cfg(test)]
-use crate::BlockPos;
-use crate::{BlockView, LocalPlayerHealthState, WorldStore};
+use crate::{BlockPos, BlockView, LocalPlayerHealthState, WorldStore};
 use bbb_protocol::{
     block_entity_types::{
         VANILLA_BLOCK_ENTITY_TYPE_CHISELED_BOOKSHELF_ID,
@@ -143,12 +141,71 @@ impl WorldStore {
                         will_open,
                     ),
                 };
-                self.predict_local_block_state_interaction_with_sound(
-                    context,
-                    vanilla_block_state_cycle_property(block.block_state_id, "open"),
-                    owner,
-                    Some(sound_action),
-                )
+                let next_state_id =
+                    vanilla_block_state_cycle_property(block.block_state_id, "open");
+                if is_trapdoor {
+                    return self.predict_local_block_state_interaction_with_sound(
+                        context,
+                        next_state_id,
+                        owner,
+                        Some(sound_action),
+                    );
+                }
+                // Vanilla `DoorBlock.java:98-107, 200-209`: toggling a door half
+                // triggers `updateShape` on the companion half, copying `open`
+                // while preserving its `half` property.
+                let Some(next_state_id) = next_state_id else {
+                    return unsupported();
+                };
+                let mut updates = Vec::with_capacity(2);
+                updates.push((context.pos, next_state_id));
+                let companion = match block.block_properties.get("half").map(String::as_str) {
+                    Some("lower") => Some((
+                        BlockPos {
+                            y: context.pos.y + 1,
+                            ..context.pos
+                        },
+                        "upper",
+                    )),
+                    Some("upper") => Some((
+                        BlockPos {
+                            y: context.pos.y - 1,
+                            ..context.pos
+                        },
+                        "lower",
+                    )),
+                    _ => None,
+                };
+                if let Some((other_pos, other_half)) = companion {
+                    if self.dimension().contains_y(other_pos.y) {
+                        let Some(other_block) = self.block_view(other_pos) else {
+                            return unsupported();
+                        };
+                        let other_is_door = other_block
+                            .block_name
+                            .and_then(bbb_protocol::block_types::vanilla_block_type_for_resource_id)
+                            .and_then(|ty| ty.use_without_item_override)
+                            == Some(VanillaBlockUseWithoutItemOverride::DoorBlock);
+                        if other_is_door
+                            && other_block.block_properties.get("half").map(String::as_str)
+                                == Some(other_half)
+                        {
+                            let Some(other_state_id) =
+                                vanilla_block_state_with_property(next_state_id, "half", other_half)
+                            else {
+                                return unsupported();
+                            };
+                            updates.push((other_pos, other_state_id));
+                        }
+                    }
+                }
+                if !self.predict_local_block_states(&updates, context.sequence) {
+                    return unsupported();
+                }
+                success(LocalInteractionSuccess {
+                    sound_action: Some(sound_action),
+                    ..LocalInteractionSuccess::client_item_interaction()
+                })
             }
             VanillaBlockUseWithoutItemOverride::FenceGateBlock => {
                 let Some(open) = boolean_property(block.block_properties, "open") else {

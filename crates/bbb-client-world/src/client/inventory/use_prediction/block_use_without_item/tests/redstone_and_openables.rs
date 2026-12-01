@@ -783,3 +783,116 @@ fn redstone_wire_honors_always_and_never_conductor_overrides() {
     );
     assert_wire_sides(&glass, ["none", "side", "none", "side"], "0");
 }
+
+#[test]
+fn toggling_either_door_half_predicts_both_halves_under_same_sequence() {
+    let lower_closed = state_id(
+        "minecraft:oak_door",
+        [
+            ("facing", "north"),
+            ("half", "lower"),
+            ("hinge", "left"),
+            ("open", "false"),
+            ("powered", "false"),
+        ],
+    );
+    let upper_closed = state_id(
+        "minecraft:oak_door",
+        [
+            ("facing", "north"),
+            ("half", "upper"),
+            ("hinge", "left"),
+            ("open", "false"),
+            ("powered", "false"),
+        ],
+    );
+    let upper_pos = BlockPos {
+        x: POS.x,
+        y: POS.y + 1,
+        z: POS.z,
+    };
+
+    let mut world = block_use_world_vec(
+        "minecraft:oak_door",
+        vec![
+            ("facing", "north"),
+            ("half", "lower"),
+            ("hinge", "left"),
+            ("open", "false"),
+            ("powered", "false"),
+        ],
+        VANILLA_GAME_TYPE_SURVIVAL_ID as i8,
+    );
+    assert_eq!(world.probe_block(POS).unwrap().block_state_id, lower_closed);
+    set_block_at(&mut world, upper_pos, upper_closed);
+
+    assert_eq!(
+        use_main_hand(&mut world, 7),
+        success(LocalInteractionSuccess {
+            sound_action: Some(LocalInteractionSoundAction::BlockToggleSound {
+                pos: POS,
+                sound_resource_id: "minecraft:block.wooden_door.open",
+            }),
+            ..LocalInteractionSuccess::client_item_interaction()
+        })
+    );
+    assert_eq!(
+        world
+            .probe_block(POS)
+            .unwrap()
+            .block_properties
+            .get("open")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        world
+            .probe_block(POS)
+            .unwrap()
+            .block_properties
+            .get("half")
+            .map(String::as_str),
+        Some("lower")
+    );
+    assert_eq!(
+        world
+            .probe_block(upper_pos)
+            .unwrap()
+            .block_properties
+            .get("open")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        world
+            .probe_block(upper_pos)
+            .unwrap()
+            .block_properties
+            .get("half")
+            .map(String::as_str),
+        Some("upper")
+    );
+    assert_eq!(world.local_block_predictions().len(), 2);
+
+    assert_eq!(
+        world.predict_local_block_use(
+            upper_pos,
+            ProtocolDirection::North,
+            InteractionHand::MainHand,
+            false,
+            8,
+        ),
+        success(LocalInteractionSuccess {
+            sound_action: Some(LocalInteractionSoundAction::BlockToggleSound {
+                pos: upper_pos,
+                sound_resource_id: "minecraft:block.wooden_door.close",
+            }),
+            ..LocalInteractionSuccess::client_item_interaction()
+        })
+    );
+    assert_eq!(world.probe_block(POS).unwrap().block_state_id, lower_closed);
+    assert_eq!(
+        world.probe_block(upper_pos).unwrap().block_state_id,
+        upper_closed
+    );
+}

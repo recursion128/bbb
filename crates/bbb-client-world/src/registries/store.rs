@@ -261,6 +261,10 @@ impl WorldStore {
         self.registries.holder_ids_for_tag(registry, tag)
     }
 
+    pub fn has_synced_registry_tags(&self, registry: &str) -> bool {
+        self.registries.has_synced_tags(registry)
+    }
+
     pub fn registry_unresolved_holder_ids_for_tag(
         &self,
         registry: &str,

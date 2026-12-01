@@ -753,3 +753,85 @@ fn jukebox_song_tracking_bounds_entries_and_prunes_on_chunk_forget() {
         .iter()
         .any(|song| song.pos.x.div_euclid(16) == 0 && song.pos.z.div_euclid(16) == 0));
 }
+
+#[test]
+fn custom_registered_block_uses_default_sound_profile_for_hit_and_break() {
+    use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_block(ModBlockRegistration {
+        resource_id: "bbb_demo:custom_ore".to_string(),
+        state_count: 1,
+        light_emission: 0,
+        destroy_speed: 1.5,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    let registry = std::sync::Arc::new(builder.freeze().expect("valid modded registry"));
+    let custom_state_id = registry
+        .block_by_resource_id("bbb_demo:custom_ore")
+        .unwrap()
+        .first_state_id;
+
+    let mut store = WorldStore::new();
+    store.set_content_registry(registry);
+    store.insert_decoded_chunk(crate::ChunkColumn {
+        pos: crate::ChunkPos { x: 0, z: 0 },
+        state: crate::ChunkState::Decoded,
+        heightmaps: Vec::new(),
+        sections: vec![std::sync::Arc::new(crate::ChunkSection {
+            non_empty_block_count: 4096,
+            fluid_count: 0,
+            block_states: crate::PalettedContainerData {
+                domain: crate::PaletteDomain::BlockStates,
+                bits_per_entry: 0,
+                palette_kind: crate::PaletteKind::SingleValue,
+                palette_global_ids: vec![custom_state_id],
+                packed_data: Vec::new(),
+                entry_count: 4096,
+            },
+            biomes: crate::PalettedContainerData {
+                domain: crate::PaletteDomain::Biomes,
+                bits_per_entry: 0,
+                palette_kind: crate::PaletteKind::SingleValue,
+                palette_global_ids: vec![0],
+                packed_data: Vec::new(),
+                entry_count: 64,
+            },
+        })],
+        block_entities: std::sync::Arc::new(Vec::new()),
+        light: crate::LightData::default(),
+    });
+
+    let y = store.dimension().min_y + 3;
+    let hit = store
+        .local_block_hit_sound(crate::BlockPos { x: 2, y, z: 4 })
+        .expect("custom block hit sound");
+    assert_eq!(hit.sound.location.as_deref(), Some("minecraft:block.stone.hit"));
+    assert_close(hit.volume, 0.25);
+    assert_close(hit.pitch, 0.5);
+
+    let broken = store
+        .level_event_block_break_sound(LevelEvent {
+            event_type: 2001,
+            pos: ProtocolBlockPos { x: 2, y, z: 4 },
+            data: custom_state_id,
+            global: false,
+        })
+        .expect("custom block break sound");
+    assert_eq!(
+        broken.sound.location.as_deref(),
+        Some("minecraft:block.stone.break")
+    );
+    assert_close(broken.volume, 1.0);
+    assert_close(broken.pitch, 0.8);
+
+    assert!(store
+        .level_event_block_break_sound(LevelEvent {
+            event_type: 2001,
+            pos: ProtocolBlockPos { x: 2, y, z: 4 },
+            data: custom_state_id + 100,
+            global: false,
+        })
+        .is_none());
+}

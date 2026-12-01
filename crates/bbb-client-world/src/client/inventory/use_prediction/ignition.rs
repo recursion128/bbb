@@ -23,6 +23,8 @@ const FIRE_BLOCK: &str = "minecraft:fire";
 const SOUL_FIRE_BLOCK: &str = "minecraft:soul_fire";
 const NETHER_PORTAL_BLOCK: &str = "minecraft:nether_portal";
 const OBSIDIAN_BLOCK: &str = "minecraft:obsidian";
+const SOUL_FIRE_BASE_BLOCKS_TAG: &str = "minecraft:soul_fire_base_blocks";
+const FIRE_BLOCK_TAG: &str = "minecraft:fire";
 const MAX_PORTAL_WIDTH: i32 = 21;
 const MAX_PORTAL_HEIGHT: i32 = 21;
 
@@ -267,13 +269,18 @@ impl WorldStore {
     fn fire_state_for_placement(&self, pos: BlockPos) -> Result<(i32, bool), ()> {
         let below_pos = offset(pos, BlockOffset::DOWN, 1);
         let below = self.optional_block(below_pos)?;
-        if below
-            .as_ref()
-            .and_then(|block| block.block_name)
-            .is_some_and(block_name_is_soul_fire_base)
-        {
-            let state_id = vanilla_block_default_state_id(VANILLA_BLOCK_SOUL_FIRE_ID).ok_or(())?;
-            return Ok((state_id, true));
+        // Vanilla `BaseFireBlock.java:48` / `SoulFireBlock.java:45`: select soul fire
+        // from the synchronized `minecraft:soul_fire_base_blocks` tag.
+        if let Some(below_block) = below.as_ref() {
+            if self.ignition_block_is_in_tag(
+                below_block,
+                SOUL_FIRE_BASE_BLOCKS_TAG,
+                block_name_is_soul_fire_base,
+            )? {
+                let state_id =
+                    vanilla_block_default_state_id(VANILLA_BLOCK_SOUL_FIRE_ID).ok_or(())?;
+                return Ok((state_id, true));
+            }
         }
 
         let below_flammable = below.as_ref().is_some_and(block_is_fire_flammable);
@@ -402,7 +409,7 @@ impl WorldStore {
                 if !self.portal_cell_is_empty(cell)? {
                     return Ok((height, portal_count));
                 }
-                if self.block_name(cell)? == NETHER_PORTAL_BLOCK {
+                if self.block_is_named(cell, NETHER_PORTAL_BLOCK)? {
                     portal_count += 1;
                 }
             }
@@ -426,25 +433,78 @@ impl WorldStore {
         Ok(false)
     }
 
+    /// Vanilla `PortalShape.java:180-182`: air, `BlockTags.FIRE`, or `Blocks.NETHER_PORTAL`.
     fn portal_cell_is_empty(&self, pos: BlockPos) -> Result<bool, ()> {
-        let name = self.block_name(pos)?;
-        Ok(block_name_is_air(&name)
-            || matches!(
-                name.as_str(),
-                FIRE_BLOCK | SOUL_FIRE_BLOCK | NETHER_PORTAL_BLOCK
-            ))
+        if !self.dimension().contains_y(pos.y) {
+            return Ok(true);
+        }
+        let block = self.block_view(pos).ok_or(())?;
+        if block
+            .block_name
+            .is_some_and(|name| block_name_is_air(name) || name == NETHER_PORTAL_BLOCK)
+        {
+            return Ok(true);
+        }
+        self.ignition_block_is_in_tag(&block, FIRE_BLOCK_TAG, |name| {
+            matches!(name, FIRE_BLOCK | SOUL_FIRE_BLOCK)
+        })
     }
 
     fn block_is_obsidian(&self, pos: BlockPos) -> Result<bool, ()> {
-        Ok(self.block_name(pos)? == OBSIDIAN_BLOCK)
+        self.block_is_named(pos, OBSIDIAN_BLOCK)
     }
 
-    fn block_name(&self, pos: BlockPos) -> Result<String, ()> {
+    fn block_is_named(&self, pos: BlockPos, expected: &str) -> Result<bool, ()> {
         if !self.dimension().contains_y(pos.y) {
-            return Ok("minecraft:void_air".to_string());
+            return Ok(false);
         }
         let block = self.block_view(pos).ok_or(())?;
-        block.block_name.map(str::to_owned).ok_or(())
+        if let Some(name) = block.block_name {
+            return Ok(name == expected);
+        }
+        if self
+            .content_registry()
+            .block_by_state_id(block.block_state_id)
+            .is_some()
+        {
+            return Ok(false);
+        }
+        Err(())
+    }
+
+    fn ignition_block_type_id(&self, block: &BlockView) -> Result<i32, ()> {
+        if let Some(block_type) = block
+            .block_name
+            .and_then(vanilla_block_type_for_resource_id)
+        {
+            return Ok(block_type.id);
+        }
+        if let Some((spec, _)) = self
+            .content_registry()
+            .block_by_state_id(block.block_state_id)
+        {
+            return Ok(spec.block_id);
+        }
+        Err(())
+    }
+
+    fn ignition_block_is_in_tag(
+        &self,
+        block: &BlockView,
+        tag: &str,
+        default_match: impl FnOnce(&str) -> bool,
+    ) -> Result<bool, ()> {
+        if self
+            .registry_holder_ids_for_tag("minecraft:block", tag)
+            .is_some()
+        {
+            let block_type_id = self.ignition_block_type_id(block)?;
+            return Ok(self.registry_holder_is_in_tag("minecraft:block", tag, block_type_id));
+        }
+        if self.has_synced_registry_tags("minecraft:block") {
+            return Ok(false);
+        }
+        Ok(block.block_name.is_some_and(default_match))
     }
 
     fn required_block(&self, pos: BlockPos) -> Result<BlockView, ()> {

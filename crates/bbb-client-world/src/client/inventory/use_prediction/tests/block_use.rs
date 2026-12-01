@@ -2065,3 +2065,152 @@ fn ignition_creates_empty_obsidian_portal_with_vanilla_axis_priority() {
     assert_eq!(player_inventory_item(&world, 0).count, 1);
     assert_eq!(world.local_block_predictions().len(), 6);
 }
+
+#[test]
+fn ignition_and_portal_prediction_follow_synced_block_tags() {
+    let clicked = BlockPos { x: 8, y: 0, z: 8 };
+    let fire_pos = BlockPos { x: 8, y: 1, z: 8 };
+    let soul_fire = block_state_id("minecraft:soul_fire", []);
+    let normal_fire = block_state_id(
+        "minecraft:fire",
+        [
+            ("age", "0"),
+            ("east", "false"),
+            ("north", "false"),
+            ("south", "false"),
+            ("up", "false"),
+            ("west", "false"),
+        ],
+    );
+
+    // Customizing `minecraft:soul_fire_base_blocks` switches which blocks produce soul fire.
+    let mut custom_soul = tool_use_world_with_login(
+        block_state_id("minecraft:air", []),
+        Some(("minecraft:the_end", VANILLA_GAME_TYPE_SURVIVAL_ID as i8)),
+    );
+    install_block_tag(
+        &mut custom_soul,
+        "minecraft:soul_fire_base_blocks",
+        vec![VANILLA_BLOCK_STONE_ID],
+    );
+    set_block(&mut custom_soul, clicked, block_state_id("minecraft:stone", []));
+    set_main_hand(&mut custom_soul, VANILLA_ITEM_FLINT_AND_STEEL_ID);
+    assert!(matches!(
+        custom_soul.predict_local_block_use(
+            clicked,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            false,
+            10,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(_))
+    ));
+    assert_eq!(
+        custom_soul.probe_block(fire_pos).unwrap().block_state_id,
+        soul_fire
+    );
+
+    let mut stripped_soul = tool_use_world_with_login(
+        block_state_id("minecraft:air", []),
+        Some(("minecraft:the_end", VANILLA_GAME_TYPE_SURVIVAL_ID as i8)),
+    );
+    install_block_tag(&mut stripped_soul, "minecraft:soul_fire_base_blocks", vec![]);
+    set_block(
+        &mut stripped_soul,
+        clicked,
+        block_state_id("minecraft:soul_soil", []),
+    );
+    set_main_hand(&mut stripped_soul, VANILLA_ITEM_FLINT_AND_STEEL_ID);
+    assert!(matches!(
+        stripped_soul.predict_local_block_use(
+            clicked,
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            false,
+            11,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(_))
+    ));
+    assert_eq!(
+        stripped_soul.probe_block(fire_pos).unwrap().block_state_id,
+        normal_fire
+    );
+
+    // Customizing `minecraft:fire` changes which interior blocks `PortalShape.isEmpty` accepts.
+    let air = block_state_id("minecraft:air", []);
+    let obsidian = block_state_id("minecraft:obsidian", []);
+    let portal = block_state_id("minecraft:nether_portal", [("axis", "x")]);
+    let make_portal_frame = |interior_block: i32, fire_tag: Vec<i32>| {
+        let mut world = tool_use_world_with_login(
+            air,
+            Some(("minecraft:overworld", VANILLA_GAME_TYPE_SURVIVAL_ID as i8)),
+        );
+        world.apply_update_tags(UpdateTags {
+            registries: vec![RegistryTags {
+                registry: "minecraft:block".to_string(),
+                tags: vec![
+                    TagNetworkPayload {
+                        tag: "minecraft:fire".to_string(),
+                        entries: fire_tag,
+                    },
+                    TagNetworkPayload {
+                        tag: "minecraft:soul_fire_base_blocks".to_string(),
+                        entries: vec![],
+                    },
+                ],
+            }],
+        });
+        for x in 5..=8 {
+            set_block(&mut world, BlockPos { x, y: 0, z: 8 }, obsidian);
+            set_block(&mut world, BlockPos { x, y: 4, z: 8 }, obsidian);
+        }
+        for y in 1..=3 {
+            set_block(&mut world, BlockPos { x: 5, y, z: 8 }, obsidian);
+            set_block(&mut world, BlockPos { x: 8, y, z: 8 }, obsidian);
+        }
+        set_block(&mut world, BlockPos { x: 6, y: 1, z: 8 }, interior_block);
+        set_main_hand(&mut world, VANILLA_ITEM_FLINT_AND_STEEL_ID);
+        world
+    };
+
+    let mut tagged_stone = make_portal_frame(
+        block_state_id("minecraft:stone", []),
+        vec![VANILLA_BLOCK_STONE_ID],
+    );
+    assert!(matches!(
+        tagged_stone.predict_local_block_use(
+            BlockPos { x: 7, y: 0, z: 8 },
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            false,
+            12,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(_))
+    ));
+    assert_eq!(
+        tagged_stone
+            .probe_block(BlockPos { x: 6, y: 1, z: 8 })
+            .unwrap()
+            .block_state_id,
+        portal
+    );
+
+    let mut untagged_fire = make_portal_frame(normal_fire, vec![]);
+    assert!(matches!(
+        untagged_fire.predict_local_block_use(
+            BlockPos { x: 7, y: 0, z: 8 },
+            ProtocolDirection::Up,
+            InteractionHand::MainHand,
+            false,
+            13,
+        ),
+        LocalTargetUsePrediction::Result(LocalInteractionResult::Success(_))
+    ));
+    assert_eq!(
+        untagged_fire
+            .probe_block(BlockPos { x: 7, y: 1, z: 8 })
+            .unwrap()
+            .block_state_id,
+        normal_fire
+    );
+}

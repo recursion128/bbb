@@ -496,6 +496,10 @@ impl RegistrySet {
         self.tags.get(registry)?.tags.get(tag).map(Vec::as_slice)
     }
 
+    pub fn has_synced_tags(&self, registry: &str) -> bool {
+        self.tags.contains_key(registry)
+    }
+
     pub(crate) fn bars_block_types(&self) -> Arc<[i32]> {
         Arc::clone(self.cached_bars_block_types.get_or_init(|| {
             self.holder_ids_for_tag("minecraft:block", "minecraft:bars")
