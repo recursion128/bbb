@@ -420,6 +420,14 @@ impl TerrainResolvedState {
         self.variant_model_indices[model_start as usize + offset]
     }
 
+    pub(crate) fn variant_model_indices_for(&self, model_start: u32, choices_index: u32) -> &[u32] {
+        let count = self.choices[choices_index as usize]
+            .combination_count()
+            .max(1);
+        let start = model_start as usize;
+        &self.variant_model_indices[start..start.saturating_add(count).min(self.variant_model_indices.len())]
+    }
+
     pub(crate) fn dynamic_tint_key(&self, dynamic_index: u32) -> TerrainResolvedTintKey {
         let render = &self.dynamic[dynamic_index as usize];
         TerrainResolvedTintKey {

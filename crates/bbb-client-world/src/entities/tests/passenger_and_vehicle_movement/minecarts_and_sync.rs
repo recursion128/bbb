@@ -524,3 +524,103 @@ fn entity_model_sources_project_old_minecart_rail_render_points() {
         [2.2, 1.2625, 3.5],
     );
 }
+
+#[test]
+fn experimental_minecart_eases_local_rider_yaw_only_when_rotate_with_minecart_is_enabled() {
+    use bbb_protocol::packets::{
+        MinecartStep as ProtocolMinecartStep, MoveMinecartAlongTrack as ProtocolMoveMinecart,
+        SetPassengers as ProtocolSetPassengers, UpdateEnabledFeatures,
+    };
+
+    let run_curve = |rotate_with_minecart: bool| -> (f32, f32) {
+        let mut store = WorldStore::new();
+        store.set_local_player_rotate_with_minecart(rotate_with_minecart);
+        store.apply_update_enabled_features(UpdateEnabledFeatures {
+            features: vec!["minecraft:minecart_improvements".to_string()],
+        });
+        store.apply_login(&bbb_protocol::packets::PlayLogin {
+            player_id: 1,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".to_string()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 6,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+                dimension_type_id: 0,
+                dimension: "minecraft:overworld".to_string(),
+                seed: 0,
+                game_type: 0,
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            enforces_secure_chat: false,
+        });
+        store.set_local_player_pose(crate::LocalPlayerPoseState {
+            position: ProtocolVec3d {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            y_rot: 10.0,
+            ..crate::LocalPlayerPoseState::default()
+        });
+        store.apply_add_entity(ProtocolAddEntity {
+            position: ProtocolVec3d {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            y_rot: 0.0,
+            ..protocol_add_entity_with_type(10, VANILLA_ENTITY_TYPE_MINECART_ID)
+        });
+        assert!(store.apply_set_passengers(ProtocolSetPassengers {
+            vehicle_id: 10,
+            passenger_ids: vec![1],
+        }));
+        assert!(store.apply_move_minecart_along_track(ProtocolMoveMinecart {
+            entity_id: 10,
+            lerp_steps: vec![ProtocolMinecartStep {
+                position: ProtocolVec3d {
+                    x: 1.0,
+                    y: 64.0,
+                    z: 1.0,
+                },
+                movement: ProtocolVec3d::default(),
+                y_rot: 90.0,
+                x_rot: 0.0,
+                weight: 1.0,
+            }],
+        }));
+
+        // First client tick starts the 3-tick lerp (alpha = 1/3 -> y_rot = 30.0).
+        store.advance_client_level_entity_ticks_with_observation(1);
+        let tick1_yaw = store.local_player_pose().unwrap().y_rot;
+        // Repeated non-tick entity syncs in the same tick must not double-apply easing.
+        store.sync_local_player_entity();
+        assert_eq!(store.local_player_pose().unwrap().y_rot, tick1_yaw);
+
+        // Second client tick advances to alpha = 2/3 -> cart y_rot = 60.0.
+        store.advance_client_level_entity_ticks_with_observation(1);
+        let tick2_yaw = store.local_player_pose().unwrap().y_rot;
+        (tick1_yaw, tick2_yaw)
+    };
+
+    let (off_1, off_2) = run_curve(false);
+    assert_eq!(off_1, 10.0);
+    assert_eq!(off_2, 10.0);
+
+    let (on_1, on_2) = run_curve(true);
+    // Tick 1: cart moved > 0.01 and turned +30 -> rotation_offset = 30,
+    // player_rotation_offset eases 0 -> 15 -> rider yaw = 10 - 15 = -5.
+    assert!((on_1 - (-5.0)).abs() < 1.0e-4, "expected -5.0, got {on_1}");
+    // Tick 2: cart turned +30 -> rotation_offset = 60,
+    // player_rotation_offset eases 15 -> 37.5 -> rider yaw = -5 - 22.5 = -27.5.
+    assert!((on_2 - (-27.5)).abs() < 1.0e-4, "expected -27.5, got {on_2}");
+}

@@ -902,6 +902,22 @@ define_startup_args! {
         value_parser = parse_client_darkness_effect_scale
     )]
     pub(crate) client_darkness_effect_scale: f32,
+    /// Duration in seconds for newly compiled distant chunk sections to fade in (`0.0..=2.0`).
+    #[arg(
+        long = "chunk-section-fade-in-time",
+        help_heading = "Video & Rendering",
+        default_value_t = 0.75,
+        value_parser = parse_client_chunk_section_fade_in_time
+    )]
+    pub(crate) client_chunk_section_fade_in_time: f64,
+    /// Rotate the local rider's yaw along curves in experimental minecarts.
+    #[arg(
+        long = "rotate-with-minecart",
+        help_heading = "Controls & Gameplay",
+        default_value_t = false,
+        action = ArgAction::Set
+    )]
+    pub(crate) client_rotate_with_minecart: bool,
     /// Initial gameplay tutorial toast step.
     #[arg(
         long = "tutorial-step",
@@ -1377,6 +1393,8 @@ impl Args {
             client_attack_indicator: ClientAttackIndicatorArg::Crosshair,
             client_screen_effect_scale: 1.0,
             client_darkness_effect_scale: 1.0,
+            client_chunk_section_fade_in_time: 0.75,
+            client_rotate_with_minecart: false,
             tutorial_step: TutorialStepArg::Movement,
             client_joined_first_server: false,
             render_distance_chunks: VANILLA_DEFAULT_RENDER_DISTANCE_CHUNKS,

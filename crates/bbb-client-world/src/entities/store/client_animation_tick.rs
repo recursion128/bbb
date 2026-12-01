@@ -177,7 +177,11 @@ impl EntityStore {
                 if minecart_improvements_enabled && is_vanilla_minecart_type(entity_type_id) {
                     if let Some(entity) = self.record_mut(entity_id) {
                         if let Some(minecart_lerp) = entity.family.minecart_lerp_mut() {
-                            minecart_lerp.advance_client_tick(&mut entity.transform);
+                            minecart_lerp.advance_client_tick(
+                                &mut entity.transform,
+                                entity_type_id
+                                    == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_MINECART_ID,
+                            );
                         }
                     }
                 }

@@ -174,6 +174,13 @@ pub(crate) struct EntityMinecartLerp {
     pub(crate) steps: PublicationShared<Vec<ProtocolMinecartStep>>,
     pub(crate) old_step: Option<ProtocolMinecartStep>,
     pub(crate) delay: i32,
+    /// Vanilla `Minecart.rotationOffset` (`Minecart.java:70-79`).
+    pub(crate) rotation_offset: f32,
+    /// Vanilla `Minecart.playerRotationOffset` (`Minecart.java:84-88`).
+    pub(crate) player_rotation_offset: f32,
+    /// Armed once per client minecart tick so passenger sync eases rider yaw at
+    /// 20 Hz rather than on extra per-frame position syncs.
+    pub(crate) pending_rider_rotation: bool,
 }
 
 /// Client `MinecartCommandBlock.MinecartCommandBase` projection. `command`
@@ -331,7 +338,13 @@ impl EntityMinecartLerp {
         })
     }
 
-    pub(crate) fn advance_client_tick(&mut self, transform: &mut EntityTransform) {
+    pub(crate) fn advance_client_tick(
+        &mut self,
+        transform: &mut EntityTransform,
+        is_rideable_minecart: bool,
+    ) {
+        let last_known_y_rot = f64::from(transform.y_rot);
+        let last_known_pos = transform.position;
         self.delay = self.delay.saturating_sub(1);
         if self.delay <= 0 {
             self.old_step = Some(minecart_step_from_transform(*transform));
@@ -348,6 +361,31 @@ impl EntityMinecartLerp {
             transform.y_rot = step.y_rot;
             transform.x_rot = step.x_rot;
         }
+        if is_rideable_minecart {
+            // Vanilla `Minecart.tick` (`Minecart.java:70-79`): accumulate
+            // yaw deltas whenever the cart moved more than 0.01 blocks.
+            let dx = transform.position.x - last_known_pos.x;
+            let dy = transform.position.y - last_known_pos.y;
+            let dz = transform.position.z - last_known_pos.z;
+            if dx * dx + dy * dy + dz * dz > 0.01 * 0.01 {
+                let tick_diff = (f64::from(transform.y_rot) - last_known_y_rot) % 360.0;
+                self.rotation_offset = (self.rotation_offset + tick_diff as f32) % 360.0;
+            }
+            self.pending_rider_rotation = true;
+        }
+    }
+
+    /// Consumes one client tick of Vanilla `Minecart.positionRider`
+    /// (`Minecart.java:84-88`) eased yaw adjustment for the rider.
+    pub(crate) fn take_rider_yaw_delta(&mut self) -> Option<f32> {
+        if !self.pending_rider_rotation {
+            return None;
+        }
+        self.pending_rider_rotation = false;
+        let y_rot = rot_lerp(0.5, self.player_rotation_offset, self.rotation_offset);
+        let delta = y_rot - self.player_rotation_offset;
+        self.player_rotation_offset = y_rot;
+        (delta != 0.0).then_some(-delta)
     }
 
     fn current_lerp_step(
@@ -1156,6 +1194,9 @@ impl EntityRecord {
                 steps: state.minecart_lerp_steps.clone().into(),
                 old_step: state.minecart_lerp_old_step,
                 delay: state.minecart_lerp_delay,
+                rotation_offset: 0.0,
+                player_rotation_offset: 0.0,
+                pending_rider_rotation: false,
             };
         }
         if let Some(command_block) = record.family.minecart_command_block_mut() {

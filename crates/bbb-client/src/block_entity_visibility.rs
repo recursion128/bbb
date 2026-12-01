@@ -175,10 +175,11 @@ impl BlockEntityVisibility {
         world: &WorldStore,
         terrain_upload: &TerrainUploadState,
     ) -> bool {
-        if !self.ordinary_position_is_visible(
+        if !self.block_position_is_visible_without_terrain_occlusion(
             pos,
             view_distance,
-            terrain_upload.is_block_section_compiled_and_visible(world, pos),
+            world,
+            terrain_upload,
         ) {
             return false;
         }
@@ -188,6 +189,24 @@ impl BlockEntityVisibility {
         let occluder = OpaqueTerrainOccluder::new(world, terrain_upload, camera.position);
         let (min, max) = ordinary_position_conservative_bounds(pos);
         !occluder.is_aabb_occluded(min, max)
+    }
+
+    /// `shouldRender` plus the visible-section/frustum gate without the
+    /// single-block terrain occlusion probe, used by `TheEndGatewayRenderer`
+    /// (`LevelRenderer.java:845-864`, `TheEndGatewayRenderer.java:45-55`)
+    /// whose tall vertical beam extends far above a low wall hiding its base.
+    pub(crate) fn block_position_is_visible_without_terrain_occlusion(
+        self,
+        pos: BlockPos,
+        view_distance: f64,
+        world: &WorldStore,
+        terrain_upload: &TerrainUploadState,
+    ) -> bool {
+        self.ordinary_position_is_visible(
+            pos,
+            view_distance,
+            terrain_upload.is_block_section_compiled_and_visible(world, pos),
+        )
     }
 
     pub(crate) fn default_block_position_is_visible(
@@ -667,5 +686,22 @@ mod tests {
         assert!(!visibility.is_visible(&behind_bell, &world, &upload));
         assert!(visibility.is_visible(&front_bell, &world, &upload));
         assert!(visibility.is_visible(&behind_beam, &world, &upload));
+
+        // End gateway source selection bypasses the single-block wall probe so
+        // its vertical beam survives a low opaque wall while still checking
+        // section visibility, view distance, and frustum.
+        let behind_pos = BlockPos { x: 0, y: 65, z: 8 };
+        assert!(!visibility.block_position_is_visible(
+            behind_pos,
+            END_GATEWAY_VIEW_DISTANCE,
+            &world,
+            &upload,
+        ));
+        assert!(visibility.block_position_is_visible_without_terrain_occlusion(
+            behind_pos,
+            END_GATEWAY_VIEW_DISTANCE,
+            &world,
+            &upload,
+        ));
     }
 }

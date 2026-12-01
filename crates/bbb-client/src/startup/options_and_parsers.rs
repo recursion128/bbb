@@ -174,6 +174,18 @@ pub(super) fn bind_stored_client_options(
         parse_client_darkness_effect_scale
     );
     parsed!(
+        "client_chunk_section_fade_in_time",
+        "chunkSectionFadeInTime",
+        Double,
+        client_chunk_section_fade_in_time,
+        parse_client_chunk_section_fade_in_time
+    );
+    flag!(
+        "client_rotate_with_minecart",
+        "rotateWithMinecart",
+        client_rotate_with_minecart
+    );
+    parsed!(
         "client_chat_visibility",
         "chatVisibility",
         EnumId,
@@ -883,6 +895,19 @@ pub(super) fn parse_client_darkness_effect_scale(value: &str) -> std::result::Re
         Ok(scale)
     } else {
         Err("darkness effect scale must be between 0.0 and 1.0".to_string())
+    }
+}
+
+pub(super) fn parse_client_chunk_section_fade_in_time(
+    value: &str,
+) -> std::result::Result<f64, String> {
+    let seconds = value
+        .parse::<f64>()
+        .map_err(|err| format!("chunk section fade-in time must be a number: {err}"))?;
+    if seconds.is_finite() && (0.0..=2.0).contains(&seconds) {
+        Ok(seconds)
+    } else {
+        Err("chunk section fade-in time must be between 0.0 and 2.0".to_string())
     }
 }
 

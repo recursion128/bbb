@@ -388,6 +388,10 @@ pub struct WorldStore {
     /// It is process configuration rather than server-owned snapshot state.
     #[serde(skip)]
     pub(crate) local_player_profile_id: Option<uuid::Uuid>,
+    /// Persisted `Options.rotateWithMinecart` (`LocalPlayer.java:997-998`).
+    /// Process configuration rather than server-owned snapshot state.
+    #[serde(skip)]
+    pub(crate) local_player_rotate_with_minecart: bool,
     /// Server-confirmed local player profile from `ClientboundLoginFinishedPacket`
     /// (`ClientHandshakePacketListenerImpl.java:171-182`).
     #[serde(skip)]
@@ -430,6 +434,14 @@ impl WorldStore {
 
     pub fn content_registry(&self) -> &Arc<ContentRegistry> {
         &self.content_registry.0
+    }
+
+    pub fn set_local_player_rotate_with_minecart(&mut self, enabled: bool) {
+        self.local_player_rotate_with_minecart = enabled;
+    }
+
+    pub fn local_player_rotate_with_minecart(&self) -> bool {
+        self.local_player_rotate_with_minecart
     }
 
     pub fn drain_mod_custom_payloads(&mut self) -> impl Iterator<Item = (String, Vec<u8>)> + '_ {

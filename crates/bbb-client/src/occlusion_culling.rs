@@ -4,9 +4,6 @@
 use std::cell::Cell;
 
 use bbb_client_world::{BlockPos, WorldStore};
-use bbb_protocol::block_state_types::{
-    vanilla_block_state_support_facts, VANILLA_BLOCK_STATE_COUNT,
-};
 
 use crate::terrain_upload::TerrainUploadState;
 
@@ -35,7 +32,7 @@ impl<'a> OpaqueTerrainOccluder<'a> {
     ) -> Self {
         let enabled = eye.into_iter().all(f64::is_finite)
             && !world.local_player_is_spectator()
-            && !camera_near_solid_block(world, eye);
+            && !camera_near_solid_block(world, terrain_upload, eye);
         Self {
             world,
             terrain_upload,
@@ -258,7 +255,7 @@ impl<'a> OpaqueTerrainOccluder<'a> {
                     y: by,
                     z: bz,
                 })
-                .is_some_and(is_solid_occluder_state)
+                .is_some_and(|state_id| self.terrain_upload.is_state_opaque_occluder(state_id))
     }
 
     fn is_opaque_cell(&self, bx: i32, by: i32, bz: i32) -> bool {
@@ -266,12 +263,40 @@ impl<'a> OpaqueTerrainOccluder<'a> {
     }
 }
 
-fn is_solid_occluder_state(state_id: i32) -> bool {
-    (0..VANILLA_BLOCK_STATE_COUNT).contains(&state_id)
-        && vanilla_block_state_support_facts(state_id).is_some_and(|facts| facts.solid_render())
+/// Vanilla `LevelRenderer.setupRender` (`LevelRenderer.java:405-415`): disable
+/// smart section culling whenever a spectator camera is inside a `solid_render`
+/// block so underground sections remain visible while flying through terrain.
+pub(crate) fn effective_terrain_smart_cull(
+    world: &WorldStore,
+    terrain_upload: &TerrainUploadState,
+    camera_pose: Option<bbb_client_render::CameraPose>,
+    debug_smart_cull_enabled: bool,
+) -> bool {
+    if !debug_smart_cull_enabled || !world.local_player_is_spectator() {
+        return debug_smart_cull_enabled;
+    }
+    let Some(pose) = camera_pose else {
+        return true;
+    };
+    let eye = crate::camera_pose::camera_eye_position(pose);
+    if !eye.into_iter().all(f32::is_finite) {
+        return true;
+    }
+    let pos = BlockPos {
+        x: eye[0].floor() as i32,
+        y: eye[1].floor() as i32,
+        z: eye[2].floor() as i32,
+    };
+    !world
+        .block_state_id_at(pos)
+        .is_some_and(|state_id| terrain_upload.is_state_solid_render(world, state_id))
 }
 
-fn camera_near_solid_block(world: &WorldStore, eye: [f64; 3]) -> bool {
+fn camera_near_solid_block(
+    world: &WorldStore,
+    terrain_upload: &TerrainUploadState,
+    eye: [f64; 3],
+) -> bool {
     let min_x = (eye[0] - CAMERA_NEAR_MARGIN).floor() as i32;
     let max_x = (eye[0] + CAMERA_NEAR_MARGIN).floor() as i32;
     let min_y = (eye[1] - CAMERA_NEAR_MARGIN).floor() as i32;
@@ -290,7 +315,7 @@ fn camera_near_solid_block(world: &WorldStore, eye: [f64; 3]) -> bool {
                         y: by,
                         z: bz,
                     })
-                    .is_some_and(is_solid_occluder_state)
+                    .is_some_and(|state_id| terrain_upload.is_state_opaque_occluder(state_id))
                 {
                     return true;
                 }
@@ -487,5 +512,154 @@ pub(crate) mod tests {
             OpaqueTerrainOccluder::new(&clipped_world, &upload, [0.5, 65.5, 1.0]);
         assert!(!clipped_occluder.is_enabled());
         assert!(!clipped_occluder.is_aabb_occluded([0.1, 64.2, 7.0], [0.9, 65.8, 7.8]));
+    }
+
+    #[test]
+    fn spectator_inside_solid_render_block_disables_smart_cull() {
+        let stone = stone_state_id();
+        let upload = TerrainUploadState::default();
+        let inside_stone = Some(bbb_client_render::CameraPose {
+            position: [0.5, 64.0, 0.5],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 1.5,
+        });
+        let in_air = Some(bbb_client_render::CameraPose {
+            position: [0.5, 66.0, 0.5],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 1.5,
+        });
+
+        // Survival inside stone keeps smart_cull enabled.
+        let survival_world = test_world_with_blocks(&[(0, 65, 0, stone)]);
+        assert!(effective_terrain_smart_cull(
+            &survival_world,
+            &upload,
+            inside_stone,
+            true
+        ));
+
+        // Spectator in air keeps smart_cull enabled; spectator inside solid block disables it.
+        let mut spectator_world = WorldStore::new();
+        spectator_world.apply_login(&bbb_protocol::packets::PlayLogin {
+            player_id: 1,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".to_string()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 6,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            common_spawn_info: bbb_protocol::packets::CommonPlayerSpawnInfo {
+                dimension_type_id: 0,
+                dimension: "minecraft:overworld".to_string(),
+                seed: 0,
+                game_type: 3, // Spectator
+                previous_game_type: -1,
+                is_debug: false,
+                is_flat: false,
+                last_death_location: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            enforces_secure_chat: false,
+        });
+        populate_test_world_blocks(&mut spectator_world, &[(0, 65, 0, stone)]);
+        assert!(effective_terrain_smart_cull(
+            &spectator_world,
+            &upload,
+            in_air,
+            true
+        ));
+        assert!(!effective_terrain_smart_cull(
+            &spectator_world,
+            &upload,
+            inside_stone,
+            true
+        ));
+        assert!(!effective_terrain_smart_cull(
+            &spectator_world,
+            &upload,
+            in_air,
+            false
+        ));
+    }
+
+    #[test]
+    fn compiled_terrain_table_proves_custom_opaque_walls_and_rejects_non_solid_custom_blocks() {
+        use bbb_client_render::scene::terrain_textures::TerrainTextureState;
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+        use std::sync::Arc;
+
+        let mut builder = ContentRegistryBuilder::new();
+        builder.register_block(ModBlockRegistration {
+            resource_id: "bbb_demo:opaque_wall".to_string(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+        builder.register_block(ModBlockRegistration {
+            resource_id: "bbb_demo:open_panel".to_string(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: false,
+            dynamic_light_rgb: None,
+        });
+        let registry = Arc::new(builder.freeze().expect("freeze content registry"));
+        let custom_state_id = registry
+            .block_by_resource_id("bbb_demo:opaque_wall")
+            .expect("custom opaque block")
+            .first_state_id;
+        let open_state_id = registry
+            .block_by_resource_id("bbb_demo:open_panel")
+            .expect("custom non-cube block")
+            .first_state_id;
+        assert!(custom_state_id >= bbb_protocol::block_state_types::VANILLA_BLOCK_STATE_COUNT);
+
+        let mut blocks = Vec::new();
+        for y in 63..=67 {
+            for x in -2..=2 {
+                blocks.push((x, y, 5, custom_state_id));
+            }
+        }
+        let mut world = WorldStore::new();
+        world.set_content_registry(Arc::clone(&registry));
+        populate_test_world_blocks(&mut world, &blocks);
+
+        let mut textures = TerrainTextureState::with_biome_colors_for_tests(
+            bbb_client_assets::BiomeColorCatalog::new([]),
+        );
+        textures.set_content_registry(Arc::clone(&registry), None);
+
+        let mut upload = TerrainUploadState::default();
+        let table = upload.ensure_block_table(&world, &textures);
+        assert!(table.is_opaque_occluder(custom_state_id));
+        assert!(!table.is_opaque_occluder(open_state_id));
+        upload.mark_section_occluder_ready_for_test(&world, 0, 3, 0, 1.0);
+        upload.mark_section_occluder_ready_for_test(&world, 0, 4, 0, 1.0);
+        upload.mark_section_occluder_ready_for_test(&world, -1, 3, 0, 1.0);
+        upload.mark_section_occluder_ready_for_test(&world, -1, 4, 0, 1.0);
+
+        let occluder = OpaqueTerrainOccluder::new(&world, &upload, [0.5, 65.5, 1.0]);
+        assert!(
+            occluder.is_aabb_occluded([0.1, 64.0, 7.0], [0.9, 65.8, 7.8]),
+            "compiled opaque custom wall must occlude hidden draws behind it"
+        );
+
+        assert!(world.apply_block_update(ProtocolBlockUpdate {
+            pos: BlockPos { x: 0, y: 65, z: 5 },
+            block_state_id: open_state_id,
+        }));
+        upload.mark_section_occluder_ready_for_test(&world, 0, 4, 0, 1.0);
+        let open_occluder = OpaqueTerrainOccluder::new(&world, &upload, [0.5, 65.5, 1.0]);
+        assert!(
+            !open_occluder.is_aabb_occluded([0.1, 64.0, 7.0], [0.9, 65.8, 7.8]),
+            "non-opaque custom block in wall must not occlude hidden draws behind it"
+        );
     }
 }

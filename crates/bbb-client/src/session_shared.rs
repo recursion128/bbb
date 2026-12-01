@@ -94,6 +94,7 @@ pub(crate) fn build_initial_world_and_net_counters(
 ) -> (WorldStore, NetCounters) {
     let mut world = WorldStore::new();
     world.set_local_player_auto_jump_enabled(args.client_auto_jump);
+    world.set_local_player_rotate_with_minecart(args.client_rotate_with_minecart);
     world.set_operator_items_tab(args.client_operator_items_tab);
     world.set_tutorial_step(args.tutorial_step.into());
     world.set_joined_first_server(args.client_joined_first_server);
@@ -771,7 +772,8 @@ pub(crate) fn build_simulation_core_and_render_state(
         non_entity_render_extraction: runtime::NonEntityRenderExtractionScratch::default(),
         camera_environment_samples: runtime::CameraEnvironmentSampleCache::default(),
         recording: recording::RecordingRuntime::default(),
-        terrain_upload: TerrainUploadState::default(),
+        terrain_upload: TerrainUploadState::default()
+            .with_section_fade_in_time_seconds(args.client_chunk_section_fade_in_time),
         lod_terrain: crate::lod_terrain::LodTerrainRuntime::default(),
         item_texture_animation: ItemTextureAnimationState::default(),
         hud_debug_fps_sampler: HudDebugFpsSampler::default(),

@@ -212,6 +212,18 @@ pub(crate) struct CrosshairPick {
     pub(crate) target: Option<CrosshairTarget>,
 }
 
+impl CrosshairPick {
+    /// Vanilla `LevelRenderer.extractBlockOutline` (`LevelRenderer.java:936-940`):
+    /// only draws a block selection outline when the resolved `hitResult` is a
+    /// non-miss `BlockHitResult`, not when an entity is targeted or occludes the block.
+    pub(crate) fn selected_block_hit(self) -> Option<CrosshairBlockHit> {
+        match self.target {
+            Some(CrosshairTarget::Block(hit)) => Some(hit),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn crosshair_target_from_camera(
     world: &WorldStore,
     pose: Option<CameraPose>,

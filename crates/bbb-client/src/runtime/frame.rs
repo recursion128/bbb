@@ -422,6 +422,12 @@ fn extract_camera_and_env<'a>(
     // F5 may clear/reselect independently of the canonical camera entity, while
     // a later SetCamera refresh may select again even in third person.
     let current_post_effect_id = input.camera_post_effect_id();
+    let effective_smart_cull = crate::occlusion_culling::effective_terrain_smart_cull(
+        world,
+        context.terrain_upload,
+        camera_pose,
+        input.debug_smart_cull_enabled(),
+    );
     let terrain_visibility_context = TerrainVisibilityContext::new(
         camera_pose,
         [
@@ -430,7 +436,7 @@ fn extract_camera_and_env<'a>(
         ],
         camera_fov.culling_degrees,
         basics.render_distance_chunks,
-        input.debug_smart_cull_enabled(),
+        effective_smart_cull,
     );
     // Vanilla `LevelRenderer.cullTerrain` applies the asynchronously published
     // graph when it changes or camera rotation crosses a two-degree bucket.
@@ -618,14 +624,17 @@ fn extract_world_scene(
         camera.camera_entity_pose,
     );
     let crosshair_target = crosshair_pick.target;
-    let targeted_entity_id = match crosshair_target {
-        Some(CrosshairTarget::Entity(hit)) => Some(hit.entity_id),
+    let targeted_entity_hit = match crosshair_target {
+        Some(CrosshairTarget::Entity(hit)) => {
+            Some((hit.entity_id, [hit.location.x, hit.location.y, hit.location.z]))
+        }
         _ => None,
     };
+    let targeted_entity_id = targeted_entity_hit.map(|(entity_id, _)| entity_id);
     let crosshair_allowed_for_game_mode = !world.local_player_is_spectator()
         || can_render_crosshair_for_spectator(world, crosshair_target);
     let attack_indicator_state =
-        world.local_player_crosshair_attack_indicator_state(targeted_entity_id);
+        world.local_player_crosshair_attack_indicator_state_for_hit(targeted_entity_hit);
     let hud_crosshair_attack_indicator = context
         .hud_render_runtime
         .crosshair_attack_indicator_update(hud_crosshair_attack_indicator(
@@ -1035,7 +1044,21 @@ fn append_block_entity_instances(
         entity_instances.extend(end_portal_model_instances_from_world_at_partial_tick(
             world,
             basics.entity_partial_tick,
-            block_entity_source_is_visible,
+            |pos, view_distance| {
+                // Vanilla `LevelRenderer.java:845-864` & `TheEndGatewayRenderer.java:45-55`:
+                // exempt End gateways from the single-block terrain occlusion probe so a
+                // low wall cannot erase a tall vertical gateway beam.
+                if view_distance >= crate::block_entity_visibility::END_GATEWAY_VIEW_DISTANCE {
+                    block_entity_visibility.block_position_is_visible_without_terrain_occlusion(
+                        pos,
+                        view_distance,
+                        world,
+                        terrain_upload,
+                    )
+                } else {
+                    block_entity_source_is_visible(pos, view_distance)
+                }
+            },
         ));
     }
     if dynamic_block_entities.skull {
@@ -1150,9 +1173,11 @@ fn extract_world_effects_and_debug(
         wall_clock_millis(),
     );
     // Vanilla `Minecraft.renderFrame` calls `pick(partialTicks)` before
-    // `GameRenderer.extract`; block/entity outline extraction reads that post-input camera state.
+    // `GameRenderer.extract`; `LevelRenderer.extractBlockOutline`
+    // (`LevelRenderer.java:936-942`) draws a block outline only when the
+    // resolved crosshair hit is a block hit (not an entity in front of a wall).
     let block_selection = (!input.hide_gui())
-        .then(|| block_selection_from_hit(world, scene.crosshair_pick.block_hit))
+        .then(|| block_selection_from_hit(world, scene.crosshair_pick.selected_block_hit()))
         .flatten()
         .map(|selection| {
             block_selection_render_state(

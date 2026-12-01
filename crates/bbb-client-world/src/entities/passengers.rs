@@ -670,7 +670,8 @@ impl WorldStore {
     }
 
     pub(crate) fn sync_local_player_passenger_position(&mut self) {
-        let (Some(local_player_id), Some(_)) = (self.local_player_id, self.local_player_vehicle_id)
+        let (Some(local_player_id), Some(vehicle_id)) =
+            (self.local_player_id, self.local_player_vehicle_id)
         else {
             return;
         };
@@ -681,14 +682,35 @@ impl WorldStore {
         else {
             return;
         };
+        // Vanilla `Minecart.positionRider` (`Minecart.java:84-88`) and
+        // `LocalPlayer.shouldRotateWithMinecart` (`LocalPlayer.java:997-998`):
+        // ease the rider's yaw with the cart when experimental minecart movement
+        // and the `rotateWithMinecart` option are both enabled.
+        let minecart_yaw_delta = (self.local_player_rotate_with_minecart
+            && self.is_feature_enabled("minecraft:minecart_improvements")
+            && self.entities.entity_type_id(vehicle_id) == Some(VANILLA_ENTITY_TYPE_MINECART_ID))
+        .then(|| {
+            self.entities
+                .with_minecart_lerp_mut(vehicle_id, |lerp| lerp.take_rider_yaw_delta())
+                .flatten()
+        })
+        .flatten();
+        let mut updated_y_rot = None;
         if let Some(pose) = self.local_player.pose.as_mut() {
             pose.position = position;
             pose.delta_movement = EntityVec3::default();
+            if let Some(yaw_delta) = minecart_yaw_delta {
+                pose.y_rot += yaw_delta;
+                updated_y_rot = Some(pose.y_rot);
+            }
         }
         let _ = self
             .entities
             .with_transform_mut(local_player_id, |transform| {
                 transform.position = position;
+                if let Some(y_rot) = updated_y_rot {
+                    transform.y_rot = y_rot;
+                }
             });
     }
 

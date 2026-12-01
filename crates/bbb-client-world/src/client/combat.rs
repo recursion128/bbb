@@ -259,13 +259,36 @@ impl WorldStore {
         &self,
         target_entity_id: Option<i32>,
     ) -> Option<LocalPlayerCrosshairAttackIndicatorState> {
+        self.local_player_crosshair_attack_indicator_state_inner(
+            target_entity_id.map(|entity_id| (entity_id, None)),
+        )
+    }
+
+    /// Vanilla `Gui.extractCrosshair` (`Gui.java:431-436`) plus
+    /// `AttackRange.isInRange(LocalPlayer, Vec3)` (`AttackRange.java:104-117`):
+    /// validates the crosshair hit location against the active item's
+    /// `minecraft:attack_range` component before showing the full indicator.
+    pub fn local_player_crosshair_attack_indicator_state_for_hit(
+        &self,
+        target: Option<(i32, [f64; 3])>,
+    ) -> Option<LocalPlayerCrosshairAttackIndicatorState> {
+        self.local_player_crosshair_attack_indicator_state_inner(
+            target.map(|(entity_id, location)| (entity_id, Some(location))),
+        )
+    }
+
+    fn local_player_crosshair_attack_indicator_state_inner(
+        &self,
+        target: Option<(i32, Option<[f64; 3]>)>,
+    ) -> Option<LocalPlayerCrosshairAttackIndicatorState> {
         let delay = self.local_player_attack_strength_delay()?;
         let strength_scale =
             ((self.local_player_attack_strength_ticks() as f32) / delay).clamp(0.0, 1.0);
         let full = strength_scale >= 1.0
             && delay > 5.0
-            && target_entity_id.is_some_and(|entity_id| {
-                self.entity_type_id(entity_id)
+            && target.is_some_and(|(entity_id, hit_location)| {
+                let target_alive_living = self
+                    .entity_type_id(entity_id)
                     .is_some_and(|entity_type_id| {
                         crate::entities::content_facts::entity_is_living(
                             entity_type_id,
@@ -275,12 +298,58 @@ impl WorldStore {
                     && self
                         .entities
                         .living_entity_health(entity_id)
-                        .is_some_and(|health| health > 0.0)
+                        .is_some_and(|health| health > 0.0);
+                if !target_alive_living {
+                    return false;
+                }
+                let Some(range) = self.local_active_item_attack_range() else {
+                    return true;
+                };
+                let Some(hit_location) = hit_location else {
+                    return true;
+                };
+                self.local_player_hit_in_attack_range(range, hit_location)
             });
         Some(LocalPlayerCrosshairAttackIndicatorState {
             strength_scale,
             full,
         })
+    }
+
+    fn local_player_hit_in_attack_range(
+        &self,
+        range: crate::ItemAttackRange,
+        hit_location: [f64; 3],
+    ) -> bool {
+        let Some(pose) = self.local_player.pose else {
+            return false;
+        };
+        let eye = [
+            pose.position.x,
+            pose.position.y + self.local_player_eye_height(pose),
+            pose.position.z,
+        ];
+        let dx = hit_location[0] - eye[0];
+        let dy = hit_location[1] - eye[1];
+        let dz = hit_location[2] - eye[2];
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        let is_creative = self
+            .local_player
+            .abilities
+            .is_some_and(|abilities| abilities.instabuild);
+        let effective_min = if is_creative {
+            range.min_creative_reach
+        } else {
+            range.min_reach
+        };
+        let effective_max = if is_creative {
+            range.max_creative_reach
+        } else {
+            range.max_reach
+        };
+        let min_reach = f64::from(effective_min) - f64::from(range.hitbox_margin);
+        let max_reach = f64::from(effective_max) + f64::from(range.hitbox_margin);
+        distance >= min_reach && distance <= max_reach
     }
 
     fn local_player_attack_strength_delay(&self) -> Option<f32> {
@@ -837,5 +906,83 @@ mod tests {
         assert_f64_near(slowed.delta_movement.x, 0.3);
         assert_f64_near(slowed.delta_movement.z, 0.3);
         assert!(!store.local_player_is_sprinting());
+    }
+
+    #[test]
+    fn crosshair_attack_indicator_respects_active_item_min_and_max_attack_range() {
+        let mut store = local_player_world(1);
+        store.set_local_player_pose(crate::LocalPlayerPoseState {
+            position: ProtocolVec3d {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            ..crate::LocalPlayerPoseState::default()
+        });
+        // Attack speed 1.0 -> delay 20 ticks (> 5.0).
+        assert!(
+            store.apply_update_attributes(bbb_protocol::packets::UpdateAttributes {
+                entity_id: 1,
+                attributes: vec![bbb_protocol::packets::AttributeSnapshot {
+                    attribute_id: VANILLA_ATTRIBUTE_ATTACK_SPEED_ID,
+                    base: 1.0,
+                    modifiers: Vec::new(),
+                }],
+            })
+        );
+        store.advance_local_player_attack_strength_ticks(25);
+        add_target(
+            &mut store,
+            2,
+            bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_ZOMBIE_ID,
+            ProtocolVec3d {
+                x: 0.0,
+                y: 64.0,
+                z: 1.0,
+            },
+        );
+        // Put a spear with Vanilla min_reach = 2.0, max_reach = 4.5, hitbox_margin = 0.125 in slot 0.
+        let mut item = bbb_protocol::packets::ItemStackSummary::empty();
+        item.count = 1;
+        item.item_id = Some(1);
+        item.component_patch = bbb_protocol::packets::DataComponentPatchSummary {
+            added_type_ids: vec![
+                bbb_protocol::data_component_types::VANILLA_DATA_COMPONENT_ATTACK_RANGE_TYPE_ID,
+            ],
+            attack_range: Some(bbb_protocol::packets::AttackRangeSummary {
+                min_reach: 2.0,
+                max_reach: 4.5,
+                min_creative_reach: 2.0,
+                max_creative_reach: 4.5,
+                hitbox_margin: 0.125,
+                mob_factor: 1.0,
+            }),
+            ..Default::default()
+        }
+        .into();
+        store.apply_set_player_inventory(bbb_protocol::packets::SetPlayerInventory {
+            slot: 0,
+            item,
+        });
+        let eye_y = 64.0 + store.local_player_eye_height(store.local_player_pose().unwrap());
+
+        // Inside minimum reach (1.0 < 2.0 - 0.125): must not show full indicator.
+        let too_close = store
+            .local_player_crosshair_attack_indicator_state_for_hit(Some((2, [0.0, eye_y, 1.0])))
+            .expect("attack indicator state");
+        assert_eq!(too_close.strength_scale, 1.0);
+        assert!(!too_close.full);
+
+        // Within valid spear reach (3.0 in [1.875, 4.625]): shows full indicator.
+        let in_range = store
+            .local_player_crosshair_attack_indicator_state_for_hit(Some((2, [0.0, eye_y, 3.0])))
+            .expect("attack indicator state");
+        assert!(in_range.full);
+
+        // Beyond max reach (5.0 > 4.625): must not show full indicator.
+        let too_far = store
+            .local_player_crosshair_attack_indicator_state_for_hit(Some((2, [0.0, eye_y, 5.0])))
+            .expect("attack indicator state");
+        assert!(!too_far.full);
     }
 }

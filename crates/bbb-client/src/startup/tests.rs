@@ -891,6 +891,25 @@ fn the_stored_darkness_effect_scale_defaults_full_and_rejects_out_of_range_lines
 }
 
 #[test]
+fn the_stored_chunk_section_fade_in_time_and_rotate_with_minecart_options_bind() {
+    let mut args = Args::parse_from(["bbb-client"]);
+    assert_eq!(args.client_chunk_section_fade_in_time, 0.75);
+    assert!(!args.client_rotate_with_minecart);
+
+    let mut options = ClientOptions::defaults(ClientOptionHost::default());
+    options.set_raw_for_test("chunkSectionFadeInTime", "0.0");
+    options.set_raw_for_test("rotateWithMinecart", "true");
+    bind_stored_client_options(&mut args, StoredOptions::without_command_line(&options));
+    assert_eq!(args.client_chunk_section_fade_in_time, 0.0);
+    assert!(args.client_rotate_with_minecart);
+
+    let mut options = ClientOptions::defaults(ClientOptionHost::default());
+    options.set_raw_for_test("chunkSectionFadeInTime", "5.0");
+    bind_stored_client_options(&mut args, StoredOptions::without_command_line(&options));
+    assert_eq!(args.client_chunk_section_fade_in_time, 0.0);
+}
+
+#[test]
 fn the_stored_attack_indicator_option_reads_back_the_vanilla_enum_ids() {
     let mut args = Args::parse_from(["bbb-client"]);
     assert_eq!(

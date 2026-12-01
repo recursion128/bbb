@@ -1467,7 +1467,40 @@ fn crosshair_target_misses_block_occluded_by_entity_beyond_melee_reach() {
     ));
 
     let pose = camera_pose_at([0.5, 0.0, 0.0], 0.0, 0.0);
-    assert_eq!(crosshair_target_from_camera(&world, Some(pose)), None);
+    let pick = crosshair_pick_from_camera(&world, Some(pose));
+    assert!(pick.block_hit.is_some());
+    assert_eq!(pick.target, None);
+    assert_eq!(
+        block_selection_from_hit(&world, pick.selected_block_hit()),
+        None
+    );
+}
+
+#[test]
+fn block_selection_outline_is_suppressed_when_entity_is_targeted_in_front_of_block() {
+    let mut world = WorldStore::with_dimension(WorldDimension {
+        min_y: 0,
+        height: 16,
+    });
+    insert_air_chunk(&mut world);
+    assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+        pos: ProtocolBlockPos { x: 0, y: 1, z: 3 },
+        block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
+    }));
+    world.apply_add_entity(protocol_add_entity(
+        78,
+        VANILLA_ENTITY_TYPE_ZOMBIE_ID,
+        [0.5, 0.8, 2.0],
+    ));
+
+    let pose = camera_pose_at([0.5, 0.0, 0.0], 0.0, 0.0);
+    let pick = crosshair_pick_from_camera(&world, Some(pose));
+    assert!(pick.block_hit.is_some());
+    assert!(matches!(pick.target, Some(CrosshairTarget::Entity(_))));
+    assert_eq!(
+        block_selection_from_hit(&world, pick.selected_block_hit()),
+        None
+    );
 }
 
 #[test]

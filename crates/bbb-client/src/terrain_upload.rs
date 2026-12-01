@@ -324,6 +324,9 @@ pub struct TerrainUploadState {
     frustum_visible_sections: Vec<VisibleSection>,
     renderer_sections: TerrainSectionFrameProjection,
     reported_readiness: Option<(u64, usize, bool)>,
+    /// Configured `Options.chunkSectionFadeInTime` duration (`Options.java:215-225`,
+    /// `LevelRenderer.java:1224`); `None` uses the 750ms default.
+    section_fade_duration_override: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -451,7 +454,9 @@ impl TerrainUploadState {
         world: &WorldStore,
         textures: &TerrainTextureState,
     ) -> Arc<TerrainBlockRenderTable> {
-        let context = world.terrain_block_render_context();
+        let context = world
+            .terrain_block_render_context()
+            .with_content_registry(Arc::clone(world.content_registry()));
         if self
             .block_table
             .as_ref()
@@ -549,6 +554,50 @@ impl TerrainUploadState {
         self.meshes
             .get(&chunk)
             .is_some_and(|mesh| mesh.revision == world.terrain_chunk_mesh_revision(chunk))
+    }
+
+    /// Configures `Options.chunkSectionFadeInTime` (`Options.java:215-225`,
+    /// `LevelRenderer.java:1224`).
+    pub(crate) fn with_section_fade_in_time_seconds(mut self, seconds: f64) -> Self {
+        let millis = if seconds.is_finite() {
+            (seconds.clamp(0.0, 2.0) * 1_000.0).floor() as u64
+        } else {
+            VANILLA_SECTION_FADE_DURATION.as_millis() as u64
+        };
+        self.section_fade_duration_override = Some(Duration::from_millis(millis));
+        self
+    }
+
+    pub(crate) fn configured_section_fade_duration(&self) -> Duration {
+        self.section_fade_duration_override
+            .unwrap_or(VANILLA_SECTION_FADE_DURATION)
+    }
+
+    /// Whether `state_id` is proven to render as a fully opaque unit cube by
+    /// the active compiled terrain table (covering both Vanilla resource packs
+    /// and custom content-registry blocks). Falls back to Vanilla `solid_render`
+    /// only in headless unit tests that have not compiled a terrain table.
+    pub(crate) fn is_state_opaque_occluder(&self, state_id: i32) -> bool {
+        if let Some(table) = self.block_table.as_deref() {
+            return table.is_opaque_occluder(state_id);
+        }
+        bbb_protocol::block_state_types::vanilla_block_state_support_facts(state_id)
+            .is_some_and(|facts| facts.solid_render())
+    }
+
+    /// Vanilla `BlockState.isSolidRender()` for both Vanilla and custom states,
+    /// used by `LevelRenderer.setupRender` (`LevelRenderer.java:405-408`) to
+    /// disable smart culling when a spectator camera enters a solid block.
+    pub(crate) fn is_state_solid_render(&self, world: &WorldStore, state_id: i32) -> bool {
+        if let Some(table) = self.block_table.as_deref() {
+            return table.is_solid_render(state_id);
+        }
+        bbb_protocol::block_state_types::vanilla_block_state_support_facts(state_id)
+            .is_some_and(|facts| facts.solid_render())
+            || world
+                .content_registry()
+                .block_by_state_id(state_id)
+                .is_some_and(|(spec, _)| spec.full_cube_collision)
     }
 
     #[cfg(test)]
@@ -671,6 +720,22 @@ mod section_fade_tests {
             ),
             VANILLA_SECTION_FADE_DURATION,
             "malformed extreme coordinates remain bounded instead of overflowing"
+        );
+
+        let zero_fade = TerrainUploadState::default().with_section_fade_in_time_seconds(0.0);
+        assert_eq!(zero_fade.configured_section_fade_duration(), Duration::ZERO);
+        assert_eq!(
+            section_fade_duration_with(
+                far,
+                [8.0, 8.0, 8.0],
+                zero_fade.configured_section_fade_duration(),
+            ),
+            Duration::ZERO,
+        );
+        let two_second_fade = TerrainUploadState::default().with_section_fade_in_time_seconds(2.0);
+        assert_eq!(
+            two_second_fade.configured_section_fade_duration(),
+            Duration::from_millis(2_000),
         );
     }
 
@@ -1318,7 +1383,16 @@ fn dirty_terrain_sections(
         .collect()
 }
 
+#[cfg(test)]
 fn section_fade_duration(position: SectionPosition, camera_position: [f32; 3]) -> Duration {
+    section_fade_duration_with(position, camera_position, VANILLA_SECTION_FADE_DURATION)
+}
+
+fn section_fade_duration_with(
+    position: SectionPosition,
+    camera_position: [f32; 3],
+    configured_duration: Duration,
+) -> Duration {
     let camera_block = camera_position.map(|coordinate| coordinate.floor() as i32);
     let center = [position.x, position.y, position.z]
         .map(|coordinate| coordinate.saturating_mul(16).saturating_add(8));
@@ -1330,7 +1404,7 @@ fn section_fade_duration(position: SectionPosition, camera_position: [f32; 3]) -
     if distance_squared < 768 {
         Duration::ZERO
     } else {
-        VANILLA_SECTION_FADE_DURATION
+        configured_duration
     }
 }
 
@@ -1346,11 +1420,16 @@ fn install_resident_section(
         y: visibility.section_y,
         z: pos.z,
     };
+    let configured_fade_duration = upload.configured_section_fade_duration();
     let changed = match upload.section_residency.entry(position) {
         Entry::Vacant(entry) => {
             entry.insert(TerrainSectionResidency {
                 uploaded_at: now,
-                fade_duration: section_fade_duration(position, camera_position),
+                fade_duration: section_fade_duration_with(
+                    position,
+                    camera_position,
+                    configured_fade_duration,
+                ),
                 compiled_visibility: visibility,
             });
             true
@@ -1514,7 +1593,9 @@ fn queue_terrain_chunk_mesh(
         .filter(|neighbor| *neighbor != pos)
         .filter_map(|neighbor| snapshot_chunk_from_world(world, neighbor, cardinal_lighting))
         .collect();
-    let context = world.terrain_block_render_context();
+    let context = world
+        .terrain_block_render_context()
+        .with_content_registry(Arc::clone(world.content_registry()));
     if upload
         .block_table
         .as_ref()
@@ -2224,6 +2305,7 @@ fn publish_terrain_frustum_visibility(
     if !visibility_key.admits_entity_sections {
         return;
     }
+    let configured_fade_duration = upload.configured_section_fade_duration();
     for visible in &upload.frustum_visible_sections {
         let Some(section) = upload.section_residency.get(&visible.position) else {
             continue;
@@ -2238,7 +2320,11 @@ fn publish_terrain_frustum_visibility(
                 }
             }
             Entry::Vacant(entry) => {
-                let fade = section_fade_duration(visible.position, camera);
+                let fade = section_fade_duration_with(
+                    visible.position,
+                    camera,
+                    configured_fade_duration,
+                );
                 let delay_ms =
                     (fade.as_millis() as f32 * VANILLA_SECTION_CONSUMER_VISIBILITY).round() as u64;
                 entry.insert(EntitySectionVisit::VisibleAt(

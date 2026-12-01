@@ -165,6 +165,17 @@ impl TerrainStateModel {
     pub(crate) fn needs_cell_tint(&self) -> bool {
         self.face_tinted.contains(&true) || !self.shape_tinted.is_empty()
     }
+
+    /// True when this baked model covers all six faces of a unit cube with
+    /// opaque (non-cutout, non-translucent) textures from the active pack.
+    pub(crate) fn is_opaque_full_cube(&self) -> bool {
+        self.route != 0
+            && matches!(self.render_shape, TerrainRenderShape::Cube)
+            && self
+                .face_transparency
+                .iter()
+                .all(|transparency| *transparency == TerrainTransparency::OPAQUE)
+    }
 }
 
 /// Model, tint and fluid tint of one cell.
@@ -267,6 +278,10 @@ pub struct TerrainBlockRenderTable {
     states: Box<[TerrainBlockState]>,
     unknown: TerrainBlockState,
     models: Box<[TerrainStateModel]>,
+    /// Per-state proof that the active resource pack bakes a fully opaque unit
+    /// cube for every variant of that state (covers both Vanilla and custom
+    /// content-registry blocks).
+    opaque_occluders: Box<[bool]>,
     source: TerrainTableSource,
 }
 
@@ -288,13 +303,53 @@ impl std::fmt::Debug for TerrainBlockRenderTable {
     }
 }
 
+fn state_is_opaque_occluder(
+    state: &TerrainBlockState,
+    models: &[TerrainStateModel],
+    side_table: Option<&TerrainResolvedState>,
+) -> bool {
+    if !state.solid_render
+        || state.has_no_mesh
+        || !matches!(state.material, TerrainMaterialClass::Opaque)
+    {
+        return false;
+    }
+    match state.variants {
+        TerrainStateVariants::Fixed { model_index, .. }
+        | TerrainStateVariants::BiomeTinted { model_index, .. } => models
+            .get(model_index as usize)
+            .is_some_and(TerrainStateModel::is_opaque_full_cube),
+        TerrainStateVariants::Weighted {
+            model_start,
+            choices_index,
+            ..
+        } => side_table.is_some_and(|table| {
+            let indices = table.variant_model_indices_for(model_start, choices_index);
+            !indices.is_empty()
+                && indices.iter().all(|&index| {
+                    models
+                        .get(index as usize)
+                        .is_some_and(TerrainStateModel::is_opaque_full_cube)
+                })
+        }),
+        TerrainStateVariants::Dynamic { .. } => false,
+    }
+}
+
 impl TerrainBlockRenderTable {
     pub fn from_resources(source: TerrainResourceSource) -> Self {
         let parts = source.build_table();
+        let opaque_occluders = parts
+            .states
+            .iter()
+            .map(|state| state_is_opaque_occluder(state, &parts.models, Some(&parts.side_table)))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             states: parts.states,
             unknown: parts.unknown,
             models: parts.models,
+            opaque_occluders,
             source: TerrainTableSource::Resources {
                 source: Box::new(source),
                 side_table: Box::new(parts.side_table),
@@ -326,12 +381,36 @@ impl TerrainBlockRenderTable {
             }
             flat_states.push(state);
         }
+        let opaque_occluders = flat_states
+            .iter()
+            .map(|state| state_is_opaque_occluder(state, &models, None))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             states: flat_states.into_boxed_slice(),
             unknown: TerrainBlockState::EMPTY,
             models: models.into_boxed_slice(),
+            opaque_occluders,
             source: TerrainTableSource::Fixture(atlas),
         }
+    }
+
+    /// Whether `block_state_id` is proven to render as a fully opaque unit cube
+    /// in this compiled terrain generation.
+    #[inline]
+    pub fn is_opaque_occluder(&self, block_state_id: i32) -> bool {
+        u32::try_from(block_state_id)
+            .ok()
+            .and_then(|id| self.opaque_occluders.get(id as usize).copied())
+            .unwrap_or(false)
+    }
+
+    /// Vanilla `BlockState.isSolidRender()` for both Vanilla and custom states.
+    #[inline]
+    pub fn is_solid_render(&self, block_state_id: i32) -> bool {
+        u32::try_from(block_state_id)
+            .ok()
+            .is_some_and(|id| self.state(id).solid_render)
     }
 
     /// Whether the table was resolved from the current textures and tag context.
@@ -560,4 +639,43 @@ fn has_texture_layer_overrides(
                 .any(|model_quad| overrides(&model_quad.transparency)),
             TerrainRenderShape::Cube | TerrainRenderShape::Cross { .. } => false,
         }
+}
+
+#[cfg(test)]
+mod opaque_occluder_tests {
+    use super::*;
+    use crate::terrain::fixture::TerrainCell;
+
+    #[test]
+    fn opaque_occluder_requires_opaque_full_cube_and_admits_custom_states() {
+        let atlas = TerrainTextureAtlas::unit();
+        let opaque_cube = TerrainCell::with_texture(TerrainMaterialClass::Opaque, 1);
+        let open_model = TerrainCell::with_shape(
+            TerrainMaterialClass::Opaque,
+            1,
+            TerrainRenderShape::Boxes(Arc::from(Vec::new())),
+        );
+        let mut cutout_face = TerrainCell::with_texture(TerrainMaterialClass::Opaque, 1);
+        cutout_face.face_transparency[0] = TerrainTransparency {
+            has_transparent: true,
+            has_translucent: false,
+        };
+
+        let table = TerrainBlockRenderTable::from_states(
+            vec![
+                TerrainCell::EMPTY.block_state_and_model(),
+                opaque_cube.block_state_and_model(),
+                open_model.block_state_and_model(),
+                cutout_face.block_state_and_model(),
+            ],
+            atlas,
+        );
+        assert!(!table.is_opaque_occluder(0));
+        assert!(table.is_opaque_occluder(1));
+        assert!(!table.is_opaque_occluder(2));
+        assert!(!table.is_opaque_occluder(3));
+        assert!(table.is_solid_render(2));
+        assert!(!table.is_opaque_occluder(-1));
+        assert!(!table.is_opaque_occluder(99));
+    }
 }
