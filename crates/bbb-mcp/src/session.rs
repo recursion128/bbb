@@ -64,27 +64,51 @@ impl Default for SessionLimits {
 /// The queue one session's event stream drains.
 #[derive(Debug, Default)]
 pub struct SessionEvents {
-    queue: Mutex<VecDeque<Value>>,
+    queue: Mutex<VecDeque<(Option<String>, Value)>>,
     notify: Notify,
     closed: AtomicBool,
 }
 
 impl SessionEvents {
-    /// Queues one message, dropping the oldest when the queue is full.
-    ///
-    /// Dropping the oldest is safe for what this queue carries: a resource
-    /// update notification says only *that* a resource changed, and a client
-    /// that missed one and receives a later one re-reads the same current
-    /// value. Blocking the tick's fan-out on a slow reader would not be safe.
+    /// Queues one message, coalescing repeated notifications for the same
+    /// resource URI so noisy topics cannot evict another watched resource's
+    /// pending invalidation. Falls back to dropping the oldest entry only when
+    /// distinct uncoalesced entries exceed `capacity`.
     pub fn push(&self, message: Value, capacity: usize) -> bool {
+        let uri = message
+            .pointer("/params/uri")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.push_keyed(uri.as_deref(), message, capacity)
+    }
+
+    pub fn push_for_uri(&self, uri: &str, message: Value, capacity: usize) -> bool {
+        self.push_keyed(Some(uri), message, capacity)
+    }
+
+    fn push_keyed(&self, uri: Option<&str>, message: Value, capacity: usize) -> bool {
+        if capacity == 0 {
+            return true;
+        }
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(uri) = uri {
+            if let Some((_, existing)) = queue
+                .iter_mut()
+                .find(|(key, _)| key.as_deref() == Some(uri))
+            {
+                *existing = message;
+                drop(queue);
+                self.notify.notify_one();
+                return false;
+            }
+        }
         let dropped = if queue.len() >= capacity {
             queue.pop_front();
             true
         } else {
             false
         };
-        queue.push_back(message);
+        queue.push_back((uri.map(str::to_owned), message));
         drop(queue);
         self.notify.notify_one();
         dropped
@@ -92,7 +116,7 @@ impl SessionEvents {
 
     pub fn take(&self) -> Vec<Value> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        queue.drain(..).collect()
+        queue.drain(..).map(|(_, message)| message).collect()
     }
 
     pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
@@ -538,6 +562,22 @@ impl<L: ScopeLadder> SessionRegistry<L> {
         live
     }
 
+    /// Marks every session stream closed and wakes waiting streams for server shutdown.
+    pub fn close_all(&self) {
+        let woken: Vec<Arc<SessionEvents>> = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .entries
+                .values_mut()
+                .map(|entry| {
+                    entry.stream_open = false;
+                    Arc::clone(&entry.events)
+                })
+                .collect()
+        };
+        wake_all(woken);
+    }
+
     /// Queues a message for every session subscribed to a resource. Returns how
     /// many sessions were told.
     pub fn publish(&self, uri: &str, message: &Value) -> usize {
@@ -548,7 +588,9 @@ impl<L: ScopeLadder> SessionRegistry<L> {
             let mut told = 0;
             for entry in state.entries.values() {
                 if entry.subscriptions.contains(uri) {
-                    entry.events.push(message.clone(), self.limits.event_queue);
+                    entry
+                        .events
+                        .push_for_uri(uri, message.clone(), self.limits.event_queue);
                     told += 1;
                 }
             }

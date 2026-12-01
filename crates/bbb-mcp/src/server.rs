@@ -24,7 +24,8 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpListener,
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{watch, OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
     time::timeout,
 };
 
@@ -329,13 +330,19 @@ impl AuthRateLimiter {
     }
 }
 
+#[derive(Debug, Default)]
+struct OperationStore {
+    pending: HashMap<u64, OperationRecord>,
+    completed: VecDeque<OperationRecord>,
+}
+
 pub struct McpServer<H: McpHost> {
     config: McpServerConfig<H>,
     oauth_resource: Option<Arc<OAuthResource>>,
     host: H,
     sessions: SessionRegistry<H::Scopes>,
     sse_permits: Arc<Semaphore>,
-    operations: Mutex<VecDeque<OperationRecord>>,
+    operations: Mutex<OperationStore>,
     auth_rate_limiter: Mutex<AuthRateLimiter>,
 }
 
@@ -350,7 +357,7 @@ impl<H: McpHost> McpServer<H> {
             host: host.into(),
             sessions,
             sse_permits,
-            operations: Mutex::new(VecDeque::new()),
+            operations: Mutex::new(OperationStore::default()),
             auth_rate_limiter: Mutex::new(AuthRateLimiter::default()),
         })
     }
@@ -417,8 +424,11 @@ impl<H: McpHost> McpServer<H> {
     ) {
         let fanout = self.spawn_change_fanout();
         let connections = Arc::new(Semaphore::new(self.config.max_connections));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
         loop {
+            while tasks.try_join_next().is_some() {}
             tokio::select! {
                 _ = &mut shutdown => break,
                 accepted = listener.accept() => {
@@ -437,15 +447,16 @@ impl<H: McpHost> McpServer<H> {
                         continue;
                     };
                     let server = Arc::clone(&self);
-                    tokio::spawn(async move {
+                    let shutdown_rx = shutdown_rx.clone();
+                    tasks.spawn(async move {
                         server
-                            .handle_connection_with_permit(stream, peer, Some(permit))
+                            .handle_connection_with_permit(stream, peer, Some(permit), shutdown_rx)
                             .await;
                     });
                 }
             }
         }
-        fanout.abort();
+        self.finish_shutdown(shutdown_tx, fanout, &mut tasks).await;
     }
 
     /// The same accept loop, terminating TLS before the first byte is read.
@@ -457,8 +468,11 @@ impl<H: McpHost> McpServer<H> {
     ) {
         let fanout = self.spawn_change_fanout();
         let connections = Arc::new(Semaphore::new(self.config.max_connections));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut tasks = JoinSet::new();
         tokio::pin!(shutdown);
         loop {
+            while tasks.try_join_next().is_some() {}
             tokio::select! {
                 _ = &mut shutdown => break,
                 accepted = listener.accept() => {
@@ -475,28 +489,52 @@ impl<H: McpHost> McpServer<H> {
                     };
                     let server = Arc::clone(&self);
                     let acceptor = acceptor.clone();
-                    tokio::spawn(async move {
+                    let mut shutdown_rx = shutdown_rx.clone();
+                    tasks.spawn(async move {
                         // A handshake that never completes must not hold a
                         // connection permit for as long as the peer likes.
-                        if let Ok(Ok(stream)) =
-                            timeout(server.config.transport_timeout, acceptor.accept(stream)).await
-                        {
+                        let accepted = tokio::select! {
+                            _ = wait_for_shutdown(&mut shutdown_rx) => return,
+                            accepted = timeout(server.config.transport_timeout, acceptor.accept(stream)) => accepted,
+                        };
+                        if let Ok(Ok(stream)) = accepted {
                             server
-                                .handle_connection_with_permit(stream, peer, Some(permit))
+                                .handle_connection_with_permit(stream, peer, Some(permit), shutdown_rx)
                                 .await;
                         }
                     });
                 }
             }
         }
+        self.finish_shutdown(shutdown_tx, fanout, &mut tasks).await;
+    }
+
+    async fn finish_shutdown(
+        &self,
+        shutdown_tx: watch::Sender<bool>,
+        fanout: tokio::task::JoinHandle<()>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        let _ = shutdown_tx.send(true);
+        self.sessions.close_all();
         fanout.abort();
+        let _ = fanout.await;
+        let drain_deadline = Duration::from_secs(2).min(self.config.transport_timeout);
+        let _ = timeout(drain_deadline, async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await;
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
     }
 
     pub async fn handle_connection<S>(self: Arc<Self>, stream: S, peer: SocketAddr)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
-        self.handle_connection_with_permit(stream, peer, None).await;
+        let (_tx, shutdown_rx) = watch::channel(false);
+        self.handle_connection_with_permit(stream, peer, None, shutdown_rx)
+            .await;
     }
 
     async fn handle_connection_with_permit<S>(
@@ -504,6 +542,7 @@ impl<H: McpHost> McpServer<H> {
         stream: S,
         peer: SocketAddr,
         mut connection_permit: Option<OwnedSemaphorePermit>,
+        mut shutdown: watch::Receiver<bool>,
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
@@ -511,13 +550,18 @@ impl<H: McpHost> McpServer<H> {
         let mut reader = BufReader::new(reader);
         let mut writer = writer;
         loop {
+            if *shutdown.borrow() {
+                break;
+            }
             let deadline = tokio::time::Instant::now() + self.config.transport_timeout;
-            let pending = match tokio::time::timeout_at(
-                deadline,
-                read_request_head_checked(&mut reader, &self.config.http),
-            )
-            .await
-            {
+            let head_result = tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown) => break,
+                result = tokio::time::timeout_at(
+                    deadline,
+                    read_request_head_checked(&mut reader, &self.config.http),
+                ) => result,
+            };
+            let pending = match head_result {
                 Ok(Ok(Some(pending))) => pending,
                 Ok(Ok(None)) | Err(_) => break,
                 Ok(Err(error)) => {
@@ -629,6 +673,7 @@ impl<H: McpHost> McpServer<H> {
                         &session,
                         allowed_origin.as_deref(),
                         events,
+                        shutdown,
                     )
                     .await;
                     drop(sse_permit);
@@ -1012,10 +1057,15 @@ impl<H: McpHost> McpServer<H> {
         session_id: &str,
         allowed_origin: Option<&str>,
         events: Arc<SessionEvents>,
+        mut shutdown: watch::Receiver<bool>,
     ) where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
+        if *shutdown.borrow() {
+            self.sessions.close_stream(session_id);
+            return;
+        }
         let mut headers = vec![(SESSION_HEADER.to_string(), session_id.to_string())];
         if let Some(origin) = allowed_origin {
             headers.push((
@@ -1037,6 +1087,9 @@ impl<H: McpHost> McpServer<H> {
         };
         let mut next_event_id = 1u64;
         'stream: loop {
+            if *shutdown.borrow() {
+                break;
+            }
             // Register the waiter before draining the queue and checking live/closed
             // state so neither a concurrent `push()` nor a concurrent `remove()` ->
             // `wake()` can be missed between the check and entering `select!`.
@@ -1063,6 +1116,7 @@ impl<H: McpHost> McpServer<H> {
                 break;
             }
             tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown) => break,
                 () = wait_for_peer_close(&mut reader) => break,
                 waited = timeout(self.config.keep_alive_interval, notified) => {
                     if waited.is_err() {
@@ -1234,7 +1288,10 @@ impl<H: McpHost> McpServer<H> {
                 self.record_answer(operation_id, &outcome);
                 Ok(outcome)
             }
-            Ok(Err(_)) => Err(ApplyFailure::Abandoned { operation_id }),
+            Ok(Err(_)) => {
+                self.record_abandoned(operation_id);
+                Err(ApplyFailure::Abandoned { operation_id })
+            }
             Err(_) => {
                 // The deadline belongs to the caller, not to the work: the
                 // request is already submitted and the host will apply it. So
@@ -1242,8 +1299,9 @@ impl<H: McpHost> McpServer<H> {
                 // the caller is told where to read the answer.
                 let server = Arc::clone(self);
                 tokio::spawn(async move {
-                    if let Ok(outcome) = answer.await {
-                        server.record_answer(operation_id, &outcome);
+                    match answer.await {
+                        Ok(outcome) => server.record_answer(operation_id, &outcome),
+                        Err(_) => server.record_abandoned(operation_id),
                     }
                 });
                 Err(ApplyFailure::Deadline { operation_id })
@@ -1259,10 +1317,7 @@ impl<H: McpHost> McpServer<H> {
             .operations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        while operations.len() >= self.config.max_operation_records {
-            operations.pop_front();
-        }
-        operations.push_back(record);
+        operations.pending.insert(record.operation_id, record);
     }
 
     fn record_answer(&self, operation_id: u64, outcome: &H::Outcome) {
@@ -1271,12 +1326,30 @@ impl<H: McpHost> McpServer<H> {
             .operations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(record) = operations
+        if let Some(mut record) = operations.pending.remove(&operation_id) {
+            record.outcome = Some(outcome);
+            while operations.completed.len() >= self.config.max_operation_records {
+                operations.completed.pop_front();
+            }
+            if self.config.max_operation_records > 0 {
+                operations.completed.push_back(record);
+            }
+        } else if let Some(record) = operations
+            .completed
             .iter_mut()
+            .rev()
             .find(|record| record.operation_id == operation_id)
         {
             record.outcome = Some(outcome);
         }
+    }
+
+    fn record_abandoned(&self, operation_id: u64) {
+        let mut operations = self
+            .operations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        operations.pending.remove(&operation_id);
     }
 
     /// The record of one operation, readable only by the principal that
@@ -1287,8 +1360,16 @@ impl<H: McpHost> McpServer<H> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let record = operations
-            .iter()
-            .find(|record| record.operation_id == operation_id && record.principal == principal)?;
+            .pending
+            .get(&operation_id)
+            .filter(|record| record.principal == principal)
+            .or_else(|| {
+                operations
+                    .completed
+                    .iter()
+                    .rev()
+                    .find(|record| record.operation_id == operation_id && record.principal == principal)
+            })?;
         Some(json!({
             "operationId": record.operation_id,
             "requestId": record.request_id,
@@ -1439,6 +1520,17 @@ fn new_session_id() -> String {
         .fill(&mut bytes)
         .expect("session IDs require OS randomness");
     format!("{:032x}", u128::from_be_bytes(bytes))
+}
+
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    if *shutdown.borrow() {
+        return;
+    }
+    loop {
+        if shutdown.changed().await.is_err() || *shutdown.borrow() {
+            return;
+        }
+    }
 }
 
 async fn wait_for_peer_close<R: AsyncRead + Unpin>(reader: &mut R) {

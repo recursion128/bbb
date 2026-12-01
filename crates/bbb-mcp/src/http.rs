@@ -759,6 +759,12 @@ where
         LineOutcome::TooLarge => {
             return Err(HttpError::StatusLineTooLarge(limits.max_request_line_bytes))
         }
+        LineOutcome::Eof if line.is_empty() => {
+            return Err(HttpError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed before HTTP status line",
+            )));
+        }
         LineOutcome::Eof => return Err(HttpError::MalformedStatusLine),
     }
 

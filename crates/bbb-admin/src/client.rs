@@ -217,7 +217,7 @@ impl AdminClient {
         request.push_str(&format!("{SESSION_HEADER}: {session}\r\n"));
         self.authorization(&mut request);
         request.push_str("connection: close\r\n\r\n");
-        let _ = self.send_raw(request.as_bytes(), false).await?;
+        let _ = self.send_raw(request.as_bytes(), false, true).await?;
         Ok(())
     }
 
@@ -324,6 +324,10 @@ impl AdminClient {
         body: &Value,
         session: Option<String>,
     ) -> Result<HttpResponse, ClientError> {
+        let retry_stale_keep_alive = body
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(is_idempotent_rpc_method);
         let body = body.to_string();
         let mut request = format!("POST {} HTTP/1.1\r\n", self.path);
         request.push_str(&format!("host: {}:{}\r\n", self.host, self.port));
@@ -340,35 +344,41 @@ impl AdminClient {
         request.push_str(&format!("content-length: {}\r\n\r\n", body.len()));
         request.push_str(&body);
 
-        self.send_raw(request.as_bytes(), true).await
+        self.send_raw(request.as_bytes(), true, retry_stale_keep_alive)
+            .await
     }
 
     async fn send_raw(
         &mut self,
         request_bytes: &[u8],
         keep_alive_requested: bool,
+        retry_stale_keep_alive: bool,
     ) -> Result<HttpResponse, ClientError> {
         if let Some(mut pooled) = self.connection.take() {
-            if write_request(pooled.get_mut(), request_bytes, self.configuration.timeout)
-                .await
-                .is_ok()
-            {
-                match read_response_keep_alive_timeout(
-                    &mut pooled,
-                    &answer_limits(),
-                    self.configuration.timeout,
-                )
-                .await
-                {
-                    Ok((response, server_keep_alive)) => {
-                        if keep_alive_requested && server_keep_alive && pooled.buffer().is_empty() {
-                            self.connection = Some(pooled);
+            match write_request(pooled.get_mut(), request_bytes, self.configuration.timeout).await {
+                Ok(()) => {
+                    match read_response_keep_alive_timeout(
+                        &mut pooled,
+                        &answer_limits(),
+                        self.configuration.timeout,
+                    )
+                    .await
+                    {
+                        Ok((response, server_keep_alive)) => {
+                            if keep_alive_requested
+                                && server_keep_alive
+                                && pooled.buffer().is_empty()
+                            {
+                                self.connection = Some(pooled);
+                            }
+                            return Ok(response);
                         }
-                        return Ok(response);
+                        Err(err) if retry_stale_keep_alive && is_stale_keep_alive_http(&err) => {}
+                        Err(error) => return Err(ClientError::Transport(error.to_string())),
                     }
-                    Err(err) if is_stale_keep_alive_http(&err) => {}
-                    Err(error) => return Err(ClientError::Transport(error.to_string())),
                 }
+                Err(_) if retry_stale_keep_alive => {}
+                Err(error) => return Err(error),
             }
         }
 
@@ -417,9 +427,15 @@ pub(crate) fn tls_server_name(host: &str) -> Result<ServerName<'static>, ClientE
     ServerName::try_from(bare.to_string()).map_err(|_| ClientError::Tls(host.to_string()))
 }
 
+fn is_idempotent_rpc_method(method: &str) -> bool {
+    matches!(
+        method,
+        "resources/read" | "resources/list" | "resources/templates/list" | "tools/list" | "ping"
+    )
+}
+
 fn is_stale_keep_alive_http(error: &HttpError) -> bool {
     match error {
-        HttpError::MalformedStatusLine => true,
         HttpError::Io(io_err) => matches!(
             io_err.kind(),
             io::ErrorKind::UnexpectedEof

@@ -1849,3 +1849,146 @@ async fn zero_max_operation_records_completes_without_infinite_eviction_loop() {
     assert_eq!(response.status, 200);
     assert_eq!(response.result()["isError"], false);
 }
+
+#[tokio::test]
+async fn pending_operation_record_survives_routine_read_history_eviction() {
+    let host = TestHost::new(Mode::Withhold);
+    let config = McpServerConfig {
+        max_operation_records: 2,
+        request_timeout: Duration::from_millis(30),
+        ..McpServerConfig::default()
+    };
+    let server = McpServer::new(config, host.clone());
+    let session = initialize(&server).await;
+
+    let deferred = exchange(
+        &server,
+        loopback(),
+        post(
+            &call(2, "tools/call", json!({ "name": "status" })),
+            Some(&session),
+            &[],
+        ),
+    )
+    .await;
+    let op_uri = deferred.result()["_meta"]["bbb/deferred"]["operationUri"]
+        .as_str()
+        .expect("operationUri")
+        .to_string();
+
+    // Complete 5 routine resource reads (exceeding max_operation_records = 2)
+    // while operation 1 remains pending.
+    for req_id in 3..8 {
+        let server_read = Arc::clone(&server);
+        let session_read = session.clone();
+        let read_task = tokio::spawn(async move {
+            exchange(
+                &server_read,
+                loopback(),
+                post(
+                    &call(
+                        req_id,
+                        "resources/read",
+                        json!({ "uri": "bbb://test/status" }),
+                    ),
+                    Some(&session_read),
+                    &[],
+                ),
+            )
+            .await
+        });
+        loop {
+            let next = {
+                let mut withheld = host.0.withheld.lock().expect("withheld");
+                withheld
+                    .iter()
+                    .position(|(id, _)| *id != 1)
+                    .map(|pos| withheld.remove(pos))
+            };
+            if let Some((operation_id, sender)) = next {
+                let _ = sender.send(TestOutcome {
+                    operation_id,
+                    action: "status",
+                    refused: false,
+                });
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let resp = read_task.await.expect("join");
+        assert_eq!(resp.status, 200);
+    }
+
+    let still_pending = read_record(&server, &session, 10, &op_uri).await;
+    assert_eq!(still_pending["state"], "pending");
+
+    host.answer_withheld();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let applied = read_record(&server, &session, 11, &op_uri).await;
+    assert_eq!(applied["state"], "applied");
+}
+
+#[test]
+fn session_events_coalesce_noisy_uri_without_evicting_other_watched_resource() {
+    let events = crate::SessionEvents::default();
+    let allowlist = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/resources/updated",
+        "params": { "uri": "bbb://server/allowlist" }
+    });
+    assert!(!events.push_for_uri("bbb://server/allowlist", allowlist, 4));
+    for i in 0..20 {
+        let diag = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": { "uri": "bbb://server/diagnostics", "seq": i }
+        });
+        assert!(!events.push_for_uri("bbb://server/diagnostics", diag, 4));
+    }
+    let drained = events.take();
+    assert_eq!(drained.len(), 2);
+    assert_eq!(drained[0]["params"]["uri"], "bbb://server/allowlist");
+    assert_eq!(drained[1]["params"]["uri"], "bbb://server/diagnostics");
+    assert_eq!(drained[1]["params"]["seq"], 19);
+}
+
+#[tokio::test]
+async fn shutdown_drains_open_sse_stream_before_serve_returns() {
+    let server = McpServer::new(McpServerConfig::default(), TestHost::answering());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serve_task = tokio::spawn(Arc::clone(&server).serve(listener, async move {
+        let _ = stop_rx.await;
+    }));
+
+    let session = initialize(&server).await;
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    let get_req = format!(
+        "GET /mcp HTTP/1.1\r\nhost: {address}\r\naccept: text/event-stream\r\n{SESSION_HEADER}: {session}\r\n{}: {PROTOCOL_VERSION}\r\n\r\n",
+        crate::PROTOCOL_VERSION_HEADER
+    );
+    stream.write_all(get_req.as_bytes()).await.expect("write");
+    let mut head = [0u8; 256];
+    let n = timeout(Duration::from_secs(2), stream.read(&mut head))
+        .await
+        .expect("head timeout")
+        .expect("read head");
+    assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200"));
+
+    let _ = stop_tx.send(());
+    timeout(Duration::from_secs(2), serve_task)
+        .await
+        .expect("serve must drain active SSE stream on shutdown")
+        .expect("join");
+    let mut rest = Vec::new();
+    let _ = timeout(Duration::from_secs(2), stream.read_to_end(&mut rest)).await;
+    assert!(
+        String::from_utf8_lossy(&rest).contains("0\r\n\r\n") || rest.is_empty(),
+        "SSE stream must terminate cleanly on shutdown"
+    );
+}

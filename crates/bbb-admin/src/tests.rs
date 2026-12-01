@@ -790,3 +790,104 @@ async fn initialize_tool_call_and_disconnect_reuse_one_keep_alive_connection() {
     let _ = stop_tx.send(());
     let _ = timeout(Duration::from_secs(2), serve_task).await;
 }
+
+#[tokio::test]
+async fn stale_keep_alive_retries_read_only_resource_but_never_replays_tool_call_post() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let post_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let post_counter = Arc::clone(&post_count);
+
+    let peer = tokio::spawn(async move {
+        // Conn 1: initialize + notifications/initialized, then close before responding to tools/call.
+        let (mut s1, _) = listener.accept().await.expect("accept 1");
+        let mut buf = [0u8; 4096];
+        let _ = s1.read(&mut buf).await.unwrap();
+        let init_body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "protocolVersion": bbb_mcp::PROTOCOL_VERSION }
+        })
+        .to_string();
+        let init_resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{}: sess-1\r\nconnection: keep-alive\r\ncontent-length: {}\r\n\r\n{}",
+            bbb_mcp::SESSION_HEADER,
+            init_body.len(),
+            init_body
+        );
+        s1.write_all(init_resp.as_bytes()).await.unwrap();
+        let _ = s1.read(&mut buf).await.unwrap();
+        s1.write_all(
+            b"HTTP/1.1 202 Accepted\r\nconnection: keep-alive\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        // Read tools/call on pooled socket and drop immediately without answering.
+        let n = s1.read(&mut buf).await.unwrap();
+        assert!(n > 0);
+        post_counter.fetch_add(1, Ordering::Relaxed);
+        drop(s1);
+
+        // Conn 2 (if client opens a fresh one for read_resource): answer cleanly on first, drop on second.
+        if let Ok((mut s2, _)) = listener.accept().await {
+            let _ = s2.read(&mut buf).await.unwrap();
+            let read_body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": { "contents": [{ "uri": "bbb://server/status", "text": "{}" }] }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: keep-alive\r\ncontent-length: {}\r\n\r\n{}",
+                read_body.len(),
+                read_body
+            );
+            s2.write_all(resp.as_bytes()).await.unwrap();
+            let _ = s2.read(&mut buf).await.unwrap();
+            drop(s2);
+        }
+        // Conn 3: retry of read_resource after clean EOF on pooled s2 must succeed.
+        if let Ok((mut s3, _)) = listener.accept().await {
+            let _ = s3.read(&mut buf).await.unwrap();
+            let read_body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "result": { "contents": [{ "uri": "bbb://server/status", "text": "{\"ok\":true}" }] }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
+                read_body.len(),
+                read_body
+            );
+            s3.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let mut client = AdminClient::new(ClientConfiguration {
+        endpoint: endpoint_url(address, "/mcp", false),
+        ..ClientConfiguration::default()
+    })
+    .expect("client");
+    client.connect().await.expect("connect");
+    let err = client
+        .call_tool("server.stop", serde_json::json!({}), None)
+        .await
+        .expect_err("non-idempotent tools/call must not silently replay after pooled EOF");
+    assert!(matches!(err, ClientError::Transport(_)), "{err:?}");
+    assert_eq!(post_count.load(Ordering::Relaxed), 1);
+
+    let first_read = client
+        .read_resource("bbb://server/status")
+        .await
+        .expect("first read");
+    assert_eq!(first_read["contents"][0]["text"], "{}");
+    let retried_read = client
+        .read_resource("bbb://server/status")
+        .await
+        .expect("read-only resources/read should reconnect on clean keep-alive EOF");
+    assert_eq!(retried_read["contents"][0]["text"], "{\"ok\":true}");
+    peer.await.expect("peer");
+}
