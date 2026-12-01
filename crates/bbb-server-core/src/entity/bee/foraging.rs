@@ -55,6 +55,36 @@ fn attracts(level: &LevelCtx<'_, '_>, pos: BlockPos) -> bool {
             == Some("upper"))
 }
 
+/// `BlockPos.withinManhattan` (`BlockPos.java:296-347`) in ascending Manhattan
+/// distance order without collecting or sorting the search box.
+fn within_manhattan(origin: BlockPos, range: i32) -> impl Iterator<Item = BlockPos> {
+    let max_depth = range * 3;
+    (0..=max_depth).flat_map(move |depth| {
+        let min_dx = (-range).max(-depth);
+        let max_dx = range.min(depth);
+        (min_dx..=max_dx).flat_map(move |dx| {
+            let rem_yz = depth - dx.abs();
+            let min_dy = (-range).max(-rem_yz);
+            let max_dy = range.min(rem_yz);
+            (min_dy..=max_dy).flat_map(move |dy| {
+                let dz = rem_yz - dy.abs();
+                let count = if dz > range {
+                    0
+                } else if dz == 0 {
+                    1
+                } else {
+                    2
+                };
+                (0..count).map(move |side| BlockPos {
+                    x: origin.x + dx,
+                    y: origin.y + dy,
+                    z: origin.z + if side == 0 { dz } else { -dz },
+                })
+            })
+        })
+    })
+}
+
 impl BeeRuntime {
     /// Pollination and hive goals (`Bee.java:745-773`, `Bee.java:1021-1058`,
     /// `Bee.java:1078-1248`).
@@ -195,37 +225,38 @@ impl BeeRuntime {
             if self.remaining_flower_cooldown > 0 {
                 return self.go_to_known_flower(bee, level, pos, navigation_done, idle);
             }
-            let mut flowers = Vec::new();
-            for x in -5..=5 {
-                for y in -5..=5 {
-                    for z in -5..=5 {
-                        let candidate = BlockPos {
-                            x: pos.x + x,
-                            y: pos.y + y,
-                            z: pos.z + z,
-                        };
-                        if Some(candidate) != self.failed_flower
-                            && !bbb_server_types::fluid::block_state_is_air(
-                                level.block_state(candidate),
-                            )
-                            && attracts(level, candidate)
-                        {
-                            flowers.push(candidate);
-                        }
+            // `Bee.BeePollinateGoal.findNearbyFlower` (`Bee.java:1228-1248`):
+            // scan in ascending Manhattan order and cache unreachable flowers for 600 ticks.
+            let game_time = level.game_time();
+            let mut next_unreachable = rustc_hash::FxHashMap::default();
+            let mut flower = None;
+            for candidate in within_manhattan(pos, 5) {
+                if let Some(&unreachable_until) = self.unreachable_flower_cache.get(&candidate) {
+                    if game_time < unreachable_until {
+                        next_unreachable.insert(candidate, unreachable_until);
+                        continue;
                     }
                 }
+                if Some(candidate) != self.failed_flower
+                    && !bbb_server_types::fluid::block_state_is_air(level.block_state(candidate))
+                    && attracts(level, candidate)
+                {
+                    if reachable(level, candidate) {
+                        flower = Some(candidate);
+                        break;
+                    }
+                    next_unreachable.insert(candidate, game_time + 600);
+                }
             }
-            flowers.sort_by(|a, b| {
-                distance(center(*a), position).total_cmp(&distance(center(*b), position))
-            });
-            let flower = flowers
-                .into_iter()
-                .find(|candidate| reachable(level, *candidate));
             let Some(flower) = flower else {
+                self.unreachable_flower_cache = next_unreachable;
                 self.failed_flower = None;
                 self.remaining_flower_cooldown = level.level_random().next_int(41) + 20;
                 return self.go_to_known_flower(bee, level, pos, navigation_done, idle);
             };
+            if !next_unreachable.is_empty() {
+                self.unreachable_flower_cache.extend(next_unreachable);
+            }
             bee.flower_pos = Some(flower);
             bee.ticks_without_nectar = 0;
             self.pollination_ticks = 1;

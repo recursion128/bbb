@@ -402,6 +402,7 @@ fn spawn_one_creature(startup: DatapackStartup) -> ServerWorld {
     let alive_players = vec![spawn_player.position];
     let mut tick = NaturalSpawnTickState {
         players: vec![spawn_player],
+        nearby_by_chunk: NearbyPlayersByChunk::default(),
         alive_players,
         categories: vec![VanillaEntityMobCategory::Creature],
         state: NaturalSpawnState::new(17 * 17),

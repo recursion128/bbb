@@ -52,7 +52,7 @@ pub(super) fn write_living_entity(
     entity: &Entity,
     living: &crate::entity::LivingEntityState,
     write_empty_brain: bool,
-    store: Option<&EntityStore>,
+    last_hurt_by_mob: Option<Uuid>,
     items: crate::entity::item::ItemResolver<'_>,
 ) {
     entries.extend([
@@ -126,7 +126,7 @@ pub(super) fn write_living_entity(
             value: NbtSummaryValue::Int(living.last_hurt_by_player_memory_time),
         });
     }
-    if let Some(uuid) = last_hurt_by_mob_uuid(living.last_hurt_by_mob(), store) {
+    if let Some(uuid) = last_hurt_by_mob {
         entries.push(NbtSummaryEntry {
             name: "last_hurt_by_mob".into(),
             value: uuid_int_array(uuid),
@@ -180,7 +180,7 @@ pub(super) fn write_living_entity(
     }
 }
 
-fn last_hurt_by_mob_uuid(
+pub(super) fn last_hurt_by_mob_uuid(
     reference: Option<crate::entity::LastHurtByMob>,
     store: Option<&EntityStore>,
 ) -> Option<Uuid> {
@@ -197,10 +197,10 @@ pub(super) fn write_armor_stand(
     entries: &mut Vec<NbtSummaryEntry>,
     entity: &Entity,
     data: &ArmorStandData,
-    store: Option<&EntityStore>,
+    last_hurt_by_mob: Option<Uuid>,
     items: crate::entity::item::ItemResolver<'_>,
 ) {
-    write_living_entity(entries, entity, data.living(), true, store, items);
+    write_living_entity(entries, entity, data.living(), true, last_hurt_by_mob, items);
     entries.extend([
         NbtSummaryEntry {
             name: "Invisible".into(),

@@ -152,6 +152,7 @@ pub(crate) struct BeeRuntime {
     known_flower_ticks: i32,
     hover_pos: Option<bbb_protocol::packets::Vec3d>,
     failed_flower: Option<BlockPos>,
+    unreachable_flower_cache: rustc_hash::FxHashMap<BlockPos, i64>,
 }
 
 impl BeeRuntime {
@@ -178,6 +179,7 @@ impl BeeRuntime {
             known_flower_ticks: 0,
             hover_pos: None,
             failed_flower: None,
+            unreachable_flower_cache: rustc_hash::FxHashMap::default(),
             remaining_hive_cooldown: 0,
             remaining_flower_cooldown: random.next_int(41) + 20,
         }

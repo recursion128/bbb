@@ -442,7 +442,14 @@ impl ServerWorld {
                 .chain(extra_held_pearls.iter().copied())
                 .filter(|uuid| chunk_entity_uuids.contains(uuid))
                 .collect::<BTreeSet<_>>();
+            let unloaded_any_pearl = !held.is_empty();
             self.unload_restored_ender_pearls_in_level(dimension, held);
+            if !unloaded_any_pearl {
+                let excluded = self.player_ender_pearl_save_exclusions();
+                let level = self.level_mut_by_id(dimension);
+                let epoch = crate::world::save::current_entity_chunk_epoch(level, chunk, &excluded);
+                level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+            }
             for map_id in prefetched_maps {
                 self.maps.request_load(map_id);
             }
@@ -562,6 +569,7 @@ impl ServerWorld {
                 }
                 level.chunk_lifecycle.entity_unloads.remove(&chunk);
                 level.saved_entity_chunks.remove(&chunk);
+                level.persisted_entity_chunk_epochs.remove(&chunk);
             }
             if !self.auto_save {
                 continue;

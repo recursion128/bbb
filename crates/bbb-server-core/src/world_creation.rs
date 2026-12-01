@@ -1,21 +1,20 @@
 //! The documents a save is made of when there is no save yet.
 //!
-//! `--world` can only open a directory that already holds a level, so a
-//! headless server configured entirely by its command line cannot run with
-//! persistence until some other server has made it one. Vanilla does not have
-//! that problem: `Main.createNewWorldData` (`Main.java:226-259`) builds a
-//! `PrimaryLevelData` from the properties and hands it to the storage, which
-//! writes `level.dat` on the first save.
+//! At startup (`bbb-server`'s `open_world_storage`), `--world` opens an
+//! existing save or creates one in an empty directory by writing the initial
+//! uninitialized preset save produced by [`created_preset_save`], matching
+//! `Main.createNewWorldData` (`Main.java:226-259`).
 //!
-//! This module is the same seam. It authors the two whole-file documents a new
-//! 26.1 save opens with — `level.dat` and
-//! `data/minecraft/world_gen_settings.dat` — and nothing else: the writes
-//! that publish them and the region chunks that fill them belong to
-//! [`super::world_storage`].
+//! This module authors the two whole-file documents a new 26.1 save opens
+//! with — `level.dat` and `data/minecraft/world_gen_settings.dat` — and
+//! nothing else: the writes that publish them and the region chunks that fill
+//! them belong to [`bbb_server_persistence::Java26WorldStorage`].
 //!
-//! A `level-type` save carries Vanilla's own preset dimensions verbatim. The
-//! fixture save ([`created_save`]) instead rewrites the flat stems to the
-//! fixture column and keeps the normal-preset Nether and End.
+//! A `level-type` save carries Vanilla's own preset dimensions verbatim and
+//! starts uninitialized with no region chunks, so the first load finds spawn
+//! and generates terrain around it. The fixture save ([`created_save`])
+//! instead rewrites the flat stems to the fixture column and keeps the
+//! normal-preset Nether and End.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

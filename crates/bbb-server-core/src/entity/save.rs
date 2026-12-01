@@ -218,6 +218,187 @@ pub(crate) fn write_entity_chunk_excluding(
     ))
 }
 
+#[derive(Debug, Clone)]
+struct DeferredEntityNode {
+    entity: Entity,
+    vehicle_pos: Option<Vec3d>,
+    last_hurt_by_mob_uuid: Option<Uuid>,
+    live_brain_pack: Option<crate::entity::ai::BrainPacked>,
+    passengers: Vec<DeferredEntityNode>,
+}
+
+/// Lightweight entity-chunk snapshot captured on the world tick thread so full
+/// `NamedCompound` / `NbtSummaryValue` serialization runs off-thread on
+/// `bbb-save-write`.
+#[derive(Debug, Clone)]
+pub struct DeferredEntityChunkWrite {
+    dimension: bbb_server_types::save::Java26LevelKey,
+    chunk: ChunkKey,
+    roots: Vec<DeferredEntityNode>,
+    item_publication: crate::entity::ItemPublication,
+    content_registry: std::sync::Arc<bbb_protocol::content_registry::ContentRegistry>,
+}
+
+fn entity_is_serializable(store: &EntityStore, entity: &Entity) -> bool {
+    bbb_protocol::entity_types::vanilla_entity_type_is_serializable(entity.entity_type_id())
+        || store
+            .plugins()
+            .content_registry()
+            .entity_by_id(entity.entity_type_id())
+            .is_some_and(|spec| spec.serializable)
+}
+
+fn capture_entity_node(
+    store: &EntityStore,
+    entity: &Entity,
+    vehicle_pos: Option<Vec3d>,
+    excluded: &rustc_hash::FxHashSet<Uuid>,
+) -> DeferredEntityNode {
+    let last_hurt_by_mob_uuid = entity
+        .living()
+        .and_then(|living| living::last_hurt_by_mob_uuid(living.last_hurt_by_mob(), Some(store)));
+    let live_brain_pack = match entity.data() {
+        EntityData::GeneralLiving(_) => store.live_brain_pack(entity.id()).or_else(|| {
+            store.mob_ai(entity.id())?.nautilus_brain_pack(
+                crate::entity::brain_packed(entity)?,
+                entity.tick_count(),
+            )
+        }),
+        _ => None,
+    };
+    let parent_pos = entity.position();
+    let passengers = store
+        .passengers(entity.id())
+        .iter()
+        .filter_map(|id| store.get(*id))
+        .filter(|passenger| {
+            !excluded.contains(&passenger.uuid())
+                && passenger
+                    .removal_reason()
+                    .is_none_or(|reason| reason.should_save())
+                && entity_is_serializable(store, passenger)
+        })
+        .map(|passenger| capture_entity_node(store, passenger, Some(parent_pos), excluded))
+        .collect();
+    DeferredEntityNode {
+        entity: entity.clone(),
+        vehicle_pos,
+        last_hurt_by_mob_uuid,
+        live_brain_pack,
+        passengers,
+    }
+}
+
+pub(crate) fn capture_deferred_entity_chunk(
+    store: &EntityStore,
+    dimension: bbb_server_types::save::Java26LevelKey,
+    chunk: ChunkKey,
+    excluded: &rustc_hash::FxHashSet<Uuid>,
+) -> DeferredEntityChunkWrite {
+    let mut roots = Vec::new();
+    for id in store.iter_chunk_section_ids(chunk) {
+        if store.vehicle(id).is_some() || store.external_player_count_in_tree(id) == 1 {
+            continue;
+        }
+        let Some(entity) = store.get(id) else {
+            continue;
+        };
+        if excluded.contains(&entity.uuid()) {
+            continue;
+        }
+        if entity
+            .removal_reason()
+            .is_some_and(|reason| !reason.should_save())
+        {
+            continue;
+        }
+        if !entity_is_serializable(store, entity) {
+            continue;
+        }
+        roots.push(capture_entity_node(store, entity, None, excluded));
+    }
+    DeferredEntityChunkWrite {
+        dimension,
+        chunk,
+        roots,
+        item_publication: store.item_publication(),
+        content_registry: std::sync::Arc::clone(store.plugins().content_registry()),
+    }
+}
+
+impl DeferredEntityChunkWrite {
+    /// Serializes this entity-chunk snapshot into a complete entity-region
+    /// NBT document.
+    pub fn materialize(
+        self,
+    ) -> bbb_server_types::save::SaveResult<bbb_server_persistence::Java26EntityChunkWrite> {
+        let items = self.item_publication.resolver();
+        let content_registry = if !self.content_registry.is_vanilla_only() {
+            self.content_registry.as_ref()
+        } else {
+            items.content_registry()
+        };
+        let mut records = Vec::with_capacity(self.roots.len());
+        for node in self.roots {
+            let record = materialize_entity_node(node, items, content_registry).map_err(|error| {
+                bbb_server_types::save::SaveError::InvalidNbt {
+                    path: None,
+                    detail: format!("entity chunk ({},{}): {error}", self.chunk.0, self.chunk.1),
+                }
+            })?;
+            records.push(record.into_raw());
+        }
+        Ok(bbb_server_persistence::Java26EntityChunkWrite {
+            dimension: self.dimension,
+            chunk_x: self.chunk.0,
+            chunk_z: self.chunk.1,
+            document: entity_chunk_document(self.chunk.0, self.chunk.1, records),
+        })
+    }
+}
+
+fn materialize_entity_node(
+    node: DeferredEntityNode,
+    items: crate::entity::item::ItemResolver<'_>,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<Java26EntityRecord, EntitySaveError> {
+    let mut raw = entity_record_with_env(
+        &node.entity,
+        false,
+        EntityRecordSaveEnv {
+            items,
+            content_registry,
+            last_hurt_by_mob_uuid: node.last_hurt_by_mob_uuid,
+            live_brain_pack: node.live_brain_pack,
+        },
+    )?;
+    let position = if let Some(vehicle_pos) = node.vehicle_pos {
+        let position = Vec3d {
+            x: vehicle_pos.x,
+            y: node.entity.position().y,
+            z: vehicle_pos.z,
+        };
+        if let Some(entry) = raw.iter_mut().find(|entry| entry.name == "Pos") {
+            entry.value = double_list(position);
+        }
+        position
+    } else {
+        node.entity.position()
+    };
+    let passengers = node
+        .passengers
+        .into_iter()
+        .map(|passenger| materialize_entity_node(passenger, items, content_registry))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Java26EntityRecord::new(
+        raw,
+        node.entity.data().entity_resource_id(),
+        node.entity.uuid(),
+        [position.x, position.y, position.z],
+        passengers,
+    ))
+}
+
 pub(crate) fn entity_chunk_records(
     store: &EntityStore,
     chunk: ChunkKey,
@@ -923,6 +1104,13 @@ fn set_field(
     entries.push(NbtSummaryEntry { name, value });
 }
 
+struct EntityRecordSaveEnv<'a> {
+    items: crate::entity::item::ItemResolver<'a>,
+    content_registry: &'a bbb_protocol::content_registry::ContentRegistry,
+    last_hurt_by_mob_uuid: Option<Uuid>,
+    live_brain_pack: Option<crate::entity::ai::BrainPacked>,
+}
+
 ///
 /// `store` is the level's entity lookup, which only a record built outside a
 /// live level can do without: a `lastHurtByMob` reference to a stored entity
@@ -940,6 +1128,41 @@ fn entity_record(
         .map(|store| store.plugins().content_registry().as_ref())
         .filter(|registry| !registry.is_vanilla_only())
         .unwrap_or_else(|| items.content_registry());
+    let last_hurt_by_mob_uuid = entity
+        .living()
+        .and_then(|living| living::last_hurt_by_mob_uuid(living.last_hurt_by_mob(), store));
+    let live_brain_pack = match entity.data() {
+        EntityData::GeneralLiving(_) => store.and_then(|store| {
+            store.live_brain_pack(entity.id()).or_else(|| {
+                store.mob_ai(entity.id())?.nautilus_brain_pack(
+                    crate::entity::brain_packed(entity)?,
+                    entity.tick_count(),
+                )
+            })
+        }),
+        _ => None,
+    };
+    entity_record_with_env(
+        entity,
+        command_root,
+        EntityRecordSaveEnv {
+            items,
+            content_registry,
+            last_hurt_by_mob_uuid,
+            live_brain_pack,
+        },
+    )
+}
+
+fn entity_record_with_env(
+    entity: &Entity,
+    command_root: bool,
+    env: EntityRecordSaveEnv<'_>,
+) -> Result<Vec<NbtSummaryEntry>, EntitySaveError> {
+    let items = env.items;
+    let content_registry = env.content_registry;
+    let last_hurt_by_mob_uuid = env.last_hurt_by_mob_uuid;
+    let live_brain_pack = env.live_brain_pack;
     let resource_id = vanilla_entity_type(entity.entity_type_id())
         .map(|entry| entry.resource_id)
         .or_else(|| entity.plugin_mob().map(|plugin| plugin.resource_id))
@@ -1082,9 +1305,18 @@ fn entity_record(
             write_item_frame(&mut entries, data, items)
         }
         EntityData::LeashKnot(_) => {}
-        EntityData::ArmorStand(data) => write_armor_stand(&mut entries, entity, data, store, items),
+        EntityData::ArmorStand(data) => {
+            write_armor_stand(&mut entries, entity, data, last_hurt_by_mob_uuid, items)
+        }
         EntityData::GeneralLiving(data) => {
-            write_living_entity(&mut entries, entity, data.living(), false, store, items);
+            write_living_entity(
+                &mut entries,
+                entity,
+                data.living(),
+                false,
+                last_hurt_by_mob_uuid,
+                items,
+            );
             if let Some(mob) = data.mob_retained() {
                 crate::entity::leash::write_leash_data(&mut entries, mob.leash.as_ref())?;
                 if mob.home_radius != -1 {
@@ -1183,19 +1415,7 @@ fn entity_record(
                 data,
                 items,
             );
-            data.write_variant_save(
-                &mut entries,
-                entity,
-                store.and_then(|store| {
-                    store.live_brain_pack(entity.id()).or_else(|| {
-                        store.mob_ai(entity.id())?.nautilus_brain_pack(
-                            crate::entity::brain_packed(entity)?,
-                            entity.tick_count(),
-                        )
-                    })
-                }),
-                items,
-            )?;
+            data.write_variant_save(&mut entries, entity, live_brain_pack, items)?;
             entries.extend(data.opaque_fields().iter().cloned());
             crate::entity::mannequin::write_pose(entity, &mut entries);
         }

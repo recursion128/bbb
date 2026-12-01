@@ -17,7 +17,8 @@ use std::thread::JoinHandle;
 
 use bbb_server_core::admin::PersistedSettings;
 use bbb_server_core::world::{
-    materialize_deferred_chunks, DeferredChunkWrite, DetachedUnloadBatch, SaveTrigger, ServerWorld,
+    materialize_deferred_chunks, materialize_deferred_entity_chunks, DeferredChunkWrite,
+    DeferredEntityChunkWrite, DetachedUnloadBatch, SaveTrigger, ServerWorld,
 };
 use bbb_server_persistence::world_storage::Java26RuntimeColumn;
 use bbb_server_persistence::{
@@ -38,6 +39,7 @@ enum SaveJobPayload {
     World {
         request: Box<Java26SaveRequest>,
         deferred_chunks: Vec<DeferredChunkWrite>,
+        deferred_entities: Vec<DeferredEntityChunkWrite>,
         unload_batch: Option<DetachedUnloadBatch>,
     },
     Players(Java26PlayerSaveRequest),
@@ -190,17 +192,30 @@ impl SaveIo {
                             SaveJobPayload::World {
                                 request,
                                 deferred_chunks,
+                                deferred_entities,
                                 ..
                             } => {
                                 let deferred = std::mem::take(deferred_chunks);
-                                if deferred.is_empty() {
+                                let deferred_entities = std::mem::take(deferred_entities);
+                                let materialized = if deferred.is_empty() {
                                     Ok(())
                                 } else {
                                     materialize_deferred_chunks(deferred).map(|chunks| {
                                         request.chunk_writes = chunks;
                                     })
                                 }
-                                .and_then(|()| match job.trigger {
+                                .and_then(|()| {
+                                    if deferred_entities.is_empty() {
+                                        Ok(())
+                                    } else {
+                                        materialize_deferred_entity_chunks(deferred_entities).map(
+                                            |entities| {
+                                                request.entity_writes = entities;
+                                            },
+                                        )
+                                    }
+                                });
+                                materialized.and_then(|()| match job.trigger {
                                     SaveTrigger::ChunkUnload => {
                                         storage.save_runtime_unloads(candidate, request)
                                     }
@@ -558,13 +573,14 @@ impl SaveIo {
             column_budget,
             can_submit,
         ) {
-            Ok(Some((request, deferred_chunks))) => {
+            Ok(Some((request, deferred_chunks, deferred_entities))) => {
                 let departed_epochs = world.unpersisted_departed_player_epochs();
                 let _ = self.submit_save_job(
                     world,
                     SaveJobPayload::World {
                         request: Box::new(request),
                         deferred_chunks,
+                        deferred_entities,
                         unload_batch: None,
                     },
                     departed_epochs,
@@ -642,6 +658,7 @@ impl SaveIo {
                     SaveJobPayload::World {
                         request: Box::new(request),
                         deferred_chunks: Vec::new(),
+                        deferred_entities: Vec::new(),
                         unload_batch: None,
                     },
                     departed_epochs,
@@ -697,44 +714,46 @@ impl SaveIo {
             return Ok(());
         }
         let departed_epochs = world.unpersisted_departed_player_epochs();
-        let (request, deferred_chunks) = if matches!(trigger, SaveTrigger::PlayerAutosave) {
-            match world.player_autosave_request(
-                last_played,
-                region_timestamp,
-                RegionCompression::Zlib,
-            ) {
-                Ok(request) => (request, Vec::new()),
-                Err(error) => {
-                    tracing::error!(
-                        event = "world.save_request_failed",
-                        trigger = trigger.as_str(),
-                        %error,
-                    );
-                    return Err(error);
+        let (request, deferred_chunks, deferred_entities) =
+            if matches!(trigger, SaveTrigger::PlayerAutosave) {
+                match world.player_autosave_request(
+                    last_played,
+                    region_timestamp,
+                    RegionCompression::Zlib,
+                ) {
+                    Ok(request) => (request, Vec::new(), Vec::new()),
+                    Err(error) => {
+                        tracing::error!(
+                            event = "world.save_request_failed",
+                            trigger = trigger.as_str(),
+                            %error,
+                        );
+                        return Err(error);
+                    }
                 }
-            }
-        } else {
-            match world.save_request_deferred(
-                last_played,
-                region_timestamp,
-                RegionCompression::Zlib,
-            ) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    tracing::error!(
-                        event = "world.save_request_failed",
-                        trigger = trigger.as_str(),
-                        %error,
-                    );
-                    return Err(error);
+            } else {
+                match world.save_request_deferred(
+                    last_played,
+                    region_timestamp,
+                    RegionCompression::Zlib,
+                ) {
+                    Ok(triple) => triple,
+                    Err(error) => {
+                        tracing::error!(
+                            event = "world.save_request_failed",
+                            trigger = trigger.as_str(),
+                            %error,
+                        );
+                        return Err(error);
+                    }
                 }
-            }
-        };
+            };
         self.submit_save_job(
             world,
             SaveJobPayload::World {
                 request: Box::new(request),
                 deferred_chunks,
+                deferred_entities,
                 unload_batch: None,
             },
             departed_epochs,
@@ -753,14 +772,14 @@ impl SaveIo {
         self.complete_reads(world);
         let in_flight = self.in_flight_read_chunks();
         let region_timestamp = region_timestamp();
-        let (request, deferred_chunks, batch) = match world
+        let (request, deferred_chunks, deferred_entities, batch) = match world
             .runtime_unload_save_request_batch_deferred(
                 region_timestamp,
                 RegionCompression::Zlib,
                 batch_limit,
                 &in_flight,
             ) {
-            Ok(Some(triple)) => triple,
+            Ok(Some(quad)) => quad,
             Ok(None) => return,
             Err(error) => {
                 tracing::error!(
@@ -776,6 +795,7 @@ impl SaveIo {
             SaveJobPayload::World {
                 request: Box::new(request),
                 deferred_chunks,
+                deferred_entities,
                 unload_batch: Some(batch),
             },
             Vec::new(),

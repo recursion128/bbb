@@ -52,9 +52,10 @@ struct Mix {
 }
 
 impl PotionBrewing {
-    /// `MinecraftServer.potionBrewing` (`:1824-1825`) over
-    /// `PotionBrewing.bootstrap` (`PotionBrewing.java:129-133`), resolved from
-    /// the generated item and potion catalogs at compile time.
+    /// `MinecraftServer.potionBrewing` (`MinecraftServer.java:2200-2202`,
+    /// forwarded by `ServerLevel.potionBrewing` at `ServerLevel.java:1824-1826`)
+    /// over `PotionBrewing.bootstrap` (`PotionBrewing.java:129-133`), resolved
+    /// from the generated item and potion catalogs at compile time.
     #[must_use]
     pub const fn vanilla() -> &'static Self {
         &VANILLA

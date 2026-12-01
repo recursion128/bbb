@@ -105,7 +105,10 @@ mod raids;
 pub(crate) mod registry_runtime;
 mod restore;
 mod save;
-pub use self::save::{materialize_deferred_chunks, DeferredChunkWrite, DetachedUnloadBatch};
+pub use self::save::{
+    materialize_deferred_chunks, materialize_deferred_entity_chunks, DeferredChunkWrite,
+    DeferredEntityChunkWrite, DetachedUnloadBatch,
+};
 mod scheduled_events;
 mod score_criteria;
 pub(crate) mod scoreboard;
@@ -539,6 +542,8 @@ pub(in crate::world) struct WorldCold {
     /// moves the value into the session.
     pub(super) restored_warden_trackers: BTreeMap<Uuid, crate::entity::WardenSpawnTracker>,
     pub(super) autosave_staging: Option<save::AutosaveStaging>,
+    pub(super) pending_entity_write_epochs:
+        BTreeMap<(Java26LevelKey, crate::chunk_sender::ChunkKey), save::PersistedEntityChunkEpoch>,
     pub(super) tick_started: Option<std::time::Instant>,
     #[cfg(test)]
     pub(super) publication: Arc<WorldSnapshot>,
@@ -1025,6 +1030,7 @@ impl ServerWorld {
                 runtime_hooks: None,
                 restored_warden_trackers: BTreeMap::new(),
                 autosave_staging: None,
+                pending_entity_write_epochs: BTreeMap::new(),
                 tick_started: None,
                 #[cfg(test)]
                 publication: Arc::new(WorldSnapshot {

@@ -95,11 +95,11 @@ pub const FROG_FOOD_TAG: &str = "minecraft:frog_food";
 /// The memory slots `Frog.BRAIN_PROVIDER` registers.
 ///
 /// Vanilla reaches them through the five sensors' `requires()` and the
-/// `FrogAi` packages' `getRequiredMemories()` (`Frog`,
-/// `FrogAi`). `AnimalMakeLove` is the one frog package still
-/// unwired, so `BREED_TARGET` is registered and left empty; the world's
-/// `brain_debug::FROG_MEMORY_MODULES` names the same set and a test pins the
-/// two equal.
+/// `FrogAi` packages' `getRequiredMemories()` (`Frog`, `FrogAi`). The idle
+/// activity registers `animal_make_love` (`FrogAi.java:85`), which writes both
+/// partners' `BreedTarget` memories before breeding sets `IsPregnant`
+/// (`Frog.java:259`); the world's `brain_debug::FROG_MEMORY_MODULES` names the
+/// same set and a test pins the two equal.
 pub(crate) const FROG_MEMORY_MODULES: &[MemoryModuleType] = &[
     MemoryModuleType::NearestLivingEntities,
     MemoryModuleType::NearestVisibleLivingEntities,

@@ -7,7 +7,8 @@
 //! tick scheduled meanwhile in its container, so it runs no earlier than the
 //! next game tick even when it is due now.
 
-use std::collections::VecDeque;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, VecDeque};
 
 use bbb_protocol::packets::BlockPos;
 use rustc_hash::FxHashSet;
@@ -109,6 +110,46 @@ pub enum ScheduleOutcome {
     ChunkNotLoaded,
 }
 
+struct ChunkTickHead<T: LevelTickType> {
+    chunk: ChunkKey,
+    tick: ScheduledTick<T>,
+}
+
+impl<T: LevelTickType> ChunkTickHead<T> {
+    fn sort_key(&self) -> (i64, bbb_server_types::chunk_ticks::TickPriority, i64, i32, i32, i32) {
+        (
+            self.tick.trigger_tick,
+            self.tick.priority,
+            self.tick.sub_tick_order,
+            self.tick.pos.x,
+            self.tick.pos.z,
+            self.tick.pos.y,
+        )
+    }
+}
+
+impl<T: LevelTickType> PartialEq for ChunkTickHead<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.sort_key() == other.sort_key() && self.chunk == other.chunk
+    }
+}
+
+impl<T: LevelTickType> Eq for ChunkTickHead<T> {}
+
+impl<T: LevelTickType> PartialOrd for ChunkTickHead<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T: LevelTickType> Ord for ChunkTickHead<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.sort_key()
+            .cmp(&other.sort_key())
+            .then_with(|| self.chunk.cmp(&other.chunk))
+    }
+}
+
 #[derive(Debug)]
 pub struct LevelTicks<T: LevelTickType> {
     handling_tick: bool,
@@ -117,7 +158,6 @@ pub struct LevelTicks<T: LevelTickType> {
     to_run_keys: FxHashSet<UniqueTickKey<T>>,
     /// Run this tick; `/clone` from a command block copies these too.
     already_run: Vec<ScheduledTick<T>>,
-    due_scratch: Vec<(ChunkKey, ScheduledTick<T>)>,
 }
 
 impl<T: LevelTickType> LevelTicks<T> {
@@ -127,7 +167,6 @@ impl<T: LevelTickType> LevelTicks<T> {
             to_run: VecDeque::new(),
             to_run_keys: FxHashSet::default(),
             already_run: Vec::new(),
-            due_scratch: Vec::new(),
         }
     }
 
@@ -153,45 +192,44 @@ impl<T: LevelTickType> LevelTicks<T> {
     ) {
         chunks.set_tick_game_time(now);
         self.handling_tick = true;
-        self.due_scratch.clear();
-        let due_now = |container: &ChunkTicks<T>| {
-            container
-                .peek()
-                .is_some_and(|head| head.trigger_tick <= now)
-        };
+        if max_ticks == 0 || ticking.is_empty() {
+            return;
+        }
+        // Bounded k-way merge across chunk container heads (`LevelTicks.java:93-119,126-180`):
+        // pops at most `max_ticks` entries and leaves excess due ticks in their containers.
+        let mut heads = BinaryHeap::new();
+        let mut seen = FxHashSet::default();
         for &chunk in ticking {
+            if !seen.insert(chunk) {
+                continue;
+            }
+            if let Some(head) = chunks
+                .tick_container::<T>(chunk)
+                .and_then(ChunkTicks::peek)
+                .filter(|head| head.trigger_tick <= now)
+            {
+                heads.push(Reverse(ChunkTickHead { chunk, tick: *head }));
+            }
+        }
+        while self.to_run.len() < max_ticks {
+            let Some(Reverse(ChunkTickHead { chunk, .. })) = heads.pop() else {
+                break;
+            };
             let Some(container) = chunks.tick_container_mut::<T>(chunk) else {
                 continue;
             };
-            while due_now(container) {
-                self.due_scratch
-                    .push((chunk, container.poll().expect("the head was due")));
+            let Some(tick) = container.poll() else {
+                continue;
+            };
+            self.to_run_keys.insert(tick.unique_key());
+            self.to_run.push_back(tick);
+            if let Some(next_head) = container.peek().filter(|head| head.trigger_tick <= now) {
+                heads.push(Reverse(ChunkTickHead {
+                    chunk,
+                    tick: *next_head,
+                }));
             }
         }
-        if self.due_scratch.is_empty() {
-            return;
-        }
-        self.due_scratch.sort_unstable_by_key(|(_, tick)| {
-            (
-                tick.trigger_tick,
-                tick.priority,
-                tick.sub_tick_order,
-                tick.pos.x,
-                tick.pos.z,
-                tick.pos.y,
-            )
-        });
-        if self.due_scratch.len() > max_ticks {
-            for (chunk, tick) in self.due_scratch.drain(max_ticks..) {
-                if let Some(container) = chunks.tick_container_mut::<T>(chunk) {
-                    container.schedule(tick);
-                }
-            }
-        }
-        self.to_run_keys
-            .extend(self.due_scratch.iter().map(|(_, tick)| tick.unique_key()));
-        self.to_run
-            .extend(self.due_scratch.drain(..).map(|(_, tick)| tick));
     }
 
     pub fn next_collected_tick(&mut self) -> Option<ScheduledTick<T>> {

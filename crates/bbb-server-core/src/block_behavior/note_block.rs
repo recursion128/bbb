@@ -1,28 +1,18 @@
 //! `NoteBlock` (`net/minecraft/world/level/block/NoteBlock.java`).
 //!
-//! The block-event template for this slice, and the first block in this crate
-//! that *produces* one. [`crate::block_events`] already carries the queue, the
-//! de-duplication and the drain loop; until now nothing called
-//! `Level.blockEvent` (`ServerLevel.java`), so the whole mechanism
-//! was dead. A note block is the one 26.1 producer in
-//! `net/minecraft/world/level/block/` that needs no block entity: pistons,
-//! chests, bells and spawners all read one from `triggerEvent`.
+//! Plays notes and queues block events without needing a block entity.
 //!
-//! # The two producers, and why only one is here
+//! # Entry points
 //!
-//! `NoteBlock` enqueues from exactly two places, both through `playNote`
-//! (`NoteBlock.java`):
+//! All three `NoteBlock` callers route through `playNote` (`NoteBlock.java:101-106`):
 //!
-//! * `useWithoutItem` (`:124-133`) — a right click, which is what this server
-//!   wires up.
-//! * `neighborChanged` (`:88-99`) — a redstone edge, read off
-//!   `level.hasNeighborSignal(pos)` (`:91`). It enqueues only on the rising
-//!   edge and stores both edges in `BlockStateProperties.POWERED`.
-//!
-//! `attack` (`:136-141`) is a third caller of `playNote`, reached from the left
-//! click that starts a break. It is not wired either: this crate's break path
-//! has no `BlockState.attack` leg, and adding one is a separate seam from the
-//! use path the differential drives.
+//! * `useWithoutItem` (`:124-133`) — right click cycles `note`, plays the note,
+//!   and awards `minecraft:tune_noteblock`.
+//! * `attack` (`:136-141`) — left-click mining entry (`world/block_destroy.rs` ->
+//!   `player_break.rs` -> `world/block_destroy/overrides.rs`) plays the note and
+//!   awards `minecraft:play_noteblock`.
+//! * `neighborChanged` (`:88-99`) — rising redstone edge from
+//!   `level.hasNeighborSignal(pos)` (`:91`) plays the note and updates `powered`.
 //!
 //! # What `triggerEvent` owns, and what it does not
 //!
@@ -274,7 +264,8 @@ fn play_note(
     }
 }
 
-/// `NoteBlock.attack` (`NoteBlock.java`) without its stat award.
+/// `NoteBlock.attack` (`NoteBlock.java:136-141`); `world/block_destroy/overrides.rs`
+/// awards `minecraft:play_noteblock` for the caller.
 pub(super) fn attack(
     level: &mut LevelCtx<'_, '_>,
     pos: BlockPos,

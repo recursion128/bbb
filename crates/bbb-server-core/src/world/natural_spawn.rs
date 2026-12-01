@@ -112,9 +112,25 @@ impl SpawnPlayer {
     }
 }
 
+/// `LocalMobCapCalculator.playersNearChunk` (`LocalMobCapCalculator.java:15,23-25`):
+/// caches the nearby-player list per chunk for one spawn tick.
+#[derive(Clone, Default)]
+struct NearbyPlayersByChunk {
+    by_chunk: rustc_hash::FxHashMap<(i32, i32), Vec<Uuid>>,
+}
+
+impl NearbyPlayersByChunk {
+    fn get_or_compute(&mut self, players: &[SpawnPlayer], chunk_x: i32, chunk_z: i32) -> &[Uuid] {
+        self.by_chunk
+            .entry((chunk_x, chunk_z))
+            .or_insert_with(|| player_ids_close_to_chunk(players, chunk_x, chunk_z))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct NaturalSpawnTickState {
     players: Vec<SpawnPlayer>,
+    nearby_by_chunk: NearbyPlayersByChunk,
     alive_players: Vec<Vec3d>,
     categories: Vec<VanillaEntityMobCategory>,
     state: NaturalSpawnState,
@@ -216,7 +232,7 @@ impl ServerWorld {
         let catalog = self.cold.mob_spawns.as_deref()?;
         let level = self.level_by_id(dimension);
         let mut state = NaturalSpawnState::new(spawnable_chunk_count);
-        let mut nearby = Vec::new();
+        let mut nearby_by_chunk = NearbyPlayersByChunk::default();
         for entity in level.entities.bodies() {
             let facts = natural_spawn_existing_facts(&level.entities, entity)?;
             if facts.category == VanillaEntityMobCategory::Misc
@@ -232,11 +248,11 @@ impl ServerWorld {
             {
                 continue;
             }
-            if !players.is_empty() {
-                fill_player_ids_close_to_chunk(&players, chunk_x, chunk_z, &mut nearby);
+            let nearby: &[Uuid] = if players.is_empty() {
+                &[]
             } else {
-                nearby.clear();
-            }
+                nearby_by_chunk.get_or_compute(&players, chunk_x, chunk_z)
+            };
             let cost_charge = match biome_spawn_cost(
                 catalog,
                 &self.registries,
@@ -255,7 +271,7 @@ impl ServerWorld {
                 persistence_required: facts.persistence_required,
                 requires_custom_persistence: facts.requires_custom_persistence,
                 cost_charge,
-                nearby_players: &nearby,
+                nearby_players: nearby,
             });
         }
         let categories = state.filtered_spawning_categories(
@@ -290,6 +306,7 @@ impl ServerWorld {
             };
         Some(NaturalSpawnTickState {
             players,
+            nearby_by_chunk,
             alive_players,
             categories,
             state,
@@ -332,13 +349,16 @@ impl ServerWorld {
         if tick.categories.is_empty() {
             return;
         }
-        let nearby = player_ids_close_to_chunk(&tick.players, chunk.0, chunk.1);
-        let categories: Vec<_> = tick
-            .categories
-            .iter()
-            .copied()
-            .filter(|category| tick.state.can_spawn_for_category_local(*category, &nearby))
-            .collect();
+        let categories: Vec<_> = {
+            let nearby = tick
+                .nearby_by_chunk
+                .get_or_compute(&tick.players, chunk.0, chunk.1);
+            tick.categories
+                .iter()
+                .copied()
+                .filter(|category| tick.state.can_spawn_for_category_local(*category, nearby))
+                .collect()
+        };
         if categories.is_empty() {
             return;
         }
@@ -431,6 +451,7 @@ impl ServerWorld {
                 entities,
                 catalog,
                 state: &mut tick.state,
+                nearby_by_chunk: &mut tick.nearby_by_chunk,
                 start_chunk: chunk,
                 default_spawn,
                 fatal: false,
@@ -497,6 +518,7 @@ struct NaturalSpawner<'a> {
     entities: &'a mut EntityStore,
     catalog: &'a DatapackMobSpawnCatalog,
     state: &'a mut NaturalSpawnState,
+    nearby_by_chunk: &'a mut NearbyPlayersByChunk,
     start_chunk: (i32, i32),
     default_spawn: (LevelId, Vec3d),
     fatal: bool,
@@ -849,12 +871,12 @@ impl NaturalSpawner<'_> {
             self.fatal = true;
             return None;
         };
-        let nearby = player_ids_close_to_chunk(
+        let nearby = self.nearby_by_chunk.get_or_compute(
             self.environment.players,
             position.x.div_euclid(16),
             position.z.div_euclid(16),
         );
-        self.state.after_spawn(category, position, cost, &nearby);
+        self.state.after_spawn(category, position, cost, nearby);
         Some(published)
     }
 }

@@ -229,6 +229,14 @@ impl ServerWorld {
                 restore_entity_events.is_empty(),
                 "restoring entities before sessions exist cannot publish packets"
             );
+            let empty_exclusions = rustc_hash::FxHashSet::default();
+            let level = world.level_mut_by_id(&dimension);
+            let saved_chunks: Vec<_> = level.saved_entity_chunks.iter().copied().collect();
+            for chunk in saved_chunks {
+                let epoch =
+                    super::save::current_entity_chunk_epoch(level, chunk, &empty_exclusions);
+                level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+            }
         }
         // MinecraftServer.java:437-455: an uninitialized level picks its spawn once
         // and places the starter bonus chest when `bonus_chest` is enabled.

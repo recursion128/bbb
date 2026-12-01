@@ -13,6 +13,7 @@ pub enum FallResettingContext {
 }
 
 // ClipContext.java:60-82,96-100.
+#[cfg(test)]
 pub fn fall_resetting_clip_with(
     from: Vec3d,
     to: Vec3d,

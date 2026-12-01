@@ -237,7 +237,7 @@ impl DecoratedPotBlockEntity {
     }
 }
 
-fn item_resource_id<'a>(item_id: i32, content_registry: &'a ContentRegistry) -> Option<&'a str> {
+fn item_resource_id(item_id: i32, content_registry: &ContentRegistry) -> Option<&str> {
     vanilla_item_type(item_id)
         .map(|entry| entry.resource_id)
         .or_else(|| {

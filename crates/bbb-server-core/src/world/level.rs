@@ -60,6 +60,10 @@ pub(super) struct ServerLevel {
     /// The chunks the save already holds an entity-region document for, for the
     /// same reason.
     pub(super) saved_entity_chunks: BTreeSet<ChunkKey>,
+    /// Last persisted entity-chunk dirty epoch and ender-pearl exclusion state
+    /// per chunk, used by autosaves to skip unchanged entity chunks.
+    pub(super) persisted_entity_chunk_epochs:
+        std::collections::BTreeMap<ChunkKey, super::save::PersistedEntityChunkEpoch>,
     /// The run state of `ServerLevel.blockTicks`; the pending ticks live in
     /// the chunks that [`ChunkStore::register_ticks`] registered.
     pub(super) block_ticks: LevelTicks<BlockTickType>,
@@ -142,6 +146,7 @@ impl ServerLevel {
 
     /// An unloaded level for one stem; saved tickets, tracking views and block
     /// access load columns (`MinecraftServer.java:430-432`, `:467-469`, `:543-553`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         dimension: Java26LevelKey,
         source: ServerLevelSource,
@@ -199,6 +204,7 @@ impl ServerLevel {
             saved_chunks: BTreeSet::new(),
             saved_tick_chunks: BTreeSet::new(),
             saved_entity_chunks: BTreeSet::new(),
+            persisted_entity_chunk_epochs: std::collections::BTreeMap::new(),
             block_ticks: LevelTicks::new(),
             fluid_ticks: LevelTicks::new(),
             block_events: BlockEventQueue::new(),

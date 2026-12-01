@@ -680,7 +680,7 @@ fn deferred_chunk_save_preserves_registered_custom_mod_block() {
             .unwrap();
     }
 
-    let (_, deferred) = world
+    let (_, deferred, _) = world
         .save_request_deferred(1, 1, RegionCompression::Zlib)
         .unwrap();
     assert_eq!(
@@ -876,4 +876,72 @@ fn restoring_dummy_block_entities_promotes_live_objects_and_drops_stale_markers(
         ]),
         "re-saved chunk emits real block entity ids and no DUMMY entries"
     );
+}
+
+#[test]
+fn amortized_autosave_budgets_and_skips_unchanged_entity_chunks() {
+    use bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_MARKER_ID;
+    use bbb_protocol::packets::Vec3d;
+
+    let overworld = Java26BuiltinDimension::Overworld;
+    let mut world = ServerWorld::new(ServerWorldConfig::default()).unwrap();
+    let entity_chunks = [(0, 0), (1, 0), (2, 0), (3, 0)];
+    let mut ids = Vec::new();
+    {
+        let level = world.level_mut(overworld);
+        for &(cx, cz) in &entity_chunks {
+            let id = level.entities.spawn(
+                VANILLA_ENTITY_TYPE_MARKER_ID,
+                Vec3d {
+                    x: f64::from(cx * 16) + 4.5,
+                    y: 64.0,
+                    z: f64::from(cz * 16) + 4.5,
+                },
+                crate::entity::EntityData::Marker(crate::entity::marker::MarkerData::default()),
+            );
+            ids.push(id);
+        }
+    }
+
+    world.begin_autosave_snapshot().unwrap();
+    // Budget 2 snapshots the first 2 entity chunks without finalizing yet.
+    assert!(world
+        .step_autosave_snapshot_deferred(100, 10, RegionCompression::Zlib, 2, true)
+        .unwrap()
+        .is_none());
+    let (mut request, deferred_chunks, deferred_entities) = world
+        .step_autosave_snapshot_deferred(101, 11, RegionCompression::Zlib, 2, true)
+        .unwrap()
+        .expect("second step completes all 4 entity chunks");
+    assert!(request.entity_writes.is_empty());
+    assert_eq!(deferred_entities.len(), 4);
+    request.chunk_writes = materialize_deferred_chunks(deferred_chunks).unwrap();
+    request.entity_writes = materialize_deferred_entity_chunks(deferred_entities).unwrap();
+    let written: BTreeSet<_> = request
+        .entity_writes
+        .iter()
+        .map(|w| (w.chunk_x, w.chunk_z))
+        .collect();
+    assert_eq!(written, BTreeSet::from(entity_chunks));
+    world.acknowledge_detached_save(&request);
+
+    // Mutate only chunk (1, 0); the next autosave skips the 3 unchanged chunks.
+    world
+        .level_mut(overworld)
+        .entities
+        .get_mut(ids[1])
+        .unwrap()
+        .set_custom_name(Some(bbb_protocol::RichTextComponent::plain("mutated")));
+    world.begin_autosave_snapshot().unwrap();
+    let (mut next_req, _, next_deferred_entities) = world
+        .step_autosave_snapshot_deferred(102, 12, RegionCompression::Zlib, 2, true)
+        .unwrap()
+        .expect("only 1 dirty entity chunk fits in a single step");
+    next_req.entity_writes = materialize_deferred_entity_chunks(next_deferred_entities).unwrap();
+    let next_written: BTreeSet<_> = next_req
+        .entity_writes
+        .iter()
+        .map(|w| (w.chunk_x, w.chunk_z))
+        .collect();
+    assert_eq!(next_written, BTreeSet::from([(1, 0)]));
 }

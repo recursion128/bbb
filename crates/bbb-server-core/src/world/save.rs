@@ -23,6 +23,7 @@ use super::{LevelId, ServerLevel, ServerWorld};
 use crate::block_entity::saved_record_with_resolver;
 use crate::chunk::WholeRewriteIntent;
 use crate::chunk_sender::ChunkKey;
+pub use crate::entity::save::DeferredEntityChunkWrite;
 use crate::registry_sync::SynchronizedRegistries;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +155,76 @@ pub fn materialize_deferred_chunks(
         .collect()
 }
 
+pub type DeferredSaveSnapshot = (
+    Java26SaveRequest,
+    Vec<DeferredChunkWrite>,
+    Vec<DeferredEntityChunkWrite>,
+);
+
+pub type DeferredUnloadBatchSnapshot = (
+    Java26SaveRequest,
+    Vec<DeferredChunkWrite>,
+    Vec<DeferredEntityChunkWrite>,
+    DetachedUnloadBatch,
+);
+
+/// Materializes deferred entity-chunk snapshots into entity-region NBT
+/// documents, fanning out across rayon when a batch contains multiple chunks.
+pub fn materialize_deferred_entity_chunks(
+    chunks: Vec<DeferredEntityChunkWrite>,
+) -> SaveResult<Vec<Java26EntityChunkWrite>> {
+    if chunks.len() <= 1 {
+        return chunks
+            .into_iter()
+            .map(DeferredEntityChunkWrite::materialize)
+            .collect();
+    }
+    chunks
+        .into_par_iter()
+        .map(DeferredEntityChunkWrite::materialize)
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PersistedEntityChunkEpoch {
+    pub(super) dirty_epoch: u64,
+    pub(super) was_empty: bool,
+    pub(super) excluded_ender_pearls: Vec<uuid::Uuid>,
+}
+
+pub(super) fn current_entity_chunk_epoch(
+    level: &ServerLevel,
+    chunk: ChunkKey,
+    excluded: &rustc_hash::FxHashSet<uuid::Uuid>,
+) -> PersistedEntityChunkEpoch {
+    let was_empty = !level.entities.is_chunk_occupied(chunk);
+    let mut excluded_ender_pearls = Vec::new();
+    if !was_empty && !excluded.is_empty() {
+        for entity_id in level.entities.iter_chunk_section_ids(chunk) {
+            if let Some(entity) = level.entities.get(entity_id) {
+                if excluded.contains(&entity.uuid()) {
+                    excluded_ender_pearls.push(entity.uuid());
+                }
+            }
+        }
+        excluded_ender_pearls.sort_unstable();
+    }
+    PersistedEntityChunkEpoch {
+        dirty_epoch: level.entities.chunk_dirty_epoch(chunk),
+        was_empty,
+        excluded_ender_pearls,
+    }
+}
+
+fn entity_chunk_needs_save(
+    level: &ServerLevel,
+    chunk: ChunkKey,
+    excluded: &rustc_hash::FxHashSet<uuid::Uuid>,
+) -> bool {
+    let current = current_entity_chunk_epoch(level, chunk, excluded);
+    level.persisted_entity_chunk_epochs.get(&chunk) != Some(&current)
+}
+
 fn biome_name_table(registries: &SynchronizedRegistries) -> Arc<[String]> {
     let len = registries
         .registry_len("minecraft:worldgen/biome")
@@ -173,9 +244,12 @@ fn biome_name_table(registries: &SynchronizedRegistries) -> Arc<[String]> {
 #[derive(Default)]
 pub(super) struct AutosaveStaging {
     pending_columns: VecDeque<(LevelId, ChunkKey)>,
+    pending_entity_chunks: VecDeque<(LevelId, ChunkKey)>,
     biome_names: Option<Arc<[String]>>,
     deferred_chunks: Vec<DeferredChunkWrite>,
+    deferred_entity_chunks: Vec<DeferredEntityChunkWrite>,
     chunk_write_epochs: BTreeMap<(Java26LevelKey, i32, i32), Java26ChunkWriteEpochs>,
+    entity_chunk_epochs: BTreeMap<(Java26LevelKey, ChunkKey), PersistedEntityChunkEpoch>,
 }
 
 fn invalid(detail: String) -> SaveError {
@@ -363,25 +437,26 @@ impl ServerWorld {
         region_timestamp: u32,
         region_compression: RegionCompression,
     ) -> SaveResult<Java26SaveRequest> {
-        let (mut request, deferred) = self.save_request_scoped_deferred(
+        let (mut request, deferred, deferred_entities) = self.save_request_scoped_deferred(
             last_played,
             region_timestamp,
             region_compression,
             false,
         )?;
         request.chunk_writes = materialize_deferred_chunks(deferred)?;
+        request.entity_writes = materialize_deferred_entity_chunks(deferred_entities)?;
         Ok(request)
     }
 
     /// Deferred variant of [`Self::save_request`] that returns lightweight
-    /// chunk snapshots so `NamedCompound` serialization can run on
-    /// `bbb-save-write`.
+    /// chunk and entity-chunk snapshots so `NamedCompound` serialization can
+    /// run on `bbb-save-write`.
     pub fn save_request_deferred(
         &mut self,
         last_played: i64,
         region_timestamp: u32,
         region_compression: RegionCompression,
-    ) -> SaveResult<(Java26SaveRequest, Vec<DeferredChunkWrite>)> {
+    ) -> SaveResult<DeferredSaveSnapshot> {
         self.save_request_scoped_deferred(last_played, region_timestamp, region_compression, false)
     }
 
@@ -392,9 +467,10 @@ impl ServerWorld {
         region_timestamp: u32,
         region_compression: RegionCompression,
     ) -> SaveResult<Java26SaveRequest> {
-        let (mut request, deferred) =
+        let (mut request, deferred, deferred_entities) =
             self.save_request_scoped_deferred(0, region_timestamp, region_compression, true)?;
         request.chunk_writes = materialize_deferred_chunks(deferred)?;
+        request.entity_writes = materialize_deferred_entity_chunks(deferred_entities)?;
         Ok(request)
     }
 
@@ -402,22 +478,40 @@ impl ServerWorld {
     /// Call [`Self::step_autosave_snapshot`] each tick until it yields the
     /// completed [`Java26SaveRequest`].
     pub fn begin_autosave_snapshot(&mut self) -> SaveResult<()> {
+        self.apply_all_framed_map_removals();
         for level in self.levels.values_mut() {
             level.chunks.flush_live_relights()?;
         }
+        self.finalize_structure_mobs();
+        self.materialize_saved_merchant_offers()?;
         let mut pending_columns = VecDeque::new();
+        let mut pending_entity_chunks = VecDeque::new();
+        let excluded = self.player_ender_pearl_save_exclusions();
         for (level_id, level) in self.levels.iter() {
             for chunk in level_dirty_chunk_positions(level) {
                 if level.chunks.is_loaded(chunk.0, chunk.1) {
                     pending_columns.push_back((level_id, chunk));
                 }
             }
+            let mut entity_chunks: BTreeSet<ChunkKey> =
+                level.entities.iter_occupied_chunks().collect();
+            entity_chunks.extend(level.saved_entity_chunks.iter().copied());
+            for chunk in entity_chunks {
+                if !level.chunk_lifecycle.entities_pending(chunk)
+                    && entity_chunk_needs_save(level, chunk, &excluded)
+                {
+                    pending_entity_chunks.push_back((level_id, chunk));
+                }
+            }
         }
         self.cold.autosave_staging = Some(AutosaveStaging {
             pending_columns,
+            pending_entity_chunks,
             biome_names: Some(biome_name_table(&self.registries)),
             deferred_chunks: Vec::new(),
+            deferred_entity_chunks: Vec::new(),
             chunk_write_epochs: BTreeMap::new(),
+            entity_chunk_epochs: BTreeMap::new(),
         });
         Ok(())
     }
@@ -426,9 +520,10 @@ impl ServerWorld {
         self.cold.autosave_staging.is_some()
     }
 
-    /// Snapshots at most `column_budget` dirty columns from the active
-    /// amortized autosave cycle. When no queued columns remain and `finalize`
-    /// is true, assembles and returns the complete [`Java26SaveRequest`].
+    /// Snapshots at most `column_budget` dirty columns and entity chunks from
+    /// the active amortized autosave cycle. When no queued columns or entity
+    /// chunks remain and `finalize` is true, assembles and returns the complete
+    /// [`Java26SaveRequest`].
     pub fn step_autosave_snapshot(
         &mut self,
         last_played: i64,
@@ -437,22 +532,25 @@ impl ServerWorld {
         column_budget: usize,
         finalize: bool,
     ) -> SaveResult<Option<Java26SaveRequest>> {
-        let Some((mut request, deferred)) = self.step_autosave_snapshot_deferred(
-            last_played,
-            region_timestamp,
-            region_compression,
-            column_budget,
-            finalize,
-        )?
+        let Some((mut request, deferred, deferred_entities)) = self
+            .step_autosave_snapshot_deferred(
+                last_played,
+                region_timestamp,
+                region_compression,
+                column_budget,
+                finalize,
+            )?
         else {
             return Ok(None);
         };
         request.chunk_writes = materialize_deferred_chunks(deferred)?;
+        request.entity_writes = materialize_deferred_entity_chunks(deferred_entities)?;
         Ok(Some(request))
     }
 
     /// Deferred variant of [`Self::step_autosave_snapshot`] that hands off
-    /// lightweight chunk snapshots for off-thread NBT serialization.
+    /// lightweight chunk and entity-chunk snapshots for off-thread NBT
+    /// serialization.
     pub fn step_autosave_snapshot_deferred(
         &mut self,
         last_played: i64,
@@ -460,16 +558,20 @@ impl ServerWorld {
         region_compression: RegionCompression,
         column_budget: usize,
         finalize: bool,
-    ) -> SaveResult<Option<(Java26SaveRequest, Vec<DeferredChunkWrite>)>> {
+    ) -> SaveResult<Option<DeferredSaveSnapshot>> {
         let Some(mut staging) = self.cold.autosave_staging.take() else {
             return Ok(None);
         };
         if !self.auto_save {
             staging.pending_columns.clear();
+            staging.pending_entity_chunks.clear();
             staging.deferred_chunks.clear();
+            staging.deferred_entity_chunks.clear();
             staging.chunk_write_epochs.clear();
+            staging.entity_chunk_epochs.clear();
         }
         let column_budget = column_budget.max(1);
+        let mut processed = 0usize;
         if !staging.pending_columns.is_empty() {
             for level in self.levels.values_mut() {
                 level.chunks.flush_live_relights()?;
@@ -482,7 +584,6 @@ impl ServerWorld {
                 .get_or_insert_with(|| biome_name_table(&self.registries))
                 .clone();
             let game_time = self.game_time;
-            let mut processed = 0usize;
             while processed < column_budget {
                 let Some((level_id, chunk)) = staging.pending_columns.pop_front() else {
                     break;
@@ -505,7 +606,38 @@ impl ServerWorld {
                 processed += 1;
             }
         }
-        if staging.pending_columns.is_empty() && finalize {
+        if processed < column_budget && !staging.pending_entity_chunks.is_empty() {
+            self.apply_all_framed_map_removals();
+            self.finalize_structure_mobs();
+            self.materialize_saved_merchant_offers()?;
+            let excluded = self.player_ender_pearl_save_exclusions();
+            while processed < column_budget {
+                let Some((level_id, chunk)) = staging.pending_entity_chunks.pop_front() else {
+                    break;
+                };
+                let level = self.level_by_id(&level_id);
+                if level.chunk_lifecycle.entities_pending(chunk)
+                    || (!level.entities.is_chunk_occupied(chunk)
+                        && !level.saved_entity_chunks.contains(&chunk))
+                {
+                    continue;
+                }
+                let dimension = level.dimension.as_ref().clone();
+                let epoch = current_entity_chunk_epoch(level, chunk, &excluded);
+                staging.deferred_entity_chunks.push(
+                    crate::entity::save::capture_deferred_entity_chunk(
+                        &level.entities,
+                        dimension.clone(),
+                        chunk,
+                        &excluded,
+                    ),
+                );
+                staging.entity_chunk_epochs.insert((dimension, chunk), epoch);
+                processed += 1;
+            }
+        }
+        if staging.pending_columns.is_empty() && staging.pending_entity_chunks.is_empty() && finalize
+        {
             let scope = if self.auto_save {
                 SaveScope::Full
             } else {
@@ -519,7 +651,12 @@ impl ServerWorld {
                 Vec::new(),
                 staging.chunk_write_epochs,
             )?;
-            return Ok(Some((request, staging.deferred_chunks)));
+            self.cold.pending_entity_write_epochs = staging.entity_chunk_epochs;
+            return Ok(Some((
+                request,
+                staging.deferred_chunks,
+                staging.deferred_entity_chunks,
+            )));
         }
         self.cold.autosave_staging = Some(staging);
         Ok(None)
@@ -535,7 +672,7 @@ impl ServerWorld {
         batch_limit: usize,
         in_flight_reads: &BTreeSet<(Java26LevelKey, ChunkKey)>,
     ) -> SaveResult<Option<(Java26SaveRequest, DetachedUnloadBatch)>> {
-        let Some((mut request, deferred, batch)) = self
+        let Some((mut request, deferred, deferred_entities, batch)) = self
             .runtime_unload_save_request_batch_deferred(
                 region_timestamp,
                 region_compression,
@@ -546,24 +683,20 @@ impl ServerWorld {
             return Ok(None);
         };
         request.chunk_writes = materialize_deferred_chunks(deferred)?;
+        request.entity_writes = materialize_deferred_entity_chunks(deferred_entities)?;
         Ok(Some((request, batch)))
     }
 
     /// Deferred variant of [`Self::runtime_unload_save_request_batch`] that
-    /// hands off lightweight chunk snapshots for off-thread NBT serialization.
+    /// hands off lightweight chunk and entity-chunk snapshots for off-thread
+    /// NBT serialization.
     pub fn runtime_unload_save_request_batch_deferred(
         &mut self,
         region_timestamp: u32,
         region_compression: RegionCompression,
         batch_limit: usize,
         in_flight_reads: &BTreeSet<(Java26LevelKey, ChunkKey)>,
-    ) -> SaveResult<
-        Option<(
-            Java26SaveRequest,
-            Vec<DeferredChunkWrite>,
-            DetachedUnloadBatch,
-        )>,
-    > {
+    ) -> SaveResult<Option<DeferredUnloadBatchSnapshot>> {
         if batch_limit == 0 {
             return Ok(None);
         }
@@ -684,8 +817,13 @@ impl ServerWorld {
             level.chunk_lifecycle.entity_unloads.extend(held_entities);
         }
 
-        let (request, deferred) = request_result?;
-        Ok(Some((request, deferred, batch.expect("batch built on Ok"))))
+        let (request, deferred, deferred_entities) = request_result?;
+        Ok(Some((
+            request,
+            deferred,
+            deferred_entities,
+            batch.expect("batch built on Ok"),
+        )))
     }
 
     fn save_request_scoped_deferred(
@@ -694,14 +832,22 @@ impl ServerWorld {
         region_timestamp: u32,
         region_compression: RegionCompression,
         unload_only: bool,
-    ) -> SaveResult<(Java26SaveRequest, Vec<DeferredChunkWrite>)> {
+    ) -> SaveResult<(
+        Java26SaveRequest,
+        Vec<DeferredChunkWrite>,
+        Vec<DeferredEntityChunkWrite>,
+    )> {
         if !unload_only {
             self.cold.autosave_staging = None;
+            self.apply_all_framed_map_removals();
         }
         for level in self.levels.values_mut() {
             level.chunks.flush_live_relights()?;
         }
         self.finalize_structure_mobs();
+        if !unload_only {
+            self.materialize_saved_merchant_offers()?;
+        }
         let resolver = self.item_stack_resolver();
         let content_registry = Arc::clone(self.plugins().content_registry());
         let biome_names = biome_name_table(&self.registries);
@@ -720,6 +866,7 @@ impl ServerWorld {
                 )?;
             }
         }
+        let (deferred_entities, entity_chunk_epochs) = self.deferred_entity_writes(unload_only);
         let request = self.build_save_request_from_chunks(
             last_played,
             region_timestamp,
@@ -732,7 +879,8 @@ impl ServerWorld {
             Vec::new(),
             chunk_write_epochs,
         )?;
-        Ok((request, deferred_chunks))
+        self.cold.pending_entity_write_epochs = entity_chunk_epochs;
+        Ok((request, deferred_chunks, deferred_entities))
     }
 
     /// Builds a save request carrying online/departed player data, `level.dat`,
@@ -985,11 +1133,7 @@ impl ServerWorld {
             player_advancements,
             chunk_writes,
             chunk_write_epochs,
-            entity_writes: if players_and_global_only {
-                Vec::new()
-            } else {
-                self.entity_writes(unload_only)?
-            },
+            entity_writes: Vec::new(),
             // GameRules.java:99-114: every enabled rule, the whole file.
             game_rules: self
                 .admin
@@ -1097,6 +1241,24 @@ impl ServerWorld {
             level.chunks.mark_persisted(write.chunk_x, write.chunk_z);
             level.chunks.acknowledge_full_chunk_save(chunk);
         }
+        let excluded = (!request.entity_writes.is_empty())
+            .then(|| self.player_ender_pearl_save_exclusions());
+        for write in &request.entity_writes {
+            let chunk = (write.chunk_x, write.chunk_z);
+            let frozen_epoch = self
+                .cold
+                .pending_entity_write_epochs
+                .remove(&(write.dimension.clone(), chunk));
+            let level = self.level_mut_by_id(&self.require_level_id(&write.dimension));
+            let epoch = frozen_epoch.unwrap_or_else(|| {
+                current_entity_chunk_epoch(
+                    level,
+                    chunk,
+                    excluded.as_ref().expect("excluded computed"),
+                )
+            });
+            level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+        }
         self.finish_runtime_unloads_after_save(request);
     }
 
@@ -1127,10 +1289,16 @@ impl ServerWorld {
             }
         }
         for write in &request.entity_writes {
+            let chunk = (write.chunk_x, write.chunk_z);
+            let frozen_epoch = self
+                .cold
+                .pending_entity_write_epochs
+                .remove(&(write.dimension.clone(), chunk));
             let level = self.level_mut_by_id(&self.require_level_id(&write.dimension));
-            level
-                .saved_entity_chunks
-                .insert((write.chunk_x, write.chunk_z));
+            level.saved_entity_chunks.insert(chunk);
+            if let Some(epoch) = frozen_epoch {
+                level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+            }
         }
     }
 
@@ -1193,10 +1361,20 @@ impl ServerWorld {
             for entity_chunk in &batch.entities {
                 let chunk = entity_chunk.chunk;
                 let stored = written_entity_chunks.contains(&(&entity_chunk.dimension, chunk));
+                let frozen_epoch = stored
+                    .then(|| {
+                        self.cold
+                            .pending_entity_write_epochs
+                            .remove(&(entity_chunk.dimension.clone(), chunk))
+                    })
+                    .flatten();
                 let level_id = self.require_level_id(&entity_chunk.dimension);
                 let level = self.level_mut_by_id(&level_id);
                 if stored {
                     level.saved_entity_chunks.insert(chunk);
+                    if let Some(epoch) = frozen_epoch {
+                        level.persisted_entity_chunk_epochs.insert(chunk, epoch);
+                    }
                 }
                 if (!in_flight_reads.is_empty()
                     && in_flight_reads.contains(&(entity_chunk.dimension.clone(), chunk)))
@@ -1245,6 +1423,7 @@ impl ServerWorld {
                 }
                 level.chunk_lifecycle.entity_unloads.remove(&chunk);
                 level.saved_entity_chunks.remove(&chunk);
+                level.persisted_entity_chunk_epochs.remove(&chunk);
             }
         }
 
@@ -1334,11 +1513,18 @@ impl ServerWorld {
             .mark_persisted(&request.command_storage_writes);
     }
 
-    /// `EntityStorage.storeEntities` for every chunk whose entity set this
-    /// world owns, plus every chunk the save held entities for, so a chunk
-    /// whose entities all left is written empty.
-    fn entity_writes(&self, unload_only: bool) -> SaveResult<Vec<Java26EntityChunkWrite>> {
+    /// Captures lightweight entity-chunk snapshots for every chunk whose entity
+    /// set this world owns, plus every chunk the save held entities for, so a
+    /// chunk whose entities all left is written empty.
+    fn deferred_entity_writes(
+        &self,
+        unload_only: bool,
+    ) -> (
+        Vec<DeferredEntityChunkWrite>,
+        BTreeMap<(Java26LevelKey, ChunkKey), PersistedEntityChunkEpoch>,
+    ) {
         let mut writes = Vec::new();
+        let mut epochs = BTreeMap::new();
         let excluded = self.player_ender_pearl_save_exclusions();
         for level in self.levels.values() {
             let mut chunks: BTreeSet<ChunkKey> = level.entities.iter_occupied_chunks().collect();
@@ -1350,23 +1536,18 @@ impl ServerWorld {
                 if level.chunk_lifecycle.entities_pending(chunk) {
                     continue;
                 }
-                let data = crate::entity::save::write_entity_chunk_excluding(
+                let dimension = level.dimension.as_ref().clone();
+                let epoch = current_entity_chunk_epoch(level, chunk, &excluded);
+                writes.push(crate::entity::save::capture_deferred_entity_chunk(
                     &level.entities,
+                    dimension.clone(),
                     chunk,
                     &excluded,
-                )
-                .map_err(|error| {
-                    invalid(format!("entity chunk ({},{}): {error}", chunk.0, chunk.1))
-                })?;
-                writes.push(Java26EntityChunkWrite {
-                    dimension: level.dimension.as_ref().clone(),
-                    chunk_x: chunk.0,
-                    chunk_z: chunk.1,
-                    document: data,
-                });
+                ));
+                epochs.insert((dimension, chunk), epoch);
             }
         }
-        Ok(writes)
+        (writes, epochs)
     }
 }
 

@@ -1,7 +1,9 @@
 //! `AbstractFurnaceBlockEntity` (`AbstractFurnaceBlockEntity.java:41-382`).
 //!
-//! Shared by furnace, smoker, and blast furnace. `serverTick` (`:138-206`)
-//! needs `RecipeManager` and is not wired.
+//! Shared by furnace, smoker, and blast furnace. Live cooking ticks enter via
+//! `world/simulation_tick/block_entity_ticks.rs` into `world/block_use/furnace.rs`,
+//! which resolves cooking recipes from the datapack recipe index and drives
+//! [`FurnaceBlockEntity::server_tick`] (`:138-206`).
 
 use std::collections::BTreeMap;
 
