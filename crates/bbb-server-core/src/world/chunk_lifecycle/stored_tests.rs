@@ -678,6 +678,135 @@ fn autosave_writes_entity_that_entered_a_pending_entity_chunk_read() {
     save.remove();
 }
 
+/// If an entity moves out of a staged chunk into a destination chunk whose disk
+/// entity record is unread or still being read, autosave finalization must
+/// defer until that read lands rather than writing the source empty while
+/// skipping the destination.
+#[test]
+fn autosave_defers_finalization_until_moved_entity_destination_read_completes() {
+    use bbb_protocol::packets::movement::PlayerPositionState;
+    use bbb_server_persistence::Java26EntityChunkData;
+
+    let save = Save::create("autosave-defer-pending-dest");
+    let candidate = save.storage.load_candidate().unwrap();
+    let mut world = ServerWorld::restore(ServerWorldConfig::default(), &candidate).unwrap();
+    let dimension = LevelId::from(Java26BuiltinDimension::Overworld);
+    let stand = |world: &mut ServerWorld, x: f64| {
+        let entities = &mut world.level_mut_by_id(&dimension).entities;
+        let id = spawn_armor_stand(
+            entities,
+            Vec3d {
+                x,
+                y: -60.0,
+                z: 8.5,
+            },
+        )
+        .unwrap();
+        entities.get(id).unwrap().uuid()
+    };
+    load(&mut world, VISITED);
+    let walker = stand(&mut world, 8.5);
+    load(&mut world, UNVISITED);
+    let resident = stand(&mut world, f64::from(UNVISITED.0 * 16) + 8.5);
+    save.save(&mut world, &candidate);
+    drop(world);
+
+    let save = save.reopen();
+    let candidate = save.storage.load_candidate().unwrap();
+    let mut world = ServerWorld::restore(ServerWorldConfig::default(), &candidate).unwrap();
+    load(&mut world, VISITED);
+    let bystander_chunk = (1, 0);
+    let bystander = stand(&mut world, 24.5);
+    {
+        let level = world.level_mut_by_id(&dimension);
+        let walker_id = level.entities.entity_id_for_uuid(walker).unwrap();
+        level
+            .entities
+            .get_mut(walker_id)
+            .unwrap()
+            .set_custom_name(Some(bbb_protocol::RichTextComponent::plain("moving")));
+    }
+
+    // Step 1 stages VISITED (with walker) and leaves bystander_chunk pending.
+    world.begin_autosave_snapshot().unwrap();
+    assert!(world
+        .step_autosave_snapshot(100, 10, RegionCompression::Zlib, 1, true)
+        .unwrap()
+        .is_none());
+
+    // Move walker from staged VISITED into UNVISITED whose disk record is still
+    // unread (`Stored`).
+    {
+        let level = world.level_mut_by_id(&dimension);
+        let walker_id = level.entities.entity_id_for_uuid(walker).unwrap();
+        assert!(level.entities.teleport_stored_entity(
+            walker_id,
+            PlayerPositionState {
+                position: Vec3d {
+                    x: f64::from(UNVISITED.0 * 16) + 4.5,
+                    y: -60.0,
+                    z: 4.5,
+                },
+                delta_movement: Vec3d::default(),
+                y_rot: 0.0,
+                x_rot: 0.0,
+            },
+            0,
+        ));
+    }
+
+    // Finalization must defer while UNVISITED is unread, transition UNVISITED
+    // to Pending so the runtime reader fetches it, and keep deferring while
+    // that read is still in flight.
+    assert!(world
+        .step_autosave_snapshot(101, 11, RegionCompression::Zlib, 8, true)
+        .unwrap()
+        .is_none());
+    assert!(world.has_pending_autosave_snapshot());
+    assert!(world
+        .pending_runtime_entity_chunks()
+        .contains(&(overworld(), UNVISITED)));
+    assert!(world
+        .step_autosave_snapshot(102, 12, RegionCompression::Zlib, 8, true)
+        .unwrap()
+        .is_none());
+    assert!(world.has_pending_autosave_snapshot());
+
+    // Once UNVISITED's disk record lands, finalization succeeds with VISITED
+    // empty and UNVISITED containing both walker and resident.
+    let record = reader(&candidate)
+        .read_entity_chunk(&overworld(), UNVISITED.0, UNVISITED.1)
+        .unwrap();
+    world
+        .complete_runtime_entity_chunk(&overworld(), UNVISITED, record)
+        .unwrap();
+
+    let request = world
+        .step_autosave_snapshot(103, 13, RegionCompression::Zlib, 8, true)
+        .unwrap()
+        .expect("autosave finalizes once UNVISITED read completes");
+    assert!(!world.has_pending_autosave_snapshot());
+
+    let uuids_in = |chunk: (i32, i32)| {
+        let write = request
+            .entity_writes
+            .iter()
+            .find(|w| (w.chunk_x, w.chunk_z) == chunk)
+            .unwrap_or_else(|| panic!("missing entity write for {chunk:?}"));
+        let parsed = Java26EntityChunkData::parse(write.document.clone(), chunk.0, chunk.1).unwrap();
+        let mut uuids: Vec<_> = parsed.entities().map(|entity| entity.uuid()).collect();
+        uuids.sort();
+        uuids
+    };
+
+    assert_eq!(uuids_in(VISITED), Vec::<uuid::Uuid>::new());
+    let mut expected_dest = vec![walker, resident];
+    expected_dest.sort();
+    assert_eq!(uuids_in(UNVISITED), expected_dest);
+    assert_eq!(uuids_in(bystander_chunk), vec![bystander]);
+    save.remove();
+}
+
 /// A bell saved in [`UNVISITED`], with the save reopened so the column is
 /// unread again.
 fn save_with_bell(name: &str) -> (Save, [i32; 3]) {

@@ -646,12 +646,32 @@ impl ServerWorld {
                 SaveScope::PlayersAndGlobalMetadata
             };
             if self.auto_save {
+                self.finalize_structure_mobs();
+                let mut awaiting_entity_reads = false;
+                for level in self.levels.values_mut() {
+                    let awaiting: Vec<ChunkKey> = level
+                        .entities
+                        .iter_occupied_chunks()
+                        .filter(|&chunk| level.chunk_lifecycle.entities_awaiting_read(chunk))
+                        .collect();
+                    if !awaiting.is_empty() {
+                        if level.chunk_lifecycle.storage_bound {
+                            for chunk in awaiting {
+                                level.chunk_lifecycle.request_entities(chunk);
+                            }
+                        }
+                        awaiting_entity_reads = true;
+                    }
+                }
+                if awaiting_entity_reads {
+                    self.cold.autosave_staging = Some(staging);
+                    return Ok(None);
+                }
                 // Reconcile staged entity snapshots against the live tick right
                 // before capturing players so cross-chunk moves and mount/dismount
                 // transitions during multi-tick staging remain atomic with player
                 // `RootVehicle` / `ender_pearls` records.
                 self.apply_all_framed_map_removals();
-                self.finalize_structure_mobs();
                 self.materialize_saved_merchant_offers()?;
                 let excluded = self.player_ender_pearl_save_exclusions();
                 let mut valid_keys = BTreeSet::new();

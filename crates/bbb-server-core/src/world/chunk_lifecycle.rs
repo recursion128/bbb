@@ -127,6 +127,17 @@ impl ChunkLifecycle {
         }
     }
 
+    /// True while an unread or in-flight disk entity record must merge before
+    /// this chunk's live entities can be finalized into an autosave. `Failed`
+    /// records never load and do not stall autosave.
+    pub(super) fn entities_awaiting_read(&self, chunk: ChunkKey) -> bool {
+        match self.entity_loads.get(&chunk) {
+            Some(EntityChunkLoadStatus::Stored | EntityChunkLoadStatus::Pending) => true,
+            Some(EntityChunkLoadStatus::Loaded | EntityChunkLoadStatus::Failed) => false,
+            None => self.stored_entities.contains(&chunk),
+        }
+    }
+
     // ServerChunkCache.java:235-255; TicketType.java:25; Ticket.java:60-68.
     pub(super) fn add_unknown(&mut self, chunk: ChunkKey, level: i32) {
         let ticket = self.unknown.entry(chunk).or_insert((level, 1));
