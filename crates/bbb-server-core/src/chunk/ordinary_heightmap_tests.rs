@@ -75,3 +75,80 @@ fn assert_lookups_match_scans(store: &ChunkStore) {
         }
     }
 }
+
+#[test]
+fn ordinary_packet_heightmaps_track_custom_solid_and_non_solid_blocks() {
+    use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+    use std::sync::Arc;
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:roof".to_string(),
+        state_count: 1,
+        light_emission: 0,
+        destroy_speed: 1.0,
+        full_cube_collision: true,
+        dynamic_light_rgb: None,
+    });
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:mist".to_string(),
+        state_count: 1,
+        light_emission: 0,
+        destroy_speed: 0.0,
+        full_cube_collision: false,
+        dynamic_light_rgb: None,
+    });
+    let registry = Arc::new(builder.freeze_for_session().unwrap());
+    let roof = registry
+        .block_by_resource_id("modtest:roof")
+        .unwrap()
+        .first_state_id;
+    let mist = registry
+        .block_by_resource_id("modtest:mist")
+        .unwrap()
+        .first_state_id;
+
+    let mut store = flat_store();
+    store.install_content_registry(Arc::clone(&registry));
+    store.try_ensure_served_full_column(0, 0).unwrap();
+    store.flush_live_relights().unwrap();
+
+    let base_surface = store
+        .final_heightmap_first_available(0, 0, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 4, 6)
+        .unwrap();
+    let roof_y = base_surface + 3;
+    let mist_y = roof_y + 2;
+    assert!(store.set_block_state(4, roof_y, 6, roof).is_some());
+    assert!(store.set_block_state(4, mist_y, 6, mist).is_some());
+    store.flush_live_relights().unwrap();
+
+    assert_eq!(
+        store.final_heightmap_first_available(0, 0, VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, 4, 6),
+        Some(mist_y + 1)
+    );
+    for kind_id in [
+        VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID,
+        VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+        VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    ] {
+        assert_eq!(
+            store.final_heightmap_first_available(0, 0, kind_id, 4, 6),
+            Some(roof_y + 1),
+            "kind {kind_id}"
+        );
+    }
+
+    let expected = FeatureHeightmaps::prime_with_registry(store.column(0, 0).unwrap(), &registry);
+    let column = store.column(0, 0).unwrap();
+    let min_y = column.min_y();
+    let height = column.section_count() * 16;
+    let packet = store.full_chunk_packet_data(0, 0).unwrap();
+    for map in &packet.heightmaps {
+        assert_eq!(
+            map.data,
+            expected
+                .packed_values(map.kind_id, min_y, height, "test")
+                .unwrap()
+        );
+    }
+}

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::heightmap_types::{
     VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
     VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID, VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
@@ -7,7 +8,9 @@ use bbb_protocol::heightmap_types::{
 
 use crate::block_queries::is_leaves;
 use crate::chunk_data::ChunkColumn;
-use crate::fluid::{block_state_blocks_motion, block_state_fluid_state, block_state_is_air};
+use crate::fluid::{
+    block_state_blocks_motion_with_registry, block_state_fluid_state, block_state_is_air,
+};
 use crate::save::{SaveError, SaveResult};
 
 const COLUMN_SIDE: i32 = 16;
@@ -38,6 +41,22 @@ impl FeatureHeightmaps {
         x: i32,
         z: i32,
     ) -> Option<i32> {
+        Self::scan_first_available_with_registry(
+            column,
+            heightmap_kind_id,
+            x,
+            z,
+            ContentRegistry::vanilla(),
+        )
+    }
+
+    pub fn scan_first_available_with_registry(
+        column: &ChunkColumn,
+        heightmap_kind_id: i32,
+        x: i32,
+        z: i32,
+        registry: &ContentRegistry,
+    ) -> Option<i32> {
         column_index(x, z)?;
         let predicate = match heightmap_kind_id {
             VANILLA_HEIGHTMAP_WORLD_SURFACE_ID => HeightmapPredicate::WorldSurface,
@@ -48,19 +67,40 @@ impl FeatureHeightmaps {
             }
             _ => return None,
         };
-        Some(scan_one(column, predicate, x, z, column_max_y(column)))
+        Some(scan_one(
+            column,
+            predicate,
+            x,
+            z,
+            column_max_y(column),
+            registry,
+        ))
     }
 
     /// `Heightmap.primeHeightmaps` (`Heightmap.java:43-78`).
     pub fn prime(column: &ChunkColumn) -> Self {
-        Self::prime_with_mask(column, ALL_HEIGHTMAPS_MASK)
+        Self::prime_with_registry(column, ContentRegistry::vanilla())
+    }
+
+    /// `ContentRegistry`-aware variant of [`Self::prime`].
+    pub fn prime_with_registry(column: &ChunkColumn, registry: &ContentRegistry) -> Self {
+        Self::prime_with_mask_and_registry(column, ALL_HEIGHTMAPS_MASK, registry)
     }
 
     /// Primes only the heightmap kinds selected in `requested_mask`, leaving
     /// unselected kinds at `column.min_y()`.
     pub fn prime_with_mask(column: &ChunkColumn, requested_mask: u8) -> Self {
+        Self::prime_with_mask_and_registry(column, requested_mask, ContentRegistry::vanilla())
+    }
+
+    /// `ContentRegistry`-aware variant of [`Self::prime_with_mask`].
+    pub fn prime_with_mask_and_registry(
+        column: &ChunkColumn,
+        requested_mask: u8,
+        registry: &ContentRegistry,
+    ) -> Self {
         let [world_surface, ocean_floor, motion_blocking, motion_blocking_no_leaves] =
-            prime_masked(column, requested_mask);
+            prime_masked(column, requested_mask, registry);
         Self {
             world_surface,
             ocean_floor,
@@ -74,6 +114,15 @@ impl FeatureHeightmaps {
     pub fn from_saved(
         column: &ChunkColumn,
         heightmaps: &BTreeMap<String, Vec<i64>>,
+    ) -> SaveResult<Self> {
+        Self::from_saved_with_registry(column, heightmaps, ContentRegistry::vanilla())
+    }
+
+    /// `ContentRegistry`-aware variant of [`Self::from_saved`].
+    pub fn from_saved_with_registry(
+        column: &ChunkColumn,
+        heightmaps: &BTreeMap<String, Vec<i64>>,
+        registry: &ContentRegistry,
     ) -> SaveResult<Self> {
         let world_height = column
             .section_count()
@@ -103,7 +152,7 @@ impl FeatureHeightmaps {
                 motion_blocking_no_leaves: motion_blocking_no_leaves.expect("present"),
             });
         }
-        let primed = prime_masked(column, missing_mask);
+        let primed = prime_masked(column, missing_mask, registry);
         Ok(Self {
             world_surface: world_surface.unwrap_or(primed[0]),
             ocean_floor: ocean_floor.unwrap_or(primed[1]),
@@ -150,6 +199,26 @@ impl FeatureHeightmaps {
         z: i32,
         new_state: i32,
     ) {
+        self.update_after_set_with_registry(
+            column,
+            x,
+            y,
+            z,
+            new_state,
+            ContentRegistry::vanilla(),
+        );
+    }
+
+    /// `ContentRegistry`-aware variant of [`Self::update_after_set`].
+    pub fn update_after_set_with_registry(
+        &mut self,
+        column: &ChunkColumn,
+        x: i32,
+        y: i32,
+        z: i32,
+        new_state: i32,
+        registry: &ContentRegistry,
+    ) {
         let Some(index) = column_index(x, z) else {
             return;
         };
@@ -166,6 +235,7 @@ impl FeatureHeightmaps {
             y,
             z,
             new_state,
+            registry,
         );
         update_one(
             &mut self.ocean_floor,
@@ -176,6 +246,7 @@ impl FeatureHeightmaps {
             y,
             z,
             new_state,
+            registry,
         );
         update_one(
             &mut self.motion_blocking,
@@ -186,6 +257,7 @@ impl FeatureHeightmaps {
             y,
             z,
             new_state,
+            registry,
         );
         update_one(
             &mut self.motion_blocking_no_leaves,
@@ -196,6 +268,7 @@ impl FeatureHeightmaps {
             y,
             z,
             new_state,
+            registry,
         );
     }
 }
@@ -310,15 +383,17 @@ enum HeightmapPredicate {
 
 impl HeightmapPredicate {
     /// `Heightmap.Types` predicates (`Heightmap.java:144-155`).
-    fn test(self, state: i32) -> bool {
+    fn test(self, state: i32, registry: &ContentRegistry) -> bool {
         match self {
             Self::WorldSurface => !block_state_is_air(state),
-            Self::OceanFloor => block_state_blocks_motion(state),
+            Self::OceanFloor => block_state_blocks_motion_with_registry(state, registry),
             Self::MotionBlocking => {
-                block_state_blocks_motion(state) || !block_state_fluid_state(state).is_empty()
+                block_state_blocks_motion_with_registry(state, registry)
+                    || !block_state_fluid_state(state).is_empty()
             }
             Self::MotionBlockingNoLeaves => {
-                (block_state_blocks_motion(state) || !block_state_fluid_state(state).is_empty())
+                (block_state_blocks_motion_with_registry(state, registry)
+                    || !block_state_fluid_state(state).is_empty())
                     && !is_leaves(state)
             }
         }
@@ -332,15 +407,19 @@ const PREDICATES: [HeightmapPredicate; 4] = [
     HeightmapPredicate::MotionBlockingNoLeaves,
 ];
 
-fn predicate_mask(state: i32) -> u8 {
+fn predicate_mask(state: i32, registry: &ContentRegistry) -> u8 {
     PREDICATES
         .iter()
         .enumerate()
-        .filter(|(_, predicate)| predicate.test(state))
+        .filter(|(_, predicate)| predicate.test(state, registry))
         .fold(0, |mask, (bit, _)| mask | 1 << bit)
 }
 
-fn prime_masked(column: &ChunkColumn, requested_mask: u8) -> [[i32; COLUMN_AREA]; 4] {
+fn prime_masked(
+    column: &ChunkColumn,
+    requested_mask: u8,
+    registry: &ContentRegistry,
+) -> [[i32; COLUMN_AREA]; 4] {
     let mut values = [[column.min_y(); COLUMN_AREA]; 4];
     let requested_mask = requested_mask & ALL_HEIGHTMAPS_MASK;
     if requested_mask == 0 {
@@ -355,7 +434,7 @@ fn prime_masked(column: &ChunkColumn, requested_mask: u8) -> [[i32; COLUMN_AREA]
         let section_min_y = column.min_y() + index as i32 * COLUMN_SIDE;
         match column.section(index) {
             crate::chunk_data::SectionBlocks::Single(state) => {
-                let single_mask = predicate_mask(*state) & requested_mask;
+                let single_mask = predicate_mask(*state, registry) & requested_mask;
                 if single_mask == 0 {
                     continue;
                 }
@@ -386,7 +465,7 @@ fn prime_masked(column: &ChunkColumn, requested_mask: u8) -> [[i32; COLUMN_AREA]
                 let masks: &[u8] = if palette.len() <= MAX_STACK_PALETTE_MASKS {
                     let mut any = 0_u8;
                     for (dst, &state) in stack_masks.iter_mut().zip(palette.iter()) {
-                        let m = predicate_mask(state) & requested_mask;
+                        let m = predicate_mask(state, registry) & requested_mask;
                         *dst = m;
                         any |= m;
                     }
@@ -399,7 +478,7 @@ fn prime_masked(column: &ChunkColumn, requested_mask: u8) -> [[i32; COLUMN_AREA]
                     heap_masks.reserve(palette.len());
                     let mut any = 0_u8;
                     for &state in palette {
-                        let m = predicate_mask(state) & requested_mask;
+                        let m = predicate_mask(state, registry) & requested_mask;
                         heap_masks.push(m);
                         any |= m;
                     }
@@ -458,12 +537,13 @@ fn scan_one(
     x: i32,
     z: i32,
     max_y_exclusive: i32,
+    registry: &ContentRegistry,
 ) -> i32 {
     for y in (column.min_y()..max_y_exclusive).rev() {
         let state = column
             .get_block_state(x, y, z)
             .expect("loop coordinates belong to the column");
-        if predicate.test(state) {
+        if predicate.test(state, registry) {
             return y + 1;
         }
     }
@@ -480,13 +560,14 @@ fn update_one(
     y: i32,
     z: i32,
     new_state: i32,
+    registry: &ContentRegistry,
 ) {
     let first_available = values[index];
     if i64::from(y) <= i64::from(first_available) - 2 {
         return;
     }
 
-    if predicate.test(new_state) {
+    if predicate.test(new_state, registry) {
         if y >= first_available {
             values[index] = y + 1;
         }
@@ -500,7 +581,7 @@ fn update_one(
         let state = column
             .get_block_state(x, scan_y, z)
             .expect("the rescan stays inside the column");
-        if predicate.test(state) {
+        if predicate.test(state, registry) {
             values[index] = scan_y + 1;
             return;
         }

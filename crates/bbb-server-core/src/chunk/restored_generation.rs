@@ -45,6 +45,18 @@ pub fn features_state_from_saved(
     column: &ChunkColumn,
     data: &Java26ChunkData,
 ) -> SaveResult<ChunkFeaturesState> {
+    features_state_from_saved_with_registry(
+        column,
+        data,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+pub fn features_state_from_saved_with_registry(
+    column: &ChunkColumn,
+    data: &Java26ChunkData,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> SaveResult<ChunkFeaturesState> {
     let stage = match data.status() {
         Java26ChunkStatus::Features => "FEATURES",
         Java26ChunkStatus::InitializeLight => "INITIALIZE_LIGHT",
@@ -72,7 +84,11 @@ pub fn features_state_from_saved(
     Ok(ChunkFeaturesState {
         postprocessing_positions: restore_postprocessing_positions(column, data)?,
         carving_mask: carving_mask.to_vec(),
-        final_heightmaps: FeatureHeightmaps::from_saved(column, data.heightmaps())?,
+        final_heightmaps: FeatureHeightmaps::from_saved_with_registry(
+            column,
+            data.heightmaps(),
+            registry,
+        )?,
     })
 }
 
@@ -183,11 +199,12 @@ impl ChunkStore {
                     })?
                     .to_vec(),
             },
-            Java26ChunkStatus::Features => {
-                ChunkGenerationState::Features(features_state_from_saved(column, data)?)
-            }
+            Java26ChunkStatus::Features => ChunkGenerationState::Features(
+                features_state_from_saved_with_registry(column, data, self.content_registry())?,
+            ),
             Java26ChunkStatus::InitializeLight => {
-                let features = features_state_from_saved(column, data)?;
+                let features =
+                    features_state_from_saved_with_registry(column, data, self.content_registry())?;
                 // `ChunkStatusTasks.java:149-157`; `ChunkAccess.java:471-477`;
                 // `ThreadedLevelLightEngine.java:144-162`; `ChunkStatus.java:21-32`.
                 ChunkGenerationState::InitializeLight(
@@ -549,7 +566,7 @@ pub fn restored_light_state(
     column: &ChunkColumn,
     data: &Java26ChunkData,
 ) -> SaveResult<ChunkLightState> {
-    let features = features_state_from_saved(column, data)?;
+    let features = features_state_from_saved_with_registry(column, data, store.content_registry())?;
     Ok(ChunkLightState {
         initialized: store.stage_initialize_light_from_features(chunk, features)?,
 

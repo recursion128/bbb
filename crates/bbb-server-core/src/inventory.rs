@@ -40,7 +40,7 @@ use bbb_server_types::Result;
 use crafting::InventoryCrafting;
 
 use bbb_server_types::item_stack::RuntimeItemStack;
-pub use bundle::{bundle_remove_one, BundleSound};
+pub use bundle::{bundle_remove_one, bundle_remove_one_with_registry, BundleSound};
 pub use crafting::{recipe_book_from_id_lists, RecipeBook};
 pub use menu_sync::{MenuBroadcastCursor, MenuBroadcastEvent, MenuBroadcastMode};
 pub use merchant_menu::{MerchantMenuEvent, MerchantTrade, MerchantTradeCost};
@@ -119,13 +119,32 @@ pub const CONTAINER_MAX_STACK_SIZE: i32 = 99;
 /// `Container.getMaxStackSize(ItemStack)` (Container.java:38-40): the
 /// container's own ceiling and the stack's, whichever is smaller.
 pub fn container_max_stack_size<S: ContainerStack + ?Sized>(item: &S) -> Result<i32> {
-    Ok(item.stack_max_size()?.min(CONTAINER_MAX_STACK_SIZE))
+    container_max_stack_size_with_registry(
+        item,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+/// `ContentRegistry`-aware variant of [`container_max_stack_size`].
+pub fn container_max_stack_size_with_registry<S: ContainerStack + ?Sized>(
+    item: &S,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<i32> {
+    Ok(item
+        .stack_max_size_with_registry(registry)?
+        .min(CONTAINER_MAX_STACK_SIZE))
 }
 
 pub trait ContainerStack {
     fn stack_count(&self) -> i32;
     fn stack_is_empty(&self) -> bool;
     fn stack_max_size(&self) -> Result<i32>;
+    fn stack_max_size_with_registry(
+        &self,
+        _registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<i32> {
+        self.stack_max_size()
+    }
 }
 impl ContainerStack for RuntimeItemStack {
     fn stack_count(&self) -> i32 {
@@ -136,6 +155,12 @@ impl ContainerStack for RuntimeItemStack {
     }
     fn stack_max_size(&self) -> Result<i32> {
         self.max_stack_size()
+    }
+    fn stack_max_size_with_registry(
+        &self,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<i32> {
+        self.max_stack_size_with_registry(registry)
     }
 }
 impl ContainerStack for ItemStackSummary {
@@ -148,6 +173,12 @@ impl ContainerStack for ItemStackSummary {
     fn stack_max_size(&self) -> Result<i32> {
         max_stack_size(self)
     }
+    fn stack_max_size_with_registry(
+        &self,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<i32> {
+        item_rules::max_stack_size_with_registry(self, registry)
+    }
 }
 impl<S: ContainerStack + ?Sized> ContainerStack for &S {
     fn stack_count(&self) -> i32 {
@@ -158,6 +189,12 @@ impl<S: ContainerStack + ?Sized> ContainerStack for &S {
     }
     fn stack_max_size(&self) -> Result<i32> {
         (**self).stack_max_size()
+    }
+    fn stack_max_size_with_registry(
+        &self,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<i32> {
+        (**self).stack_max_size_with_registry(registry)
     }
 }
 

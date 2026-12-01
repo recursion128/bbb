@@ -65,7 +65,7 @@ pub(super) fn read_save_data(
                 .and_then(bbb_protocol::nbt_summary::codec_int_value)
                 .unwrap_or(0) as u8 as usize;
             if slot < inventory.slots().len() {
-                let max = item::stack_max_size(&stack)
+                let max = item::stack_max_size_with_registry(&stack, items.content_registry())
                     .ok_or_else(|| field_error(field, "stack size cannot be resolved"))?
                     .min(99);
                 let stack = stack.with_count(item::stack_count(&stack).min(max));
@@ -82,14 +82,15 @@ fn insert_plain(
     items: crate::entity::item::ItemResolver<'_>,
 ) -> Result<(), EntitySaveError> {
     // SimpleContainer.java:71-83, 160-198: merge first, then copyAndClear into one empty slot.
-    let incoming_facts = item::merge_facts(&incoming)
+    let registry = items.content_registry();
+    let incoming_facts = item::merge_facts_with_registry(&incoming, registry)
         .ok_or_else(|| field_error("Inventory", "incoming stack merge facts cannot be resolved"))?;
     let mut remaining = incoming_facts.count();
     for slot in 0..inventory.slots().len() {
         let Some(current) = inventory.item(slot) else {
             continue;
         };
-        let current_facts = item::merge_facts(current).ok_or_else(|| {
+        let current_facts = item::merge_facts_with_registry(current, registry).ok_or_else(|| {
             field_error("Inventory", "stored stack merge facts cannot be resolved")
         })?;
         if current

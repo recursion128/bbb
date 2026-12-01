@@ -199,7 +199,8 @@ impl PlayerInventoryMenu {
             {
                 continue;
             }
-            let max = inventory_item.max_stack_size()?;
+            let max = inventory_item
+                .max_stack_size_with_registry(self.effective_content_registry(resolver))?;
             let current_count = if current.is_empty() {
                 0
             } else {

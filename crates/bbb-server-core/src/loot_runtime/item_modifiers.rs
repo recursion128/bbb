@@ -138,7 +138,7 @@ impl Eval<'_> {
             1
         };
         let limit = result
-            .max_stack_size()
+            .max_stack_size_with_registry(self.content_registry())
             .map_err(|error| self.catalog(path, error))?;
         let count = input.wrapping_mul(result.count()).min(limit);
         Ok(result.with_count(count).into_summary())

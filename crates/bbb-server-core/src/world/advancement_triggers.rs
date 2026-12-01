@@ -1501,7 +1501,10 @@ impl ServerWorld {
                 empty += 1;
             } else {
                 occupied += 1;
-                if stack.max_stack_size().is_ok_and(|max| stack.count() >= max) {
+                if stack
+                    .max_stack_size_with_registry(self.registries.content_registry())
+                    .is_ok_and(|max| stack.count() >= max)
+                {
                     full += 1;
                 }
             }

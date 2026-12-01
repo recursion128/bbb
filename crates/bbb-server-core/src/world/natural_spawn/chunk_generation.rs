@@ -556,11 +556,12 @@ impl OriginalRuntime<'_> {
         let column = chunks
             .column(x >> 4, z >> 4)
             .ok_or("missing population heightmap column")?;
-        let y = bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::scan_first_available(
+        let y = bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::scan_first_available_with_registry(
             column,
             heightmap,
             x & 15,
             z & 15,
+            content_registry,
         )
         .ok_or("missing population heightmap")?;
         let mut pos = BlockPos { x, y, z };

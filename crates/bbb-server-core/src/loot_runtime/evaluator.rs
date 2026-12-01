@@ -527,7 +527,9 @@ impl<'a> LootEvaluator<'a> {
         let result = self.function_runtime(function, stack, "modifier");
         self.eval.visited_functions.pop();
         let mut stack = result?;
-        let limit = stack.max_stack_size().map_err(|error| {
+        let limit = stack
+            .max_stack_size_with_registry(self.eval.content_registry())
+            .map_err(|error| {
             self.eval
                 .err("modifier", LootRuntimeReason::Catalog(error.to_string()))
         })?;

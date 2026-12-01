@@ -349,7 +349,9 @@ fn throw_half_stack(
         if !stack.item_id().is_some_and(&wanted) {
             continue;
         }
-        let max = stack.max_stack_size().unwrap_or(64);
+        let max = stack
+            .max_stack_size_with_registry(store.item_resolver().content_registry())
+            .unwrap_or(64);
         let count = if stack.count() > max / 2 {
             stack.count() / 2
         } else if stack.count() > 24 {

@@ -149,7 +149,8 @@ fn explosion_collectors_honor_components_stack_size_and_the_sixteen_item_ceiling
         x: ORIGIN.x + 1,
         ..ORIGIN
     };
-    append_explosion_stack(&mut collectors, second, stack("minecraft:stone", 4))
+    let vanilla = bbb_protocol::content_registry::ContentRegistry::vanilla();
+    append_explosion_stack(&mut collectors, second, stack("minecraft:stone", 4), vanilla)
         .expect("the fresh drop is admitted");
     assert_eq!(collectors.len(), 2);
     assert_eq!(collectors[0].stacks[0].count, 16);
@@ -168,6 +169,7 @@ fn explosion_collectors_honor_components_stack_size_and_the_sixteen_item_ceiling
         &mut over_ceiling_collectors,
         over_ceiling_pos,
         stack("minecraft:stone", 1),
+        vanilla,
     )
     .expect("the fresh drop is admitted");
     assert_eq!(over_ceiling_collectors.len(), 2);
@@ -191,6 +193,7 @@ fn explosion_collectors_honor_components_stack_size_and_the_sixteen_item_ceiling
         &mut component_collectors,
         component_pos,
         stack_with_custom_data("minecraft:stone", 1, 2),
+        vanilla,
     )
     .expect("the fresh drop is admitted");
     assert_eq!(component_collectors.len(), 2);
@@ -208,6 +211,7 @@ fn explosion_collectors_honor_components_stack_size_and_the_sixteen_item_ceiling
         &mut max_collectors,
         max_pos,
         stack("minecraft:ender_pearl", 9),
+        vanilla,
     )
     .expect("the fresh drop is admitted");
     assert_eq!(max_collectors.len(), 2);

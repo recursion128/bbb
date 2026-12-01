@@ -1456,7 +1456,8 @@ impl ServerWorld {
         let valid_data = if item.is_empty() {
             true
         } else {
-            let max_ok = match item.max_stack_size() {
+            let max_ok = match item.max_stack_size_with_registry(self.registries.content_registry())
+            {
                 Ok(maximum) => item.count() <= maximum,
                 Err(error) => {
                     tracing::warn!("creative incoming item maximum: {error}");

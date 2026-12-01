@@ -410,7 +410,10 @@ fn transfer(
             .same_item_same_effective_components(&held, level.item_stack_resolver())
             .map_err(|_| ())?
         {
-            let available = destination.max_stack_size().map_err(|_| ())? - destination.count();
+            let available = destination
+                .max_stack_size_with_registry(level.content_registry())
+                .map_err(|_| ())?
+                - destination.count();
             let moved = available.max(0).min(held.count());
             if moved == 0 {
                 continue;

@@ -345,7 +345,12 @@ impl PlayerInventoryMenu {
                     continue;
                 }
                 let current = current.into_owned();
-                let lookup = ServerItemHashLookup::new(resolver, &self.content_registry);
+                let registry = if !resolver.content_registry().is_vanilla_only() {
+                    resolver.content_registry()
+                } else {
+                    &self.content_registry
+                };
+                let lookup = ServerItemHashLookup::new(resolver, registry);
                 if !self.menu.remote_slots[slot as usize].matches(&lookup, &current) {
                     let projected = current.summary().clone();
                     self.menu.remote_slots[slot as usize].force(&current);
@@ -371,7 +376,14 @@ impl PlayerInventoryMenu {
                     MenuBroadcastMode::Changes
                         if !self.menu.suppress_remote_updates
                             && !self.menu.remote_carried.matches(
-                                &ServerItemHashLookup::new(resolver, &self.content_registry),
+                                &ServerItemHashLookup::new(
+                                    resolver,
+                                    if !resolver.content_registry().is_vanilla_only() {
+                                        resolver.content_registry()
+                                    } else {
+                                        &self.content_registry
+                                    },
+                                ),
                                 &self.menu.carried,
                             ) =>
                     {

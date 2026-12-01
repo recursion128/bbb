@@ -645,6 +645,14 @@ pub fn max_stack_size(item: &ItemStackSummary) -> Result<i32> {
     bbb_server_types::item_stack::rules::max_stack_size(item)
 }
 
+/// `ContentRegistry`-aware variant of [`max_stack_size`].
+pub fn max_stack_size_with_registry(
+    item: &ItemStackSummary,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<i32> {
+    bbb_server_types::item_stack::rules::max_stack_size_with_registry(item, registry)
+}
+
 /// `ItemStack.isDamageableItem` (ItemStack.java:417-419).
 pub fn is_damageable_item(item: &ItemStackSummary) -> Result<bool> {
     Ok(
@@ -679,7 +687,18 @@ pub fn is_damaged(item: &ItemStackSummary) -> Result<bool> {
 
 /// `ItemStack.isStackable` (ItemStack.java:413-415).
 pub fn is_stackable(item: &ItemStackSummary) -> Result<bool> {
-    Ok(max_stack_size(item)? > 1 && !is_damaged(item)?)
+    is_stackable_with_registry(
+        item,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+/// `ContentRegistry`-aware variant of [`is_stackable`].
+pub fn is_stackable_with_registry(
+    item: &ItemStackSummary,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<bool> {
+    Ok(max_stack_size_with_registry(item, registry)? > 1 && !is_damaged(item)?)
 }
 
 /// `ItemStack.isSameItemSameComponents` (ItemStack.java:639-645). Two stacks of

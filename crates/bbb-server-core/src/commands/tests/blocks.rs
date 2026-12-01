@@ -869,3 +869,157 @@ fn clone_refuses_an_empty_mask_and_a_moderator_source() {
         ["command.unknown.command", CURSOR_CONTEXT]
     );
 }
+
+#[test]
+fn block_predicates_distinguish_custom_blocks_and_match_custom_state_offsets() {
+    use bbb_protocol::content_registry::ModBlockRegistration;
+    use bbb_server_datapack::tag_loader::LoadedRegistryTags;
+
+    let mut plugins = crate::plugin::ServerPluginRegistryBuilder::new();
+    for (resource_id, state_count) in [
+        ("modtest:alpha", 1),
+        ("modtest:beta", 1),
+        ("modtest:dial", 3),
+    ] {
+        plugins.register_block(ModBlockRegistration {
+            resource_id: resource_id.to_string(),
+            state_count,
+            light_emission: 0,
+            destroy_speed: 1.0,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        });
+    }
+    let plugins = std::sync::Arc::new(plugins.freeze().unwrap());
+    let registry = std::sync::Arc::clone(plugins.content_registry());
+    let alpha = registry
+        .block_by_resource_id("modtest:alpha")
+        .unwrap()
+        .first_state_id;
+    let beta = registry
+        .block_by_resource_id("modtest:beta")
+        .unwrap()
+        .first_state_id;
+    let dial_0 = registry
+        .block_by_resource_id("modtest:dial")
+        .unwrap()
+        .first_state_id;
+    let dial_2 = dial_0 + 2;
+    let stone = read_block_state_id("stone");
+
+    let mut config = crate::tests::datapack_config();
+    config.plugins = plugins;
+    let startup = std::sync::Arc::make_mut(config.datapacks.as_mut().unwrap());
+    if let Some(block_tags) = startup
+        .tags
+        .registries
+        .iter_mut()
+        .find(|registry| registry.registry_id == "minecraft:block")
+    {
+        block_tags
+            .tags
+            .insert("modtest:dials".to_string(), vec!["modtest:dial".to_string()]);
+    } else {
+        let mut tags = std::collections::BTreeMap::new();
+        tags.insert("modtest:dials".to_string(), vec!["modtest:dial".to_string()]);
+        startup.tags.registries.push(LoadedRegistryTags {
+            registry_id: "minecraft:block".to_string(),
+            tags,
+        });
+    }
+
+    let (sender, receiver) = crate::tests::mailbox();
+    let mut world = crate::world::ServerWorld::new(config).unwrap();
+    crate::tests::join_loaded(&sender, &receiver, &mut world, 1, "alice", 1);
+    let overworld = Java26BuiltinDimension::Overworld;
+    let p_alpha = BlockPos { x: 0, y: 64, z: 0 };
+    let p_beta = BlockPos { x: 1, y: 64, z: 0 };
+    let p_dial0 = BlockPos { x: 2, y: 64, z: 0 };
+    let p_dial2 = BlockPos { x: 3, y: 64, z: 0 };
+    for (pos, state) in [
+        (p_alpha, alpha),
+        (p_beta, beta),
+        (p_dial0, dial_0),
+        (p_dial2, dial_2),
+    ] {
+        assert!(world.set_block(overworld, pos, state, crate::fluid::SET_BLOCK_UPDATE_ALL));
+    }
+
+    let command_report = |tick: &crate::world::TickResult| {
+        tick.events
+            .iter()
+            .find_map(|event| match event {
+                crate::world::WorldEvent::Admin(crate::admin::AdminOutcome {
+                    result: Ok(crate::admin::AdminResult::Command(report)),
+                    ..
+                }) => Some(report),
+                _ => None,
+            })
+            .expect("command report")
+            .clone()
+    };
+
+    let check_beta = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        "execute if block 1 64 0 modtest:alpha",
+    );
+    let check_beta_report = command_report(&check_beta);
+    assert_eq!(check_beta_report.result, None, "{check_beta_report:?}");
+
+    let fill_alpha = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut world,
+        2,
+        "fill 0 64 0 3 64 0 minecraft:stone replace modtest:alpha",
+    );
+    let fill_alpha_report = command_report(&fill_alpha);
+    assert_eq!(fill_alpha_report.result, Some(1), "{fill_alpha_report:?}");
+    assert_eq!(
+        world.with_level_for_test(overworld, |level| level.block_state(p_alpha)),
+        stone
+    );
+    assert_eq!(
+        world.with_level_for_test(overworld, |level| level.block_state(p_beta)),
+        beta
+    );
+
+    let fill_dial = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut world,
+        3,
+        "fill 0 64 0 3 64 0 minecraft:stone replace modtest:dial[bbb_state_offset=2]",
+    );
+    let fill_dial_report = command_report(&fill_dial);
+    assert_eq!(fill_dial_report.result, Some(1), "{fill_dial_report:?}");
+    assert_eq!(
+        world.with_level_for_test(overworld, |level| level.block_state(p_dial0)),
+        dial_0
+    );
+    assert_eq!(
+        world.with_level_for_test(overworld, |level| level.block_state(p_dial2)),
+        stone
+    );
+
+    let fill_tag = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut world,
+        4,
+        "fill 0 64 0 3 64 0 minecraft:stone replace #modtest:dials[bbb_state_offset=0]",
+    );
+    let fill_tag_report = command_report(&fill_tag);
+    assert_eq!(fill_tag_report.result, Some(1), "{fill_tag_report:?}");
+    assert_eq!(
+        world.with_level_for_test(overworld, |level| level.block_state(p_dial0)),
+        stone
+    );
+    assert_eq!(
+        world.with_level_for_test(overworld, |level| level.block_state(p_beta)),
+        beta
+    );
+}

@@ -7,7 +7,7 @@ use bbb_registry_codec::PersistentItemStackHolderResolver;
 
 use bbb_server_types::Result;
 
-use super::item_rules::{is_damaged, is_stackable};
+use super::item_rules::{is_damaged, is_stackable_with_registry};
 use super::menu_layout::{armor_menu_slot, equipment_slot_for_item};
 use super::{
     DroppedMenuStack, MenuLayout, MenuSlot, MenuSlotKind, PlayerInventoryMenu, CARRIED_SLOT_SIZE,
@@ -118,7 +118,8 @@ impl PlayerInventoryMenu {
             {
                 let item = self.slot_item(slot).into_owned();
                 if !item.is_empty() {
-                    let full = item.max_stack_size()?;
+                    let full =
+                        item.max_stack_size_with_registry(self.effective_content_registry(resolver))?;
                     self.menu.carried = item.with_count(full);
                 }
                 Ok(())
@@ -265,11 +266,16 @@ impl PlayerInventoryMenu {
             }
             let held = self.slot_item(slot).into_owned();
             let carry = if held.is_empty() { 0 } else { held.count() };
+            let registry = self.effective_content_registry(resolver);
             let max_size = source
-                .max_stack_size()?
-                .min(self.slot_max_stack_size_for(slot, &source)?);
-            let placed = (quick_craft_place_count(drag_size, self.menu.quickcraft_type, &source)?
-                + carry)
+                .max_stack_size_with_registry(registry)?
+                .min(self.slot_max_stack_size_for_with_registry(slot, &source, registry)?);
+            let placed = (quick_craft_place_count_with_registry(
+                drag_size,
+                self.menu.quickcraft_type,
+                &source,
+                registry,
+            )? + carry)
                 .min(max_size);
             remaining -= placed - carry;
             self.set_by_player(
@@ -378,7 +384,13 @@ impl PlayerInventoryMenu {
                         amount,
                     )?;
                     self.menu.carried = remaining;
-                } else if carried.count() <= self.slot_max_stack_size_for(slot, &carried)? {
+                } else if carried.count()
+                    <= self.slot_max_stack_size_for_with_registry(
+                        slot,
+                        &carried,
+                        self.effective_content_registry(resolver),
+                    )?
+                {
                     if let Some(clicked_original) = self.slot_value(slot) {
                         let carried_original = self.menu.carried.clone();
                         self.menu.carried = clicked_original;
@@ -394,7 +406,9 @@ impl PlayerInventoryMenu {
                     }
                 }
             } else if clicked.same_item_same_effective_components(&carried, resolver)? {
-                let room = carried.max_stack_size()? - carried.count();
+                let room =
+                    carried.max_stack_size_with_registry(self.effective_content_registry(resolver))?
+                        - carried.count();
                 let taken =
                     self.slot_safe_take(resolver, maps, slot, clicked.count(), room, creative)?;
                 if !taken.is_empty() {
@@ -435,7 +449,12 @@ impl PlayerInventoryMenu {
             } else {
                 (target_item.is_empty() || self.slot_may_pickup(slot, creative))
                     && self.slot_may_place(slot, &source)?
-                    && source.count() <= self.slot_max_stack_size_for(slot, &source)?
+                    && source.count()
+                        <= self.slot_max_stack_size_for_with_registry(
+                            slot,
+                            &source,
+                            self.effective_content_registry(resolver),
+                        )?
             };
             if allowed {
                 // `target.setByPlayer(source)` (:487-509) reaches the inventory
@@ -514,7 +533,11 @@ impl PlayerInventoryMenu {
         }
         if target_item.is_empty() {
             if self.slot_may_place(slot, &source)? {
-                let max_stack = self.slot_max_stack_size_for(slot, &source)?;
+                let max_stack = self.slot_max_stack_size_for_with_registry(
+                    slot,
+                    &source,
+                    self.effective_content_registry(resolver),
+                )?;
                 if source.count() > max_stack {
                     let moved = source.split(max_stack);
                     self.set_by_player(resolver, maps.as_deref_mut(), slot, moved)?;
@@ -529,7 +552,11 @@ impl PlayerInventoryMenu {
         if !(self.slot_may_pickup(slot, creative) && self.slot_may_place(slot, &source)?) {
             return Ok(());
         }
-        let max_stack = self.slot_max_stack_size_for(slot, &source)?;
+        let max_stack = self.slot_max_stack_size_for_with_registry(
+            slot,
+            &source,
+            self.effective_content_registry(resolver),
+        )?;
         if source.count() > max_stack {
             let moved = source.split(max_stack);
             self.set_by_player(resolver, maps.as_deref_mut(), slot, moved)?;
@@ -623,7 +650,8 @@ impl PlayerInventoryMenu {
         } else {
             (0..self.menu.layout.slot_count()).rev().collect()
         };
-        let carried_max = carried.max_stack_size()?;
+        let carried_max =
+            carried.max_stack_size_with_registry(self.effective_content_registry(resolver))?;
         for pass in 0..2 {
             for target in order.iter().copied() {
                 if carried.count() >= carried_max {
@@ -639,7 +667,12 @@ impl PlayerInventoryMenu {
                 }
                 // The first pass skips full stacks so partial ones are drained
                 // before whole ones are broken up.
-                if pass == 0 && held.count() == held.max_stack_size()? {
+                if pass == 0
+                    && held.count()
+                        == held.max_stack_size_with_registry(
+                            self.effective_content_registry(resolver),
+                        )?
+                {
                     continue;
                 }
                 let taken = self.slot_safe_take(
@@ -679,7 +712,8 @@ impl PlayerInventoryMenu {
             return Ok(false);
         }
         let added = if ignore_size { 0 } else { item.count() };
-        Ok(held.count() + added <= item.max_stack_size()?)
+        Ok(held.count() + added
+            <= item.max_stack_size_with_registry(self.effective_content_registry(resolver))?)
     }
 
     pub fn reset_quick_craft(&mut self) {
@@ -1042,7 +1076,7 @@ impl PlayerInventoryMenu {
         } else {
             (start..end).collect()
         };
-        if is_stackable(stack.summary())? {
+        if is_stackable_with_registry(stack.summary(), self.effective_content_registry(resolver))? {
             for slot in order.iter().copied() {
                 if stack.is_empty() {
                     break;
@@ -1054,7 +1088,11 @@ impl PlayerInventoryMenu {
                     continue;
                 }
                 let total = target.count() + stack.count();
-                let max_stack = self.slot_max_stack_size_for(slot, &target)?;
+                let max_stack = self.slot_max_stack_size_for_with_registry(
+                    slot,
+                    &target,
+                    self.effective_content_registry(resolver),
+                )?;
                 if total <= max_stack {
                     stack.set_count(0);
                     self.set_slot_item_in_place(
@@ -1084,7 +1122,11 @@ impl PlayerInventoryMenu {
             if !target.is_empty() || !self.slot_may_place(slot, stack)? {
                 continue;
             }
-            let max_stack = self.slot_max_stack_size_for(slot, stack)?;
+            let max_stack = self.slot_max_stack_size_for_with_registry(
+                slot,
+                stack,
+                self.effective_content_registry(resolver),
+            )?;
             let moved = stack.split(stack.count().min(max_stack));
             self.set_by_player(resolver, maps.as_deref_mut(), slot, moved)?;
             changed = true;
@@ -1116,12 +1158,18 @@ impl PlayerInventoryMenu {
             return Ok(true);
         }
         let mut last_count = item.count();
+        let fallback_registry = std::sync::Arc::clone(&self.content_registry);
+        let registry = if !resolver.content_registry().is_vanilla_only() {
+            resolver.content_registry()
+        } else {
+            &fallback_registry
+        };
         loop {
             let slot = self
                 .slot_with_remaining_space(resolver, item)?
                 .or_else(|| self.free_slot());
             match slot {
-                Some(slot) => self.add_resource(slot, item)?,
+                Some(slot) => self.add_resource_with_registry(slot, item, registry)?,
                 None => break,
             }
             if item.is_empty() || item.count() >= last_count {
@@ -1157,6 +1205,20 @@ pub fn is_valid_quickcraft_type(kind: i32, creative: bool) -> bool {
 
 /// `AbstractContainerMenu.getQuickCraftPlaceCount` (:735-742).
 pub fn quick_craft_place_count(drag_size: i32, kind: i32, item: &RuntimeItemStack) -> Result<i32> {
+    quick_craft_place_count_with_registry(
+        drag_size,
+        kind,
+        item,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+pub fn quick_craft_place_count_with_registry(
+    drag_size: i32,
+    kind: i32,
+    item: &RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<i32> {
     Ok(match kind {
         QUICKCRAFT_TYPE_CHARITABLE => {
             // `Mth.floor((float) count / size)`; the drag only reaches here
@@ -1164,7 +1226,7 @@ pub fn quick_craft_place_count(drag_size: i32, kind: i32, item: &RuntimeItemStac
             (item.count() as f32 / drag_size as f32).floor() as i32
         }
         QUICKCRAFT_TYPE_GREEDY => 1,
-        QUICKCRAFT_TYPE_CLONE => item.max_stack_size()?,
+        QUICKCRAFT_TYPE_CLONE => item.max_stack_size_with_registry(registry)?,
         _ => item.count(),
     })
 }

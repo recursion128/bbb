@@ -277,8 +277,12 @@ pub fn collect_explosion_resources_with_source(
         item_environment: view.item_environment,
     };
     if let Ok(stacks) = crate::loot_runtime::block_drops(loot, &params, level_random) {
+        let content_registry = view.item_environment.map_or_else(
+            || bbb_protocol::content_registry::ContentRegistry::vanilla().as_ref(),
+            |env| env.item_resolver().content_registry(),
+        );
         for stack in stacks {
-            let _ = append_explosion_stack(collectors, pos, stack);
+            let _ = append_explosion_stack(collectors, pos, stack, content_registry);
         }
     }
 }
@@ -287,10 +291,14 @@ fn append_explosion_stack(
     collectors: &mut Vec<PendingPopResource>,
     pos: BlockPos,
     input: LootStack,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
 ) -> bbb_server_types::Result<()> {
     let mut input =
         bbb_server_types::item_stack::RuntimeItemStack::from_summary(input).into_summary();
-    let limit = crate::inventory::max_stack_size(&input)?;
+    let limit = crate::inventory::item_rules::max_stack_size_with_registry(
+        &input,
+        content_registry,
+    )?;
     for collector in collectors.iter_mut() {
         let Some(to) = collector.stacks.first_mut() else {
             continue;
@@ -300,8 +308,13 @@ fn append_explosion_stack(
         {
             continue;
         }
-        let transferred =
-            (crate::inventory::max_stack_size(to)?.min(16) - to.count).min(input.count);
+        let transferred = (crate::inventory::item_rules::max_stack_size_with_registry(
+            to,
+            content_registry,
+        )?
+        .min(16)
+            - to.count)
+            .min(input.count);
         to.count += transferred;
         input.count -= transferred;
         if bbb_registry_codec::item_stack_summary_is_empty(&input) {

@@ -91,6 +91,12 @@ fn current_damage_clamps_negative_max_damage_and_mod_max_stack_size_applies() {
         component_patch: Default::default(),
     };
     assert_eq!(max_stack_size_with_registry(&stack, &registry).unwrap(), 16);
+    assert_eq!(
+        crate::item_stack::RuntimeItemStack::from_summary(stack.clone())
+            .max_stack_size_with_registry(&registry)
+            .unwrap(),
+        16
+    );
 
     stack.component_patch.damage = Some(5);
     add_patched_component(&mut stack, VANILLA_DATA_COMPONENT_DAMAGE_TYPE_ID);

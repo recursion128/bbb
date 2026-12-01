@@ -19,7 +19,10 @@ impl WorldContainerAccess<'_> {
         let mut full = true;
         for slot in 0..HOPPER_CONTAINER_SIZE {
             let item = self.get_item(hopper, slot)?;
-            if item.is_empty() || item.count() != item.max_stack_size()? {
+            if item.is_empty()
+                || item.count()
+                    != item.max_stack_size_with_registry(self.world.registries.content_registry())?
+            {
                 full = false;
                 break;
             }
@@ -145,7 +148,9 @@ impl WorldContainerAccess<'_> {
     ) -> Result<bool> {
         for slot in self.slots(into, Some(direction)) {
             let item = self.get_item(into, slot)?;
-            if item.count() < item.max_stack_size()? {
+            if item.count()
+                < item.max_stack_size_with_registry(self.world.registries.content_registry())?
+            {
                 return self.eject_into_available(from, into, direction);
             }
         }

@@ -80,7 +80,10 @@ impl ChunkStore {
                     let features = ChunkFeaturesState {
                         postprocessing_positions: self.postprocessing_positions(chunk.0, chunk.1),
                         carving_mask: Vec::new(),
-                        final_heightmaps: FeatureHeightmaps::prime(&self.loaded(chunk).column),
+                        final_heightmaps: FeatureHeightmaps::prime_with_registry(
+                            &self.loaded(chunk).column,
+                            self.content_registry(),
+                        ),
                     };
                     self.set_generation(chunk, ChunkGenerationState::Features(features));
                 }

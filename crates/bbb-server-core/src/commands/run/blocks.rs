@@ -1,15 +1,18 @@
 //! `/setblock`, `/fill` and `/clone`: the block, predicate and box helpers they share.
 
 use bbb_protocol::{
-    block_state_types::{vanilla_block_state_block_type_id, vanilla_block_state_identity},
+    block_state_types::vanilla_block_state_identity,
     component_literal_nbt,
+    content_registry::ContentRegistry,
     packets::BlockPos,
     NbtSummaryValue,
 };
 
 use bbb_registry_codec::PersistentItemStackHolderResolver;
+use bbb_server_types::block_queries::block_type_of_with_registry;
 use bbb_server_types::block_state_parse::{
-    block_entity_data_matches, block_predicate_property_matches,
+    block_entity_data_matches, block_predicate_property_matches_with_registry,
+    MOD_STATE_OFFSET_PROPERTY,
 };
 use bbb_server_types::fluid::{air_block_state_id, block_state_fluid_state, block_state_is_air};
 use bbb_server_types::save::Java26LevelKey;
@@ -684,17 +687,28 @@ pub(crate) fn block_predicate_matches(
     block_entity_data: Option<&NbtSummaryValue>,
     tags: &crate::registry_tags::RegistryTagSnapshot,
 ) -> bool {
+    let registry = tags.content_registry();
     match predicate {
         CommandBlockPredicate::Block(input) => {
             // `:81-83`: the block, not the state.
-            if vanilla_block_state_block_type_id(state)
-                != vanilla_block_state_block_type_id(input.state)
-            {
+            let Some(actual_block) = block_type_of_with_registry(state, registry) else {
+                return false;
+            };
+            let Some(expected_block) = block_type_of_with_registry(input.state, registry) else {
+                return false;
+            };
+            if actual_block != expected_block {
                 return false;
             }
             // `:85-89`: only the properties the argument wrote out.
             if !input.defined_properties.iter().all(|property| {
-                block_state_property(state, property) == block_state_property(input.state, property)
+                let Some(actual) = block_state_property(state, property, registry) else {
+                    return false;
+                };
+                let Some(expected) = block_state_property(input.state, property, registry) else {
+                    return false;
+                };
+                actual == expected
             }) {
                 return false;
             }
@@ -714,9 +728,14 @@ pub(crate) fn block_predicate_matches(
             // its property does not accept, both refuse rather than pass. The
             // value is resolved by the candidate's own definition, so an
             // integer property admits every spelling `parseInt` reads --
-            // `block_predicate_property_matches` is the reader's own rule.
+            // `block_predicate_property_matches_with_registry` is the reader's own rule.
             if !vague_properties.iter().all(|(property, value)| {
-                block_predicate_property_matches(state, property.units(), value.units())
+                block_predicate_property_matches_with_registry(
+                    state,
+                    property.units(),
+                    value.units(),
+                    registry,
+                )
             }) {
                 return false;
             }
@@ -748,11 +767,12 @@ pub(super) fn block_entity_data_at(
         })
 }
 
-/// One property of a block state as the generated registry spells it, or
-/// `None` when the state does not carry that property at all.
-fn block_state_property(state: i32, property: &str) -> Option<String> {
-    vanilla_block_state_identity(state)?
-        .properties
-        .get(property)
-        .cloned()
+/// One property of a block state as the generated registry or BBB content
+/// registry spells it, or `None` when the state does not carry that property.
+fn block_state_property(state: i32, property: &str, registry: &ContentRegistry) -> Option<String> {
+    if let Some(identity) = vanilla_block_state_identity(state) {
+        return identity.properties.get(property).cloned();
+    }
+    let (spec, offset) = registry.block_by_state_id(state)?;
+    (spec.state_count > 1 && property == MOD_STATE_OFFSET_PROPERTY).then(|| offset.to_string())
 }

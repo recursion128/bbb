@@ -223,7 +223,10 @@ impl AbstractFurnaceBlockEntity {
         if slot >= self.items.len() {
             return Ok(false);
         }
-        let max = crate::inventory::container_max_stack_size(&item)?;
+        let max = crate::inventory::container_max_stack_size_with_registry(
+            &item,
+            resolver.content_registry(),
+        )?;
         item.set_count(item.count().min(max));
         if slot == SLOT_INPUT {
             self.set_original_input(resolver, item, cooking_total_time)
@@ -340,7 +343,10 @@ impl AbstractFurnaceBlockEntity {
         if !output.same_item_same_effective_components(burn_result, resolver)? {
             return Ok(false);
         }
-        let ceiling = crate::inventory::container_max_stack_size(burn_result)?;
+        let ceiling = crate::inventory::container_max_stack_size_with_registry(
+            burn_result,
+            resolver.content_registry(),
+        )?;
         Ok(output.count() + burn_result.count() <= ceiling)
     }
 

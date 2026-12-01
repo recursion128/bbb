@@ -106,7 +106,7 @@ impl CrafterBlockEntity {
         let Some(current) = self.items.get(slot) else {
             return Ok(false);
         };
-        if current.count() >= current.max_stack_size()? {
+        if current.count() >= current.max_stack_size_with_registry(resolver.content_registry())? {
             return Ok(false);
         }
         if slot_is_empty(current) {

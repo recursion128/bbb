@@ -39,7 +39,9 @@ use crate::fluid::{above, with_property};
 use crate::redstone::SignalSources;
 use crate::world::simulation_level::placement_raw_brightness;
 use crate::world::{is_in_world_bounds, LevelId, ServerLevel, ServerWorld, WorldEvent};
-use bbb_server_types::block_queries::{block_type_of, is_shulker_box, DIRECTION_VALUES};
+use bbb_server_types::block_queries::{
+    block_type_of, block_type_of_with_registry, is_shulker_box, DIRECTION_VALUES,
+};
 use std::cell::RefCell;
 
 fn placement_block_state(chunks: &mut ChunkStore, pos: BlockPos) -> i32 {
@@ -148,8 +150,20 @@ fn held_block_entity_data_contains(item: &ItemStackSummary, key: &str) -> bool {
 /// scaffolding and powder snow (`ScaffoldingBlock.java:137-139`,
 /// `PowderSnowBlock.java:116-131`), and a cube for a shulker box that has no
 /// block entity yet (`ShulkerBoxBlock.java:152-156`).
-fn placement_collision_boxes(state: i32, pos: BlockPos) -> Option<Vec<Aabb>> {
-    match block_type_of(state)? {
+fn placement_collision_boxes(
+    state: i32,
+    pos: BlockPos,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<Vec<Aabb>> {
+    let Some(block_type_id) = block_type_of(state) else {
+        let (spec, _) = content_registry.block_by_state_id(state)?;
+        return Some(if spec.full_cube_collision {
+            vec![Aabb::of_block(BlockPos { x: 0, y: 0, z: 0 })]
+        } else {
+            Vec::new()
+        });
+    };
+    match block_type_id {
         VANILLA_BLOCK_SCAFFOLDING_ID | VANILLA_BLOCK_POWDER_SNOW_ID => Some(Vec::new()),
         _ if is_shulker_box(state) => Some(vec![Aabb::of_block(BlockPos { x: 0, y: 0, z: 0 })]),
         _ => positioned_shapes::collision_boxes(state, pos),
@@ -158,8 +172,13 @@ fn placement_collision_boxes(state: i32, pos: BlockPos) -> Option<Vec<Aabb>> {
 
 /// `CollisionGetter.isUnobstructed` (`CollisionGetter.java:30-33`,
 /// `EntityGetter.java:33-48`) with no source entity.
-fn placement_is_unobstructed(state: i32, pos: BlockPos, entities: &EntityStore) -> Option<bool> {
-    let shape = placement_collision_boxes(state, pos)?;
+fn placement_is_unobstructed(
+    state: i32,
+    pos: BlockPos,
+    entities: &EntityStore,
+    content_registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<bool> {
+    let shape = placement_collision_boxes(state, pos, content_registry)?;
     let bodies = EntityBodyReadView::new(entities, None, None);
     for unit in shape {
         let placed = Aabb {
@@ -266,12 +285,17 @@ impl ServerWorld {
             Some(VanillaGetStateForPlacementOverride::BedBlock) => {
                 let head = relative(context.pos, context.horizontal_direction);
                 let head_state = self.placement_block_state(dimension, head);
-                block_type_of(head_state)?;
-                if !block_behavior::can_replace_for_placement(item_type_id, head_state, context)?
-                    || !self
-                        .level_by_id(&dimension)
-                        .world_border
-                        .contains_block_at(head, self.game_time())
+                let content_registry = self.registries.content_registry();
+                block_type_of_with_registry(head_state, content_registry)?;
+                if !block_behavior::can_replace_for_placement_with_registry(
+                    item_type_id,
+                    head_state,
+                    context,
+                    content_registry,
+                )? || !self
+                    .level_by_id(&dimension)
+                    .world_border
+                    .contains_block_at(head, self.game_time())
                 {
                     return None;
                 }
@@ -367,8 +391,14 @@ impl ServerWorld {
             return Some(false);
         }
         let upper_state = self.placement_block_state(dimension, upper);
-        block_type_of(upper_state)?;
-        block_behavior::can_replace_for_placement(item_type_id, upper_state, context)
+        let content_registry = self.registries.content_registry();
+        block_type_of_with_registry(upper_state, content_registry)?;
+        block_behavior::can_replace_for_placement_with_registry(
+            item_type_id,
+            upper_state,
+            context,
+            content_registry,
+        )
     }
 
     fn pure_placement_state(
@@ -380,6 +410,7 @@ impl ServerWorld {
     ) -> Option<i32> {
         let dimension = dimension.into();
         let tags = self.registries.registry_tags_shared();
+        let content_registry = std::sync::Arc::clone(self.registries.content_registry_arc());
         let ServerLevel {
             chunks, entities, ..
         } = self.levels.get_mut(&dimension)?;
@@ -390,7 +421,7 @@ impl ServerWorld {
                 view,
                 &*tags,
                 read,
-                &mut |state, pos| placement_is_unobstructed(state, pos, entities),
+                &mut |state, pos| placement_is_unobstructed(state, pos, entities, &content_registry),
                 Some(brightness),
                 sources,
             )
@@ -423,7 +454,12 @@ impl ServerWorld {
         pos: BlockPos,
     ) -> Option<bool> {
         let dimension = dimension.into();
-        placement_is_unobstructed(state, pos, &self.level_by_id(&dimension).entities)
+        placement_is_unobstructed(
+            state,
+            pos,
+            &self.level_by_id(&dimension).entities,
+            self.registries.content_registry(),
+        )
     }
 
     fn coral_placement_state(
@@ -437,7 +473,7 @@ impl ServerWorld {
         let block = BlockTickType::of_block_state(state)?;
         for direction in DIRECTION_VALUES {
             let neighbour = self.placement_block_state(dimension, relative(pos, direction));
-            block_type_of(neighbour)?;
+            block_type_of_with_registry(neighbour, self.registries.content_registry())?;
             if self.tags().fluid_in_tag(
                 block_state_fluid_state(neighbour).identity(),
                 coral::WATER_TAG,
@@ -466,7 +502,7 @@ impl ServerWorld {
         let kind = growing_plant::growing_plant_kind(default)?;
         if owner == VanillaGetStateForPlacementOverride::KelpBlock {
             let replaced = self.placement_block_state(dimension, pos);
-            block_type_of(replaced)?;
+            block_type_of_with_registry(replaced, self.registries.content_registry())?;
             let fluid = block_state_fluid_state(replaced);
             if !fluid.is_same_family(FluidFamily::Water) || !fluid.is_full() {
                 return None;
@@ -474,7 +510,7 @@ impl ServerWorld {
         }
         let growth_state =
             self.placement_block_state(dimension, relative(pos, kind.growth_direction()));
-        block_type_of(growth_state)?;
+        block_type_of_with_registry(growth_state, self.registries.content_registry())?;
         if state_is_block(growth_state, kind.head_block_type_id())
             || state_is_block(growth_state, kind.body_block_type_id())
         {
@@ -521,6 +557,7 @@ impl ServerWorld {
                     player.shared_flag(VANILLA_ENTITY_SHARED_FLAG_SHIFT_KEY_DOWN),
                 )
             });
+        let content_registry = std::sync::Arc::clone(self.registries.content_registry_arc());
         let replaceable = |pos: BlockPos, state: i32, replacing_clicked: bool| {
             let Some(item_id) = held.item_id() else {
                 return false;
@@ -536,7 +573,12 @@ impl ServerWorld {
                 secondary_use_active,
                 inside: false,
             };
-            block_behavior::can_replace_for_placement(item_id, state, context) == Some(true)
+            block_behavior::can_replace_for_placement_with_registry(
+                item_id,
+                state,
+                context,
+                &content_registry,
+            ) == Some(true)
         };
         let pos = if replaceable(clicked, self.block_state_or_air(dimension, clicked), true) {
             clicked

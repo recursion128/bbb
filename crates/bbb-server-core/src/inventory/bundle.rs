@@ -18,7 +18,7 @@ use bbb_registry_codec::UnavailableHolderResolver;
 use bbb_server_types::item_stack::RuntimeItemStack;
 use bbb_server_types::Result;
 
-use super::item_rules::is_stackable;
+use super::item_rules::is_stackable_with_registry;
 use super::menu_layout::item_places_a_shulker_box;
 use super::PlayerInventoryMenu;
 
@@ -104,9 +104,12 @@ fn bundle_items(item: &RuntimeItemStack) -> Option<Vec<RuntimeItemStack>> {
 }
 
 /// `BundleContents.getWeight` (`BundleContents.java:69-77`).
-fn item_weight(item: &RuntimeItemStack) -> Option<Fraction> {
+fn item_weight(
+    item: &RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<Fraction> {
     if let Some(nested) = bundle_items(item) {
-        return contents_weight(&nested)?.add(Fraction::new(1, 16)?);
+        return contents_weight(&nested, registry)?.add(Fraction::new(1, 16)?);
     }
     let bees = item
         .component_nbt(
@@ -117,13 +120,16 @@ fn item_weight(item: &RuntimeItemStack) -> Option<Fraction> {
     if matches!(bees, Some(NbtSummaryValue::List(bees)) if !bees.is_empty()) {
         return Some(Fraction::ONE);
     }
-    Fraction::new(1, i128::from(item.max_stack_size().ok()?))
+    Fraction::new(1, i128::from(item.max_stack_size_with_registry(registry).ok()?))
 }
 
 /// `BundleContents.computeContentWeight` (`BundleContents.java:50-67`).
-fn contents_weight(items: &[RuntimeItemStack]) -> Option<Fraction> {
+fn contents_weight(
+    items: &[RuntimeItemStack],
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<Fraction> {
     items.iter().try_fold(Fraction::ZERO, |weight, item| {
-        weight.add(item_weight(item)?.times(item.count())?)
+        weight.add(item_weight(item, registry)?.times(item.count())?)
     })
 }
 
@@ -141,9 +147,12 @@ struct Contents {
 impl Contents {
     /// `None` for a stack without the component, or one whose weight cannot
     /// be computed (Vanilla would empty it).
-    fn read(bundle: &RuntimeItemStack) -> Option<Self> {
+    fn read(
+        bundle: &RuntimeItemStack,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Option<Self> {
         let items = bundle_items(bundle)?;
-        let weight = contents_weight(&items)?;
+        let weight = contents_weight(&items, registry)?;
         Some(Self { items, weight })
     }
 
@@ -178,7 +187,8 @@ impl Contents {
         if !can_be_in_bundle(add) {
             return Ok(0);
         }
-        let Some(item_weight) = item_weight(add) else {
+        let registry = resolver.content_registry();
+        let Some(item_weight) = item_weight(add, registry) else {
             return Ok(0);
         };
         let amount = add.count().min(self.max_amount_to_add(item_weight));
@@ -193,7 +203,7 @@ impl Contents {
         };
         self.weight = weight;
         let mut index = None;
-        if is_stackable(add.summary())? {
+        if is_stackable_with_registry(add.summary(), registry)? {
             for (candidate, item) in self.items.iter().enumerate() {
                 if item.same_item_same_effective_components(add, resolver)? {
                     index = Some(candidate);
@@ -214,7 +224,11 @@ impl Contents {
     }
 
     /// `removeOne` (`BundleContents.java:236-246`).
-    fn remove_one(&mut self, selected: Option<i32>) -> Option<RuntimeItemStack> {
+    fn remove_one(
+        &mut self,
+        selected: Option<i32>,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Option<RuntimeItemStack> {
         if self.items.is_empty() {
             return None;
         }
@@ -223,7 +237,7 @@ impl Contents {
             .filter(|index| *index < self.items.len())
             .unwrap_or(0);
         let stack = self.items.remove(index);
-        self.weight = item_weight(&stack)
+        self.weight = item_weight(&stack, registry)
             .and_then(|weight| weight.times(stack.count()))
             .and_then(|removed| self.weight.sub(removed))
             .unwrap_or(Fraction::ZERO);
@@ -253,10 +267,20 @@ impl Contents {
 pub fn bundle_remove_one(
     bundle: &RuntimeItemStack,
 ) -> Result<Option<(RuntimeItemStack, RuntimeItemStack)>> {
-    let Some(mut contents) = Contents::read(bundle) else {
+    bundle_remove_one_with_registry(
+        bundle,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+pub fn bundle_remove_one_with_registry(
+    bundle: &RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<Option<(RuntimeItemStack, RuntimeItemStack)>> {
+    let Some(mut contents) = Contents::read(bundle, registry) else {
         return Ok(None);
     };
-    let Some(removed) = contents.remove_one(None) else {
+    let Some(removed) = contents.remove_one(None, registry) else {
         return Ok(None);
     };
     Ok(Some((contents.write(bundle)?, removed)))
@@ -355,14 +379,17 @@ impl PlayerInventoryMenu {
         bundle: &RuntimeItemStack,
         creative: bool,
     ) -> Result<bool> {
-        let Some(mut contents) = Contents::read(bundle) else {
+        let registry = resolver.content_registry();
+        let Some(mut contents) = Contents::read(bundle, registry) else {
             return Ok(false);
         };
         let other = self.slot_item(slot).into_owned();
         if primary && !other.is_empty() {
             // `Mutable.tryTransfer` (`BundleContents.java:217-226`).
             let mut inserted = 0;
-            if let Some(weight) = item_weight(&other).filter(|_| can_be_in_bundle(&other)) {
+            if let Some(weight) =
+                item_weight(&other, registry).filter(|_| can_be_in_bundle(&other))
+            {
                 let max = contents.max_amount_to_add(weight);
                 let mut taken = self.slot_safe_take(
                     resolver,
@@ -380,7 +407,7 @@ impl PlayerInventoryMenu {
                 BundleSound::InsertFail
             });
         } else if !primary && other.is_empty() {
-            if let Some(removed) = contents.remove_one(None) {
+            if let Some(removed) = contents.remove_one(None, registry) {
                 let mut remainder =
                     self.slot_safe_insert(resolver, maps, slot, removed.clone(), removed.count())?;
                 if remainder.count() > 0 {
@@ -412,7 +439,8 @@ impl PlayerInventoryMenu {
             return Ok(false);
         }
         let bundle = self.slot_item(slot).into_owned();
-        let Some(mut contents) = Contents::read(&bundle) else {
+        let registry = resolver.content_registry();
+        let Some(mut contents) = Contents::read(&bundle, registry) else {
             return Ok(false);
         };
         let allow_modification =
@@ -432,7 +460,9 @@ impl PlayerInventoryMenu {
             });
         } else if other_empty {
             if allow_modification {
-                if let Some(removed) = contents.remove_one(self.selected_bundle_item(slot)) {
+                if let Some(removed) =
+                    contents.remove_one(self.selected_bundle_item(slot), registry)
+                {
                     self.clear_bundle_selection(slot);
                     self.menu.bundle_sounds.push(BundleSound::RemoveOne);
                     self.menu.carried = removed;
@@ -687,7 +717,13 @@ mod tests {
         menu.set_carried(stack(VANILLA_ITEM_STONE_ID, 32));
         click(&mut menu, A, 0);
         let inner = menu.slot_item(A).into_owned();
-        assert_eq!(item_weight(&inner), Fraction::new(9, 16));
+        assert_eq!(
+            item_weight(
+                &inner,
+                bbb_protocol::content_registry::ContentRegistry::vanilla()
+            ),
+            Fraction::new(9, 16)
+        );
 
         menu.set_by_player(
             crate::inventory::test_item_resolver(),

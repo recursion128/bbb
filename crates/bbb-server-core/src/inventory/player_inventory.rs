@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::item_rules::{
-    add_patched_component, has_component, is_damaged, is_stackable, remove_patched_component,
+    add_patched_component, has_component, is_damaged, is_stackable_with_registry,
+    remove_patched_component,
 };
 use super::menu_layout::{
     addressable_slot_count, is_equippable_in_slot, item_places_a_shulker_box, player_inventory_slot,
@@ -258,7 +259,8 @@ impl PlayerInventoryMenu {
         index: usize,
         item: bbb_server_types::item_stack::RuntimeItemStack,
     ) -> Result<bool> {
-        self.ender_chest.set(index, item)
+        self.ender_chest
+            .set_with_registry(index, item, &self.content_registry)
     }
 
     /// `PlayerEnderChestContainer.fromSlots`
@@ -266,7 +268,7 @@ impl PlayerInventoryMenu {
     pub fn install_ender_chest_slots(&mut self, items: &[RuntimeItemStack]) -> Result<bool> {
         let mut items = items.to_vec();
         for item in &mut items {
-            super::ender_chest::limit_size(item)?;
+            super::ender_chest::limit_size_with_registry(item, &self.content_registry)?;
         }
         Ok(self.ender_chest.install(items))
     }
@@ -550,15 +552,38 @@ impl PlayerInventoryMenu {
         slot_item: &RuntimeItemStack,
         new_item: &RuntimeItemStack,
     ) -> Result<bool> {
+        let registry = self.effective_content_registry(resolver);
         Ok(slot_item.item_id().is_some()
             && slot_item.same_item_same_effective_components(new_item, resolver)?
-            && is_stackable(slot_item.summary())?
-            && slot_item.count() < self.container_max_stack_size(slot_item)?)
+            && is_stackable_with_registry(slot_item.summary(), registry)?
+            && slot_item.count() < self.container_max_stack_size_with_registry(slot_item, registry)?)
     }
 
     /// `Container.getMaxStackSize(ItemStack)` (Container.java:38-40).
     pub fn container_max_stack_size(&self, item: &RuntimeItemStack) -> Result<i32> {
-        Ok(item.max_stack_size()?.min(CONTAINER_MAX_STACK_SIZE))
+        self.container_max_stack_size_with_registry(item, &self.content_registry)
+    }
+
+    pub(super) fn container_max_stack_size_with_registry(
+        &self,
+        item: &RuntimeItemStack,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<i32> {
+        Ok(item
+            .max_stack_size_with_registry(registry)?
+            .min(CONTAINER_MAX_STACK_SIZE))
+    }
+
+    pub(super) fn effective_content_registry<'a>(
+        &'a self,
+        resolver: &'a dyn PersistentItemStackHolderResolver,
+    ) -> &'a bbb_protocol::content_registry::ContentRegistry {
+        let from_resolver = resolver.content_registry();
+        if !from_resolver.is_vanilla_only() {
+            from_resolver
+        } else {
+            &self.content_registry
+        }
     }
 
     /// `Inventory.getSlotWithRemainingSpace` (Inventory.java:223-239). The held
@@ -591,12 +616,22 @@ impl PlayerInventoryMenu {
     /// `setPopTime` is left out on purpose: the pop time drives the client's
     /// own pickup animation and never reaches the wire.
     pub fn add_resource(&mut self, slot: usize, item: &mut RuntimeItemStack) -> Result<()> {
+        let registry = Arc::clone(&self.content_registry);
+        self.add_resource_with_registry(slot, item, &registry)
+    }
+
+    pub(super) fn add_resource_with_registry(
+        &mut self,
+        slot: usize,
+        item: &mut RuntimeItemStack,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<()> {
         let count = item.count();
         let empty = self.inventory[slot].is_empty();
         let capacity = if empty {
-            self.container_max_stack_size(item)?
+            self.container_max_stack_size_with_registry(item, registry)?
         } else {
-            self.container_max_stack_size(&self.inventory[slot])?
+            self.container_max_stack_size_with_registry(&self.inventory[slot], registry)?
         };
         let to_add = count.min(capacity - self.inventory[slot].count());
         if to_add <= 0 {
@@ -623,6 +658,17 @@ impl PlayerInventoryMenu {
         item: &mut RuntimeItemStack,
         has_infinite_materials: bool,
     ) -> Result<bool> {
+        let registry = Arc::clone(&self.content_registry);
+        self.add_with_registry(slot, item, has_infinite_materials, &registry)
+    }
+
+    pub(super) fn add_with_registry(
+        &mut self,
+        slot: usize,
+        item: &mut RuntimeItemStack,
+        has_infinite_materials: bool,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<bool> {
         if item.item_id().is_none() || item.count() <= 0 {
             return Ok(false);
         }
@@ -633,7 +679,7 @@ impl PlayerInventoryMenu {
         }
         let mut last_count = item.count();
         loop {
-            self.add_resource(slot, item)?;
+            self.add_resource_with_registry(slot, item, registry)?;
             if item.item_id().is_none() || item.count() <= 0 || item.count() >= last_count {
                 break;
             }
@@ -659,6 +705,12 @@ impl PlayerInventoryMenu {
         has_infinite_materials: bool,
     ) -> Result<Vec<usize>> {
         let mut filled = Vec::new();
+        let fallback_registry = Arc::clone(&self.content_registry);
+        let registry = if !resolver.content_registry().is_vanilla_only() {
+            resolver.content_registry()
+        } else {
+            &fallback_registry
+        };
         while item.item_id().is_some() && item.count() > 0 {
             let Some(slot) = self
                 .slot_with_remaining_space(resolver, item)?
@@ -666,7 +718,7 @@ impl PlayerInventoryMenu {
             else {
                 break;
             };
-            let space = item.max_stack_size()? - self.inventory[slot].count();
+            let space = item.max_stack_size_with_registry(registry)? - self.inventory[slot].count();
             let mut split = item.with_count(item.count().min(space));
             if split.count() <= 0 {
                 // Vanilla splits off a non-positive amount here and loops
@@ -677,7 +729,7 @@ impl PlayerInventoryMenu {
                 break;
             }
             item.set_count(item.count() - (split.count()));
-            if self.add(slot, &mut split, has_infinite_materials)? {
+            if self.add_with_registry(slot, &mut split, has_infinite_materials, registry)? {
                 filled.push(slot);
             }
         }
@@ -748,7 +800,14 @@ impl PlayerInventoryMenu {
             }
             Some(MenuSlot::Container(index)) => {
                 if self.ender_chest_menu {
-                    self.ender_chest.set(index, item.clone())?;
+                    let fallback = Arc::clone(&self.content_registry);
+                    let registry = if !resolver.content_registry().is_vanilla_only() {
+                        resolver.content_registry()
+                    } else {
+                        &fallback
+                    };
+                    self.ender_chest
+                        .set_with_registry(index, item.clone(), registry)?;
                 }
                 self.container[index] = item;
                 self.menu_container_changed(resolver, index)?;
@@ -900,6 +959,15 @@ impl PlayerInventoryMenu {
     /// `FurnaceFuelSlot`'s override (`FurnaceFuelSlot.java:22-25`), which caps
     /// a bucket at one whatever its own stack size is.
     pub fn slot_max_stack_size_for(&self, slot: i16, item: &RuntimeItemStack) -> Result<i32> {
+        self.slot_max_stack_size_for_with_registry(slot, item, &self.content_registry)
+    }
+
+    pub(super) fn slot_max_stack_size_for_with_registry(
+        &self,
+        slot: i16,
+        item: &RuntimeItemStack,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<i32> {
         let max = if self.menu.layout.slot_kind(slot) == MenuSlotKind::FurnaceFuel
             && item.item_id() == Some(bbb_protocol::item_types::VANILLA_ITEM_BUCKET_ID)
         {
@@ -907,7 +975,7 @@ impl PlayerInventoryMenu {
         } else {
             self.slot_max_stack_size(slot)
         };
-        Ok(max.min(item.max_stack_size()?))
+        Ok(max.min(item.max_stack_size_with_registry(registry)?))
     }
 
     /// `Slot.mayPlace` (Slot.java:44-45) with the `ResultSlot` and `ArmorSlot`
@@ -1272,9 +1340,10 @@ impl PlayerInventoryMenu {
             return Ok(input);
         }
         let held = self.slot_item(slot).into_owned();
+        let registry = self.effective_content_registry(resolver);
         let transferable = amount
             .min(input.count())
-            .min(self.slot_max_stack_size_for(slot, &input)? - held.count());
+            .min(self.slot_max_stack_size_for_with_registry(slot, &input, registry)? - held.count());
         if transferable <= 0 {
             return Ok(input);
         }

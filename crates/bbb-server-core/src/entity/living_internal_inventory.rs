@@ -47,7 +47,9 @@ impl LivingInternalInventory {
         resolver: &dyn PersistentItemStackHolderResolver,
         mut stack: RuntimeItemStack,
     ) -> RuntimeItemStack {
-        let max = stack.max_stack_size().unwrap_or(64);
+        let max = stack
+            .max_stack_size_with_registry(resolver.content_registry())
+            .unwrap_or(64);
         for slot in &mut self.items {
             if slot.as_ref().is_some_and(RuntimeItemStack::is_empty) {
                 *slot = None;
@@ -87,7 +89,10 @@ impl LivingInternalInventory {
             let Some(target) = slot.as_ref().filter(|target| !target.is_empty()) else {
                 return Ok(true);
             };
-            if target.count() < target.max_stack_size().unwrap_or(64)
+            if target.count()
+                < target
+                    .max_stack_size_with_registry(resolver.content_registry())
+                    .unwrap_or(64)
                 && target.same_item_same_effective_components(stack, resolver)?
             {
                 return Ok(true);

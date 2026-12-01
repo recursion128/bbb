@@ -30,8 +30,11 @@ fn usable_for_crafting(item: &RuntimeItemStack) -> Result<bool> {
         && !has_component(item.summary(), VANILLA_DATA_COMPONENT_CUSTOM_NAME_TYPE_ID)?)
 }
 
-fn max_stack_of(item_id: i32) -> Result<i32> {
-    RuntimeItemStack::from_summary(item_stack(item_id, 1)).max_stack_size()
+fn max_stack_of(
+    item_id: i32,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Result<i32> {
+    RuntimeItemStack::from_summary(item_stack(item_id, 1)).max_stack_size_with_registry(registry)
 }
 
 /// `StackedContents.RecipePicker` (`StackedContents.java:116-407`): each
@@ -205,12 +208,13 @@ impl PlayerInventoryMenu {
         // `Inventory.fillStackedContents` (`Inventory.java:514-518`) and the
         // menu's own slots: a crafting grid accounts like the inventory, a
         // furnace's block entity accounts every slot as it is.
+        let registry = self.effective_content_registry(resolver);
         let mut available = BTreeMap::new();
         for item in &self.inventory[..INVENTORY_SIZE] {
             if !item.is_empty() && usable_for_crafting(item)? {
                 *available
                     .entry(item.item_id().expect("non-empty"))
-                    .or_insert(0) += item.count().min(item.max_stack_size()?);
+                    .or_insert(0) += item.count().min(item.max_stack_size_with_registry(registry)?);
             }
         }
         for &slot in &accounted {
@@ -220,7 +224,7 @@ impl PlayerInventoryMenu {
             }
             *available
                 .entry(item.item_id().expect("non-empty"))
-                .or_insert(0) += item.count().min(item.max_stack_size()?);
+                .or_insert(0) += item.count().min(item.max_stack_size_with_registry(registry)?);
         }
         let stacked = StackedItems::new(&available, placement.ingredients(), tags);
         if stacked.pick(1).is_none() {
@@ -251,7 +255,7 @@ impl PlayerInventoryMenu {
             .collect();
         if matches_placed {
             for item in &placed {
-                if biggest.min(item.max_stack_size()?) < item.count() + 1 {
+                if biggest.min(item.max_stack_size_with_registry(registry)?) < item.count() + 1 {
                     return nothing;
                 }
             }
@@ -274,7 +278,7 @@ impl PlayerInventoryMenu {
         // `clampToMaxStackSize` (`:137-143`).
         let mut adjusted = amount;
         for &item in &picks {
-            adjusted = adjusted.min(max_stack_of(item)?);
+            adjusted = adjusted.min(max_stack_of(item, registry)?);
         }
         if adjusted != amount {
             match stacked.pick(adjusted) {
@@ -403,8 +407,9 @@ impl PlayerInventoryMenu {
             if free_slots.len() > free_in_inventory {
                 return Ok(false);
             }
+            let registry = self.effective_content_registry(resolver);
             for listed in &mut free_slots {
-                let max = listed.max_stack_size()?;
+                let max = listed.max_stack_size_with_registry(registry)?;
                 if listed.item_id() == item.item_id()
                     && listed.count() != max
                     && listed.count() + item.count() <= max

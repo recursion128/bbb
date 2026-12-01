@@ -87,3 +87,28 @@ fn block_states_project_onto_the_fluid_states_liquid_block_caches() {
     }
     assert_eq!(FluidState::Empty.create_legacy_block(), air());
 }
+
+#[test]
+fn waterlogged_copper_grates_preserve_falling_water_source() {
+    for grate in [
+        "minecraft:copper_grate",
+        "minecraft:exposed_copper_grate",
+        "minecraft:weathered_copper_grate",
+        "minecraft:oxidized_copper_grate",
+        "minecraft:waxed_copper_grate",
+        "minecraft:waxed_exposed_copper_grate",
+        "minecraft:waxed_weathered_copper_grate",
+        "minecraft:waxed_oxidized_copper_grate",
+    ] {
+        assert_eq!(
+            block_state_fluid_state(state_of(grate, &[("waterlogged", "true")])),
+            FluidState::source(FluidFamily::Water, true),
+            "{grate} inherits WaterloggedTransparentBlock.getFluidState (getSource(true))"
+        );
+        assert_eq!(
+            block_state_fluid_state(state_of(grate, &[("waterlogged", "false")])),
+            FluidState::Empty,
+            "{grate} is empty when not waterlogged"
+        );
+    }
+}

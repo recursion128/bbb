@@ -2745,3 +2745,163 @@ fn a_door_hinges_by_complete_neighbor_doors() {
         }
     }
 }
+
+#[test]
+fn registered_custom_block_item_placement_honors_collision_and_level_ctx_content_registry() {
+    use bbb_protocol::content_registry::{ModBlockRegistration, ModItemRegistration};
+    use bbb_server_worldgen::WorldGenLevel;
+
+    let mut plugins = crate::plugin::ServerPluginRegistryBuilder::new();
+    plugins
+        .register_block(ModBlockRegistration {
+            resource_id: "modtest:solid_pillar".to_string(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 1.5,
+            full_cube_collision: true,
+            dynamic_light_rgb: None,
+        })
+        .register_item(ModItemRegistration {
+            resource_id: "modtest:solid_pillar".to_string(),
+            max_stack_size: 64,
+            is_block_item: true,
+        })
+        .register_block(ModBlockRegistration {
+            resource_id: "modtest:mist_veil".to_string(),
+            state_count: 1,
+            light_emission: 0,
+            destroy_speed: 0.0,
+            full_cube_collision: false,
+            dynamic_light_rgb: None,
+        })
+        .register_item(ModItemRegistration {
+            resource_id: "modtest:mist_veil".to_string(),
+            max_stack_size: 64,
+            is_block_item: true,
+        });
+    let plugins = Arc::new(plugins.freeze().unwrap());
+    let registry = Arc::clone(plugins.content_registry());
+    let solid_block_state = registry
+        .block_by_resource_id("modtest:solid_pillar")
+        .unwrap()
+        .first_state_id;
+    let solid_item_id = registry
+        .item_by_resource_id("modtest:solid_pillar")
+        .unwrap()
+        .id;
+    let mist_block_state = registry
+        .block_by_resource_id("modtest:mist_veil")
+        .unwrap()
+        .first_state_id;
+    let mist_item_id = registry
+        .item_by_resource_id("modtest:mist_veil")
+        .unwrap()
+        .id;
+
+    let (sender, receiver) = mailbox();
+    let mut config = operator_config(&[("builder", 1)]);
+    config.plugins = plugins;
+    config.force_game_mode = true;
+    let mut world = ServerWorld::new(config).unwrap();
+    join_loaded(&sender, &receiver, &mut world, 1, "builder", 1);
+
+    let level_has_custom_block =
+        world.with_level_for_test(Java26BuiltinDimension::Overworld, |level| {
+            WorldGenLevel::content_registry(level)
+                .block_by_resource_id("modtest:solid_pillar")
+                .map(|spec| spec.first_state_id)
+        });
+    assert_eq!(level_has_custom_block, Some(solid_block_state));
+
+    let support = BlockPos { x: 6, y: 64, z: 6 };
+    let target = BlockPos { x: 6, y: 65, z: 6 };
+    assert!(world.set_block(
+        Java26BuiltinDimension::Overworld,
+        support,
+        block_state_id("minecraft:stone"),
+        crate::fluid::SET_BLOCK_UPDATE_ALL,
+    ));
+    let _ = world.set_block(
+        Java26BuiltinDimension::Overworld,
+        target,
+        block_state_id("minecraft:air"),
+        crate::fluid::SET_BLOCK_UPDATE_ALL,
+    );
+
+    world.set_inventory_slot_for_test(
+        ConnectionId(1),
+        0,
+        ItemStackSummary {
+            item_id: Some(solid_item_id),
+            count: 4,
+            component_patch: Default::default(),
+        },
+    );
+    play(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        PlayServerbound::SetCarriedItem { slot: 0 },
+    );
+    place_player(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        Vec3d {
+            x: 6.5,
+            y: 65.0,
+            z: 8.5,
+        },
+        None,
+    );
+    place_item_at_cursor(&sender, &receiver, &mut world, support, 0.5, 0.5);
+    assert_eq!(
+        live_block(&mut world, target),
+        Some(solid_block_state),
+        "unobstructed custom solid block item places its block"
+    );
+
+    // Stand inside the target cell: solid custom block must be refused, non-solid must succeed.
+    let _ = world.set_block(
+        Java26BuiltinDimension::Overworld,
+        target,
+        block_state_id("minecraft:air"),
+        crate::fluid::SET_BLOCK_UPDATE_ALL,
+    );
+    place_player(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        Vec3d {
+            x: 6.5,
+            y: 65.0,
+            z: 6.5,
+        },
+        None,
+    );
+    place_item_at_cursor(&sender, &receiver, &mut world, support, 0.5, 0.5);
+    assert_eq!(
+        live_block(&mut world, target),
+        Some(block_state_id("minecraft:air")),
+        "entity obstructing the target cell blocks a solid custom block"
+    );
+
+    world.set_inventory_slot_for_test(
+        ConnectionId(1),
+        0,
+        ItemStackSummary {
+            item_id: Some(mist_item_id),
+            count: 4,
+            component_patch: Default::default(),
+        },
+    );
+    place_item_at_cursor(&sender, &receiver, &mut world, support, 0.5, 0.5);
+    assert_eq!(
+        live_block(&mut world, target),
+        Some(mist_block_state),
+        "non-solid custom block item places even when the player occupies the cell"
+    );
+}

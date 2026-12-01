@@ -306,7 +306,7 @@ pub(super) fn native_item_argument_stack(
     }
     .with_count(count);
     let max_stack = stack
-        .max_stack_size()
+        .max_stack_size_with_registry(resolver.content_registry())
         .map_err(|error| malformed_item(error.to_string()))?;
     if check_overstack && count > max_stack {
         return Err(translatable(

@@ -669,7 +669,9 @@ pub(crate) fn tick(
     } else {
         MERGE_RATE_STILL
     };
-    if entity.tick_count % rate == 0 && is_mergable(entity) {
+    if entity.tick_count % rate == 0
+        && is_mergable_with_registry(entity, store.item_resolver().content_registry())
+    {
         merge_with_neighbours(entity, store);
     }
 
@@ -768,18 +770,30 @@ pub(crate) fn move_towards_closest_space(
 /// the fail-closed direction: an unmergable item is left alone rather than
 /// merged on a guess.
 pub fn is_mergable(entity: &Entity) -> bool {
+    is_mergable_with_registry(
+        entity,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
+}
+
+pub fn is_mergable_with_registry(
+    entity: &Entity,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> bool {
     let item_data = data(entity);
     entity.is_alive()
         && item_data.pickup_delay != INFINITE_PICKUP_DELAY
         && item_data.age != INFINITE_LIFETIME
         && item_data.age < LIFETIME
-        && merge_facts(item_data.item()).is_some_and(|facts| facts.count() < facts.max_stack_size())
+        && merge_facts_with_registry(item_data.item(), registry)
+            .is_some_and(|facts| facts.count() < facts.max_stack_size())
 }
 
 pub fn merge_with_neighbours(entity: &mut Entity, store: &mut EntityStore) {
+    let registry = std::sync::Arc::clone(store.plugins().content_registry());
     // `:211`. The caller already asked, and vanilla asks again here because
     // `mergeWithNeighbours` has a second call site (`teleport`, `:369-376`).
-    if !is_mergable(entity) {
+    if !is_mergable_with_registry(entity, &registry) {
         return;
     }
     let search_box = entity.bounding_box.inflate(
@@ -794,7 +808,7 @@ pub fn merge_with_neighbours(entity: &mut Entity, store: &mut EntityStore) {
             store.get(*id).is_some_and(|other| {
                 matches!(other.data, EntityData::Item(_))
                     && other.bounding_box.intersects(search_box)
-                    && is_mergable(other)
+                    && is_mergable_with_registry(other, &registry)
             })
         })
         .collect();
@@ -805,7 +819,7 @@ pub fn merge_with_neighbours(entity: &mut Entity, store: &mut EntityStore) {
         let Some(other) = store.get(other_id) else {
             continue;
         };
-        if !is_mergable(other) {
+        if !is_mergable_with_registry(other, &registry) {
             continue;
         }
         try_to_merge(entity, store, other_id);
@@ -842,8 +856,11 @@ fn are_mergable(
     other_stack: &RuntimeItemStack,
     resolver: &dyn bbb_registry_codec::PersistentItemStackHolderResolver,
 ) -> bool {
-    let (Some(this_facts), Some(other_facts)) = (merge_facts(this_stack), merge_facts(other_stack))
-    else {
+    let registry = resolver.content_registry();
+    let (Some(this_facts), Some(other_facts)) = (
+        merge_facts_with_registry(this_stack, registry),
+        merge_facts_with_registry(other_stack, registry),
+    ) else {
         return false;
     };
     if other_facts.count() + this_facts.count() > other_facts.max_stack_size() {
@@ -878,9 +895,11 @@ fn merge_entities(
     } else {
         (&other_data, &this_data)
     };
-    let (Some(to_facts), Some(from_facts)) =
-        (merge_facts(to_data.item()), merge_facts(from_data.item()))
-    else {
+    let registry = store.item_resolver().content_registry();
+    let (Some(to_facts), Some(from_facts)) = (
+        merge_facts_with_registry(to_data.item(), registry),
+        merge_facts_with_registry(from_data.item(), registry),
+    ) else {
         return;
     };
     // `:248`.
@@ -1015,6 +1034,13 @@ pub(crate) fn stack_max_size(stack: &RuntimeItemStack) -> Option<i32> {
     stack.max_stack_size().ok()
 }
 
+pub(crate) fn stack_max_size_with_registry(
+    stack: &RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<i32> {
+    stack.max_stack_size_with_registry(registry).ok()
+}
+
 pub fn stack_with_count(stack: &RuntimeItemStack, count: i32) -> Option<RuntimeItemStack> {
     Some(stack.with_count(count))
 }
@@ -1059,10 +1085,13 @@ impl MergeFacts<'_> {
     }
 }
 
-pub(crate) fn merge_facts(stack: &RuntimeItemStack) -> Option<MergeFacts<'_>> {
+pub(crate) fn merge_facts_with_registry<'a>(
+    stack: &'a RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> Option<MergeFacts<'a>> {
     Some(MergeFacts {
         stack,
-        max_stack_size: stack.max_stack_size().ok()?,
+        max_stack_size: stack.max_stack_size_with_registry(registry).ok()?,
     })
 }
 

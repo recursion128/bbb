@@ -146,10 +146,11 @@ impl ServerWorld {
             }
             let item_id = held.item_id();
             let one = held.with_count(1);
+            let content_registry = resolver.as_dyn().content_registry();
             let max = if pot.item().is_empty() {
-                one.max_stack_size()?
+                one.max_stack_size_with_registry(content_registry)?
             } else {
-                pot.item().max_stack_size()?
+                pot.item().max_stack_size_with_registry(content_registry)?
             };
             let pitch = 0.7 + 0.5 * (pot.item().count() + 1) as f32 / max as f32;
             Ok::<_, bbb_server_types::ServerWorldError>(Some((one, item_id, pitch)))

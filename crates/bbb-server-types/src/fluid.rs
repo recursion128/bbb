@@ -8,8 +8,9 @@ use bbb_protocol::block_state_types::{
 };
 use bbb_protocol::block_types::{
     vanilla_block_type, vanilla_block_type_for_resource_id, VanillaBucketPickupOverride,
-    VanillaLiquidBlockContainerOverride, VANILLA_BLOCK_BAMBOO_SAPLING_ID, VANILLA_BLOCK_COBWEB_ID,
-    VANILLA_BLOCK_LAVA_ID, VANILLA_BLOCK_WATER_ID,
+    VanillaGetStateForPlacementOverride, VanillaLiquidBlockContainerOverride,
+    VANILLA_BLOCK_BAMBOO_SAPLING_ID, VANILLA_BLOCK_COBWEB_ID, VANILLA_BLOCK_LAVA_ID,
+    VANILLA_BLOCK_WATER_ID,
 };
 use bbb_protocol::registry_data_types::VanillaFluidIdentity;
 use bbb_protocol::PersistentRegistryTagMembers;
@@ -349,7 +350,16 @@ fn build_fluid_state_index() -> Vec<FluidState> {
             break;
         };
         if entry.liquid_block_container_override.is_some() {
-            insert_waterlogged_states(&mut index, entry.id);
+            // `WaterloggedTransparentBlock.getFluidState` (`WaterloggedTransparentBlock.java:58-60`)
+            // returns `Fluids.WATER.getSource(true)` for the waxed grates (`Blocks.java:6337-6347`)
+            // and its subclass `WeatheringCopperGrateBlock` (`WeatheringCopperGrateBlock.java:11`).
+            let falling = entry.get_state_for_placement_override
+                == Some(VanillaGetStateForPlacementOverride::WaterloggedTransparentBlock);
+            insert_waterlogged_states(
+                &mut index,
+                entry.id,
+                FluidState::source(FluidFamily::Water, falling),
+            );
         }
     }
     index
@@ -411,12 +421,12 @@ fn insert_all_states_of_block(index: &mut [FluidState], block_type_id: i32, stat
     }
 }
 
-fn insert_waterlogged_states(index: &mut [FluidState], block_type_id: i32) {
+fn insert_waterlogged_states(index: &mut [FluidState], block_type_id: i32, state: FluidState) {
     for &id in block_state_ids_of(block_type_id) {
         if bbb_protocol::block_state_types::vanilla_block_state_property(id, "waterlogged")
             == Some("true")
         {
-            index[id as usize] = water_source();
+            index[id as usize] = state;
         }
     }
 }
@@ -513,14 +523,10 @@ pub fn block_state_is_solid_with_registry(
 /// `BlockBehaviour.BlockStateBase.blocksMotion` (`BlockBehaviour.java`):
 /// solid, minus the two blocks vanilla excludes by identity.
 pub fn block_state_blocks_motion(block_state_id: i32) -> bool {
-    let Some(block_type_id) = vanilla_block_state_block_type_id(block_state_id) else {
-        return false;
-    };
-    if block_type_id == VANILLA_BLOCK_COBWEB_ID || block_type_id == VANILLA_BLOCK_BAMBOO_SAPLING_ID
-    {
-        return false;
-    }
-    block_state_is_solid(block_state_id)
+    block_state_blocks_motion_with_registry(
+        block_state_id,
+        bbb_protocol::content_registry::ContentRegistry::vanilla(),
+    )
 }
 
 /// `ContentRegistry`-aware variant of [`block_state_blocks_motion`].

@@ -29,17 +29,60 @@ pub(super) struct ContainerNameAndLock {
 #[derive(Debug, Clone, PartialEq)]
 struct ContainerLock {
     raw: NbtSummaryValue,
-    predicate: PersistentItemPredicateSummary,
+    summary: PersistentItemPredicateSummary,
+    predicate: bbb_server_datapack::loot::ItemPredicate,
 }
 
 impl ContainerLock {
     fn read(raw: &NbtSummaryValue) -> Result<Self, String> {
-        bbb_protocol::packets::decode_persistent_item_predicate_summary(raw)
-            .map(|predicate| Self {
-                raw: raw.clone(),
-                predicate,
-            })
-            .map_err(|error| error.to_string())
+        Self::read_with_registry(raw, bbb_protocol::content_registry::ContentRegistry::vanilla())
+    }
+
+    fn read_with_registry(
+        raw: &NbtSummaryValue,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Result<Self, String> {
+        let summary = bbb_protocol::packets::data_components::decode_persistent_item_predicate_summary_with_registry(
+            raw, registry,
+        )
+        .map_err(|error| error.to_string())?;
+        let predicate = bbb_server_datapack::loot::parse_item_predicate_nbt(raw)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            raw: raw.clone(),
+            summary,
+            predicate,
+        })
+    }
+
+    // `LockCode.unlocksWith` (`LockCode.java:15-17`) over `ItemPredicate.test`
+    // (`DataComponentMatchers.java:33-45`).
+    fn unlocks_with(
+        &self,
+        key: &bbb_server_types::item_stack::RuntimeItemStack,
+        resolver: &dyn bbb_registry_codec::PersistentItemStackHolderResolver,
+    ) -> bool {
+        let tool = crate::loot_runtime::LootTool {
+            item_id: key.item_id(),
+            count: key.count(),
+            stack: key.clone(),
+            enchantments: std::collections::BTreeMap::new(),
+        };
+        crate::loot_runtime::item_predicate::item_predicate_matches(&self.predicate, &tool, resolver)
+            .unwrap_or(false)
+    }
+}
+
+/// `LockCode.fromTag` + `LockCode.unlocksWith` (`LockCode.java:15-31`) for a
+/// raw `lock` compound stored outside [`ContainerNameAndLock`] (e.g. beacons).
+pub(super) fn raw_lock_can_unlock(
+    raw: &NbtSummaryValue,
+    key: &bbb_server_types::item_stack::RuntimeItemStack,
+    resolver: &dyn bbb_registry_codec::PersistentItemStackHolderResolver,
+) -> bool {
+    match ContainerLock::read_with_registry(raw, resolver.content_registry()) {
+        Ok(lock) => lock.unlocks_with(key, resolver),
+        Err(_) => true,
     }
 }
 
@@ -48,7 +91,7 @@ impl ContainerNameAndLock {
     pub(super) fn is_locked(&self) -> bool {
         self.lock
             .as_ref()
-            .is_some_and(|lock| lock.predicate != PersistentItemPredicateSummary::default())
+            .is_some_and(|lock| lock.summary != PersistentItemPredicateSummary::default())
     }
 
     pub(super) fn apply_components(
@@ -92,9 +135,7 @@ impl ContainerNameAndLock {
         resolver: &dyn bbb_registry_codec::PersistentItemStackHolderResolver,
     ) -> bool {
         match &self.lock {
-            Some(lock) if !is_spectator => {
-                bbb_server_types::item_stack::item_predicate_matches(&lock.predicate, key, resolver)
-            }
+            Some(lock) if !is_spectator => lock.unlocks_with(key, resolver),
             _ => true,
         }
     }

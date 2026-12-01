@@ -28,7 +28,11 @@ impl ChunkStore {
         let center = (cx, cz);
         self.validate_ordinary_light(center)?;
         let chunk = self.loaded(center);
-        self.packet_data(center, &chunk.column, chunk.heightmaps())
+        self.packet_data(
+            center,
+            &chunk.column,
+            chunk.heightmaps_with_registry(self.content_registry()),
+        )
     }
 
     /// `ClientboundLevelChunkPacketData` sends only client heightmaps

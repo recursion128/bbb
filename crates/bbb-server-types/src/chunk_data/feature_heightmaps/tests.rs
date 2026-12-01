@@ -317,3 +317,69 @@ fn shared_packet_and_persistence_packing_matches_simple_bit_storage() {
         .is_err());
     assert!(pack_heightmap_values(&[-64; 256], -64, 0, "test").is_err());
 }
+
+#[test]
+fn custom_solid_blocks_update_motion_blocking_heightmaps_and_non_solid_do_not() {
+    use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
+
+    let mut builder = ContentRegistryBuilder::new();
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:roof".to_string(),
+        state_count: 1,
+        full_cube_collision: true,
+        light_emission: 0,
+        destroy_speed: 1.0,
+        dynamic_light_rgb: None,
+    });
+    builder.register_block(ModBlockRegistration {
+        resource_id: "modtest:mist".to_string(),
+        state_count: 1,
+        full_cube_collision: false,
+        light_emission: 0,
+        destroy_speed: 0.0,
+        dynamic_light_rgb: None,
+    });
+    let registry = builder.freeze_for_session().unwrap();
+    let roof = registry
+        .block_by_resource_id("modtest:roof")
+        .unwrap()
+        .first_state_id;
+    let mist = registry
+        .block_by_resource_id("modtest:mist")
+        .unwrap()
+        .first_state_id;
+    let air = default_state("minecraft:air");
+    let stone = default_state("minecraft:stone");
+
+    let mut col = column(-16, 2);
+    col.set_block_state(2, -10, 3, stone).unwrap();
+    col.set_block_state(2, 4, 3, roof).unwrap();
+    col.set_block_state(2, 8, 3, mist).unwrap();
+
+    let mut maps = FeatureHeightmaps::prime_with_registry(&col, &registry);
+    assert_eq!(height(&maps, VANILLA_HEIGHTMAP_WORLD_SURFACE_ID, 2, 3), 9);
+    for kind in [
+        VANILLA_HEIGHTMAP_OCEAN_FLOOR_ID,
+        VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID,
+        VANILLA_HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES_ID,
+    ] {
+        assert_eq!(height(&maps, kind, 2, 3), 5);
+        assert_eq!(
+            FeatureHeightmaps::scan_first_available_with_registry(&col, kind, 2, 3, &registry),
+            Some(5)
+        );
+    }
+
+    // Incremental update raising and then removing a custom solid roof rescans down to stone.
+    col.set_block_state(2, 10, 3, roof).unwrap();
+    maps.update_after_set_with_registry(&col, 2, 10, 3, roof, &registry);
+    assert_eq!(height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3), 11);
+
+    col.set_block_state(2, 10, 3, air).unwrap();
+    maps.update_after_set_with_registry(&col, 2, 10, 3, air, &registry);
+    assert_eq!(height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3), 5);
+
+    col.set_block_state(2, 4, 3, air).unwrap();
+    maps.update_after_set_with_registry(&col, 2, 4, 3, air, &registry);
+    assert_eq!(height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3), -9);
+}

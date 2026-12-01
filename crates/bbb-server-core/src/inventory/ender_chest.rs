@@ -41,15 +41,16 @@ impl EnderChestContainer {
         self.slots[index] = item;
     }
 
-    pub(super) fn set(
+    pub(super) fn set_with_registry(
         &mut self,
         index: usize,
         mut item: RuntimeItemStack,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
     ) -> bbb_server_types::Result<bool> {
         if index >= ENDER_CHEST_SIZE {
             return Ok(false);
         }
-        limit_size(&mut item)?;
+        limit_size_with_registry(&mut item, registry)?;
         self.slots[index] = item;
         Ok(true)
     }
@@ -107,8 +108,11 @@ impl super::PlayerInventoryMenu {
     }
 }
 
-pub(super) fn limit_size(item: &mut RuntimeItemStack) -> bbb_server_types::Result<()> {
-    let limit = super::container_max_stack_size(item)?;
+pub(super) fn limit_size_with_registry(
+    item: &mut RuntimeItemStack,
+    registry: &bbb_protocol::content_registry::ContentRegistry,
+) -> bbb_server_types::Result<()> {
+    let limit = super::container_max_stack_size_with_registry(item, registry)?;
     if item.count() > limit {
         item.set_count(limit);
     }

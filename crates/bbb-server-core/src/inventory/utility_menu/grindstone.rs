@@ -138,7 +138,9 @@ fn merge_items(
     let remaining = remaining1 + remaining2 + durability * 5 / 100;
     let mut count = 1;
     if !is_damageable(input)? {
-        if input.max_stack_size()? < 2 || input != additional {
+        if input.max_stack_size_with_registry(facts.resolver.content_registry())? < 2
+            || input != additional
+        {
             return Ok(RuntimeItemStack::empty());
         }
         count = 2;

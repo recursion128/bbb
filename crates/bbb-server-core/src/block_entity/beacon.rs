@@ -195,14 +195,7 @@ impl BeaconBlockEntity {
     ) -> bool {
         is_spectator
             || self.lock.as_ref().is_none_or(|raw| {
-                bbb_protocol::packets::decode_persistent_item_predicate_summary(raw).map_or(
-                    true,
-                    |predicate| {
-                        bbb_server_types::item_stack::item_predicate_matches(
-                            &predicate, key, resolver,
-                        )
-                    },
-                )
+                super::container_fields::raw_lock_can_unlock(raw, key, resolver)
             })
     }
 

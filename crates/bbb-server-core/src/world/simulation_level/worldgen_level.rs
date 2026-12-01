@@ -61,6 +61,10 @@ impl LevelCtx<'_, '_> {
 }
 
 impl WorldGenLevel for LevelCtx<'_, '_> {
+    fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        self.chunks.content_registry()
+    }
+
     fn is_unobstructed(&self, pos: BlockPos) -> bool {
         crate::world::location_effects::level_unobstructed(self, pos)
     }

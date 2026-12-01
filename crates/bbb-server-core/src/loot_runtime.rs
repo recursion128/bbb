@@ -53,7 +53,6 @@ use bbb_protocol::{CommandNbtPath, NbtSummaryValue, PersistentRegistryTagMembers
 /// Loot functions retain item data through a temporary zero count
 /// (`SetItemCountFunction.java:42-45`); live inventory stacks normalize empties.
 pub type LootStack = ItemStackSummary;
-use crate::inventory::max_stack_size;
 use bbb_server_types::item_stack::RuntimeItemStack;
 
 use bbb_server_datapack::loot::{
@@ -1398,10 +1397,19 @@ impl Eval<'_> {
         self.split_stack(stack, path, out)
     }
 
+    fn content_registry(&self) -> &bbb_protocol::content_registry::ContentRegistry {
+        self.context.item_environment().map_or_else(
+            || bbb_protocol::content_registry::ContentRegistry::vanilla().as_ref(),
+            |env| env.item_resolver().content_registry(),
+        )
+    }
+
     /// `LootTable.createStackSplitter`. `isItemEnabled` is constantly true
     /// here: no 26.1 item or block declares `requiredFeatures`.
     fn split_stack(&self, stack: LootStack, path: &str, out: &mut Vec<LootStack>) -> Result<()> {
-        let limit = max_stack_size(&stack).map_err(|error| self.catalog(path, error))?;
+        let limit =
+            crate::inventory::item_rules::max_stack_size_with_registry(&stack, self.content_registry())
+                .map_err(|error| self.catalog(path, error))?;
         if stack_count(&stack) <= limit {
             out.push(stack);
             return Ok(());

@@ -1672,3 +1672,132 @@ fn only_a_container_whose_removal_drops_its_slots_unpacks_its_loot() {
     let empty_chest = new_block_entity(pos(0, 0, 0), chest_state).expect("a chest");
     assert!(!empty_chest.removal_unpacks_loot(chest_state));
 }
+
+#[test]
+fn container_and_beacon_locks_evaluate_partial_component_predicates() {
+    use bbb_protocol::data_component_types::{
+        VANILLA_DATA_COMPONENT_CUSTOM_DATA_TYPE_ID, VANILLA_DATA_COMPONENT_DAMAGE_TYPE_ID,
+    };
+    use bbb_protocol::item_types::{
+        VANILLA_ITEM_IRON_PICKAXE_ID, VANILLA_ITEM_TRIPWIRE_HOOK_ID,
+    };
+    use bbb_protocol::packets::{DataComponentPatchSummary, ItemStackSummary};
+
+    let damage_lock = NbtSummaryValue::Compound(vec![entry(
+        "predicates",
+        NbtSummaryValue::Compound(vec![entry(
+            "minecraft:damage",
+            NbtSummaryValue::Compound(vec![entry(
+                "damage",
+                NbtSummaryValue::Compound(vec![entry("min", NbtSummaryValue::Int(1))]),
+            )]),
+        )]),
+    )]);
+
+    let unworn_pickaxe = RuntimeItemStack::from_summary(ItemStackSummary {
+        item_id: Some(VANILLA_ITEM_IRON_PICKAXE_ID),
+        count: 1,
+        component_patch: DataComponentPatchSummary::default().into(),
+    });
+    let worn_pickaxe = RuntimeItemStack::from_summary(ItemStackSummary {
+        item_id: Some(VANILLA_ITEM_IRON_PICKAXE_ID),
+        count: 1,
+        component_patch: DataComponentPatchSummary {
+            added_type_ids: vec![VANILLA_DATA_COMPONENT_DAMAGE_TYPE_ID],
+            damage: Some(3),
+            ..Default::default()
+        }
+        .into(),
+    });
+
+    let chest_state = default_state("minecraft:chest");
+    let chest = crate::block_entity::load_test_fixture(
+        pos(0, 0, 0),
+        chest_state,
+        &[
+            entry("id", text("minecraft:chest")),
+            entry("lock", damage_lock.clone()),
+        ],
+    )
+    .expect("chest loads")
+    .expect("chest exists");
+    assert!(!chest
+        .chest()
+        .unwrap()
+        .can_open(false, &unworn_pickaxe, test_item_resolver())
+        .unwrap());
+    assert!(chest
+        .chest()
+        .unwrap()
+        .can_open(false, &worn_pickaxe, test_item_resolver())
+        .unwrap());
+
+    let beacon_state = default_state("minecraft:beacon");
+    let beacon = crate::block_entity::load_test_fixture(
+        pos(0, 0, 0),
+        beacon_state,
+        &[
+            entry("id", text("minecraft:beacon")),
+            entry("lock", damage_lock),
+        ],
+    )
+    .expect("beacon loads")
+    .expect("beacon exists");
+    assert!(!beacon
+        .beacon()
+        .unwrap()
+        .can_open(false, &unworn_pickaxe, test_item_resolver()));
+    assert!(beacon
+        .beacon()
+        .unwrap()
+        .can_open(false, &worn_pickaxe, test_item_resolver()));
+
+    let custom_data_lock = NbtSummaryValue::Compound(vec![
+        entry("items", text("minecraft:tripwire_hook")),
+        entry(
+            "predicates",
+            NbtSummaryValue::Compound(vec![entry(
+                "minecraft:custom_data",
+                NbtSummaryValue::Compound(vec![entry("vault_key", NbtSummaryValue::Byte(1))]),
+            )]),
+        ),
+    ]);
+    let tagged_chest = crate::block_entity::load_test_fixture(
+        pos(0, 0, 0),
+        chest_state,
+        &[
+            entry("id", text("minecraft:chest")),
+            entry("lock", custom_data_lock),
+        ],
+    )
+    .expect("chest loads")
+    .expect("chest exists");
+    let plain_hook = RuntimeItemStack::from_summary(ItemStackSummary {
+        item_id: Some(VANILLA_ITEM_TRIPWIRE_HOOK_ID),
+        count: 1,
+        component_patch: DataComponentPatchSummary::default().into(),
+    });
+    let tagged_hook = RuntimeItemStack::from_summary(ItemStackSummary {
+        item_id: Some(VANILLA_ITEM_TRIPWIRE_HOOK_ID),
+        count: 1,
+        component_patch: DataComponentPatchSummary {
+            added_type_ids: vec![VANILLA_DATA_COMPONENT_CUSTOM_DATA_TYPE_ID],
+            custom_data: Some(NbtSummaryValue::Compound(vec![
+                entry("vault_key", NbtSummaryValue::Byte(1)),
+                entry("extra", text("ignored")),
+            ])),
+            ..Default::default()
+        }
+        .into(),
+    });
+    assert!(!tagged_chest
+        .chest()
+        .unwrap()
+        .can_open(false, &plain_hook, test_item_resolver())
+        .unwrap());
+    assert!(tagged_chest
+        .chest()
+        .unwrap()
+        .can_open(false, &tagged_hook, test_item_resolver())
+        .unwrap());
+}

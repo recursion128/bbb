@@ -1675,11 +1675,12 @@ pub(super) fn world_surface_height(chunks: &ChunkStore, position: BlockPos) -> O
             position.z.rem_euclid(16),
         )
         .or_else(|| {
-            bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::scan_first_available(
+            bbb_server_types::chunk_data::feature_heightmaps::FeatureHeightmaps::scan_first_available_with_registry(
                 chunks.column(position.x.div_euclid(16), position.z.div_euclid(16))?,
                 VANILLA_HEIGHTMAP_WORLD_SURFACE_ID,
                 position.x.rem_euclid(16),
                 position.z.rem_euclid(16),
+                chunks.content_registry(),
             )
         })
 }

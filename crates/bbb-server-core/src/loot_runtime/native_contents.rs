@@ -35,7 +35,7 @@ impl Eval<'_> {
             let item = self.apply_loot_function(modifier, item.into_summary(), &item_path)?;
             let item = RuntimeItemStack::from_summary(item);
             let limit = item
-                .max_stack_size()
+                .max_stack_size_with_registry(self.content_registry())
                 .map_err(|error| self.catalog(&item_path, error))?;
             modified.push(if !item.is_empty() && item.count() > limit {
                 item.with_count(limit)

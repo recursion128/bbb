@@ -195,12 +195,15 @@ pub(crate) fn merge_item(
         *current = std::mem::replace(item, RuntimeItemStack::empty());
         return Ok(true);
     }
+    let registry = resolver.content_registry();
     if !current.same_item_same_effective_components(item, resolver)?
-        || current.count() > current.max_stack_size()?
+        || current.count() > current.max_stack_size_with_registry(registry)?
     {
         return Ok(false);
     }
-    let count = item.count().min(item.max_stack_size()? - current.count());
+    let count = item
+        .count()
+        .min(item.max_stack_size_with_registry(registry)? - current.count());
     if count <= 0 {
         return Ok(false);
     }

@@ -117,7 +117,11 @@ impl crate::chunk::ChunkStore {
                 let features = ChunkFeaturesState {
                     postprocessing_positions: positions,
                     carving_mask: data.carving_mask().unwrap_or(&[]).to_vec(),
-                    final_heightmaps: FeatureHeightmaps::from_saved(column, data.heightmaps())?,
+                    final_heightmaps: FeatureHeightmaps::from_saved_with_registry(
+                        column,
+                        data.heightmaps(),
+                        self.content_registry(),
+                    )?,
                 };
                 match data.status() {
                     Java26ChunkStatus::InitializeLight => ChunkGenerationState::InitializeLight(

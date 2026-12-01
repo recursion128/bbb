@@ -163,8 +163,9 @@ impl DecoratedPotBlockEntity {
         if self.loot_table.is_set() || item.is_empty() {
             return Ok(false);
         }
+        let registry = resolver.content_registry();
         if self.item.is_empty() {
-            item.max_stack_size()?;
+            item.max_stack_size_with_registry(registry)?;
             return Ok(true);
         }
         if !self
@@ -173,7 +174,7 @@ impl DecoratedPotBlockEntity {
         {
             return Ok(false);
         }
-        let max = self.item.max_stack_size()?.min(CONTAINER_MAX);
+        let max = self.item.max_stack_size_with_registry(registry)?.min(CONTAINER_MAX);
         Ok(self.item.count() < max)
     }
 

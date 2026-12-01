@@ -56,7 +56,7 @@ pub(super) fn give_items(
     let resolver = world.item_stack_resolver();
     let prototype = native_item_argument_prototype(&resource_id, &patch, &resolver)?;
     let max_stack = prototype
-        .max_stack_size()
+        .max_stack_size_with_registry(resolver.as_dyn().content_registry())
         .map_err(|error| component_literal_nbt(error.to_string()))?;
     let max_allowed = max_stack.saturating_mul(MAX_ALLOWED_ITEMSTACKS);
     let display = runtime_item_stack_display_name(&prototype, resolver.as_dyn())?;

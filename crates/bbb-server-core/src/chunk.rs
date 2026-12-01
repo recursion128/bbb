@@ -264,17 +264,48 @@ impl Chunk {
     }
 
     fn heightmaps(&self) -> &FeatureHeightmaps {
+        self.heightmaps_with_registry(bbb_protocol::content_registry::ContentRegistry::vanilla())
+    }
+
+    fn heightmaps_with_registry(
+        &self,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> &FeatureHeightmaps {
         self.heightmaps
-            .get_or_init(|| Box::new(FeatureHeightmaps::prime(&self.column)))
+            .get_or_init(|| Box::new(FeatureHeightmaps::prime_with_registry(&self.column, registry)))
     }
 
     /// The one cell write: keeps primed heightmaps current.
     fn set_block_state(&mut self, local_x: i32, y: i32, local_z: i32, state: i32) -> Option<i32> {
+        self.set_block_state_with_registry(
+            local_x,
+            y,
+            local_z,
+            state,
+            bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        )
+    }
+
+    fn set_block_state_with_registry(
+        &mut self,
+        local_x: i32,
+        y: i32,
+        local_z: i32,
+        state: i32,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> Option<i32> {
         let previous = self.column.set_block_state(local_x, y, local_z, state)?;
         if previous != state {
             self.cached_packet.take();
             if let Some(maps) = self.heightmaps.get_mut() {
-                maps.update_after_set(&self.column, local_x, y, local_z, state);
+                maps.update_after_set_with_registry(
+                    &self.column,
+                    local_x,
+                    y,
+                    local_z,
+                    state,
+                    registry,
+                );
             }
         }
         Some(previous)
@@ -1162,11 +1193,9 @@ impl ChunkStore {
                 .features()
                 .final_heightmaps()
                 .first_available(heightmap_kind_id, local_x, local_z),
-            ChunkGenerationState::Full { .. } => {
-                chunk
-                    .heightmaps()
-                    .first_available(heightmap_kind_id, local_x, local_z)
-            }
+            ChunkGenerationState::Full { .. } => chunk
+                .heightmaps_with_registry(self.content_registry())
+                .first_available(heightmap_kind_id, local_x, local_z),
             _ => None,
         }
     }
@@ -1178,8 +1207,12 @@ impl ChunkStore {
     pub fn set_block_state(&mut self, x: i32, y: i32, z: i32, state: i32) -> Option<i32> {
         let (cx, lx) = split_world_coord(x);
         let (cz, lz) = split_world_coord(z);
+        let content_registry = self
+            .content_registry
+            .as_deref()
+            .unwrap_or_else(|| bbb_protocol::content_registry::ContentRegistry::vanilla());
         let chunk = self.chunks.get_mut(&(cx, cz))?;
-        let previous = chunk.set_block_state(lx, y, lz, state)?;
+        let previous = chunk.set_block_state_with_registry(lx, y, lz, state, content_registry)?;
         if previous == state {
             return Some(previous);
         }
@@ -1191,7 +1224,7 @@ impl ChunkStore {
                 .initialized
                 .features
                 .final_heightmaps
-                .update_after_set(&chunk.column, lx, y, lz, state);
+                .update_after_set_with_registry(&chunk.column, lx, y, lz, state, content_registry);
             light.is_light_correct = false;
         }
         live_updates::record_light_change_with_registry(

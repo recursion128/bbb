@@ -211,10 +211,19 @@ impl RuntimeItemStack {
     }
 
     pub fn max_stack_size(&self) -> crate::Result<i32> {
+        self.max_stack_size_with_registry(
+            bbb_protocol::content_registry::ContentRegistry::vanilla(),
+        )
+    }
+
+    pub fn max_stack_size_with_registry(
+        &self,
+        registry: &bbb_protocol::content_registry::ContentRegistry,
+    ) -> crate::Result<i32> {
         if self.is_empty() {
             return Ok(1);
         }
-        super::rules::max_stack_size(&self.0)
+        super::rules::max_stack_size_with_registry(&self.0, registry)
     }
 
     pub fn map_id(&self) -> Option<i32> {

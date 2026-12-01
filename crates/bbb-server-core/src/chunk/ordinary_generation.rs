@@ -31,7 +31,10 @@ impl ChunkStore {
             let state = ChunkGenerationState::Features(ChunkFeaturesState {
                 postprocessing_positions: ordinary_postprocessing(self.state(target)),
                 carving_mask: Vec::new(),
-                final_heightmaps: FeatureHeightmaps::prime(&column),
+                final_heightmaps: FeatureHeightmaps::prime_with_registry(
+                    &column,
+                    self.content_registry(),
+                ),
             });
             self.put_column(target, column).generation = Some(state);
             if self.is_storage_backed_generation(target) {

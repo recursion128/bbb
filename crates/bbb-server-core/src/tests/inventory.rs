@@ -1569,3 +1569,74 @@ fn an_armor_slot_respects_the_stacks_allowed_entities() {
         );
     }
 }
+
+#[test]
+fn stackable_custom_item_merges_and_splits_by_registered_max_stack_size() {
+    use bbb_protocol::content_registry::ModItemRegistration;
+
+    let mut plugins = crate::plugin::ServerPluginRegistryBuilder::new();
+    plugins.register_item(ModItemRegistration {
+        resource_id: "modtest:gem".to_string(),
+        max_stack_size: 16,
+        is_block_item: false,
+    });
+    let plugins = Arc::new(plugins.freeze().unwrap());
+    let gem_id = plugins
+        .content_registry()
+        .item_by_resource_id("modtest:gem")
+        .unwrap()
+        .id;
+
+    let (sender, receiver) = mailbox();
+    let mut config = datapack_config();
+    config.plugins = plugins;
+    let mut world = spawn_pinned_world(config);
+    join_loaded(&sender, &receiver, &mut world, 1, "alice", 1);
+
+    let too_many =
+        crate::tests::console_command(&sender, &receiver, &mut world, 1, "give alice modtest:gem 1601");
+    let Ok(AdminResult::Command(too_many_report)) = &admin_outcome(&too_many).result else {
+        panic!("expected command report");
+    };
+    assert_eq!(too_many_report.result, Some(0), "{too_many_report:?}");
+    assert!(
+        format!("{:?}", too_many_report.messages).contains("commands.give.failed.toomanyitems"),
+        "{too_many_report:?}"
+    );
+
+    let given =
+        crate::tests::console_command(&sender, &receiver, &mut world, 2, "give alice modtest:gem 20");
+    assert_eq!(crate::tests::console_command_answer(&given).0, Some(1));
+
+    let inv = world.player_inventory_for_test(ConnectionId(1));
+    assert_eq!(inv.slot_item(36).item_id(), Some(gem_id));
+    assert_eq!(inv.slot_item(36).count(), 16);
+    assert_eq!(inv.slot_item(37).item_id(), Some(gem_id));
+    assert_eq!(inv.slot_item(37).count(), 4);
+    assert!(inv.slot_item(38).is_empty());
+
+    // Shift-clicking a second partial stack into the hotbar merges up to 16 instead of staying split.
+    world.set_inventory_slot_for_test(ConnectionId(1), 0, inventory_test_stack(gem_id, 10));
+    world.set_inventory_slot_for_test(ConnectionId(1), 1, ItemStackSummary::empty());
+    world.set_inventory_slot_for_test(ConnectionId(1), 9, inventory_test_stack(gem_id, 10));
+    let state_id = world.player_inventory_for_test(ConnectionId(1)).state_id();
+    play(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        PlayServerbound::ContainerClick(ContainerClick {
+            container_id: 0,
+            state_id,
+            slot_num: 9,
+            button_num: 0,
+            input: ContainerInput::QuickMove,
+            changed_slots: BTreeMap::new(),
+            carried_item: HashedStack::empty(),
+        }),
+    );
+    let inv = world.player_inventory_for_test(ConnectionId(1));
+    assert_eq!(inv.slot_item(36).count(), 16);
+    assert_eq!(inv.slot_item(37).count(), 4);
+    assert!(inv.slot_item(9).is_empty());
+}

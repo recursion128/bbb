@@ -31,7 +31,9 @@ impl ServerWorld {
             crate::inventory::MenuBroadcastMode::Changes,
             events,
         );
+        let content_registry = std::sync::Arc::clone(self.registries.content_registry_arc());
         let inventory = &mut self.levels[connection_id].inventory;
+        inventory.set_content_registry(content_registry);
         inventory.crafting_slots_changed(&resolver, Some(&mut self.maps))?;
         let published = inventory.take_crafting_sync();
         Self::send_menu_sync(connection_id, published, events);
@@ -64,7 +66,9 @@ impl ServerWorld {
         })? {
             return Ok(false);
         }
+        let content_registry = std::sync::Arc::clone(self.registries.content_registry_arc());
         let inventory = &mut self.levels[connection_id].inventory;
+        inventory.set_content_registry(content_registry);
         match target {
             crate::commands::PlayerSlot::Cursor => inventory.set_carried(stack),
             crate::commands::PlayerSlot::Crafting(index) => {
@@ -192,7 +196,9 @@ impl ServerWorld {
             return Ok(());
         }
         let mut remaining = count;
-        let max_stack = prototype.max_stack_size()?.max(1);
+        let max_stack = prototype
+            .max_stack_size_with_registry(self.registries.content_registry())?
+            .max(1);
         while remaining > 0 {
             let size = remaining.min(max_stack);
             remaining -= size;

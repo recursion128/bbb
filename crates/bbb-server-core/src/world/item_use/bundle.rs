@@ -8,7 +8,7 @@ use bbb_server_types::stats::StatKey;
 
 use super::{ItemUseContext, ItemUseResult};
 use crate::connection::ConnectionId;
-use crate::inventory::{bundle_remove_one, BundleSound};
+use crate::inventory::{bundle_remove_one_with_registry, BundleSound};
 use crate::world::using_item::runtime_item_in_hand;
 use crate::world::{ServerWorld, WorldEvent};
 
@@ -50,7 +50,9 @@ impl ServerWorld {
         events: &mut Vec<WorldEvent>,
     ) {
         let bundle = runtime_item_in_hand(self.levels.player_at(connection_id), hand).clone();
-        let Ok(Some((bundle, removed))) = bundle_remove_one(&bundle) else {
+        let Ok(Some((bundle, removed))) =
+            bundle_remove_one_with_registry(&bundle, self.registries.content_registry())
+        else {
             return;
         };
         self.play_bundle_sounds(connection_id, &[BundleSound::RemoveOne], events);

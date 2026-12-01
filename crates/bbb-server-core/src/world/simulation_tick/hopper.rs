@@ -128,10 +128,14 @@ impl ServerWorld {
                             changed = true;
                             break;
                         }
-                        if current.count() <= current.max_stack_size()?
+                        let content_registry = resolver.as_dyn().content_registry();
+                        if current.count() <= current.max_stack_size_with_registry(content_registry)?
                             && current.same_item_same_effective_components(&item, &resolver)?
                         {
-                            let count = item.count().min(item.max_stack_size()? - current.count());
+                            let count = item.count().min(
+                                item.max_stack_size_with_registry(content_registry)?
+                                    - current.count(),
+                            );
                             item.shrink(count);
                             current.grow(count);
                             access.set_count(container, slot, current.count())?;
@@ -353,7 +357,10 @@ impl WorldContainerAccess<'_> {
         container: WorldContainer,
         item: &RuntimeItemStack,
     ) -> CoreResult<i32> {
-        let max = crate::inventory::container_max_stack_size(item)?;
+        let max = crate::inventory::container_max_stack_size_with_registry(
+            item,
+            self.world.registries.content_registry(),
+        )?;
         if Self::single_slot_size(container).is_some() {
             return Ok(max.min(1));
         }
@@ -526,7 +533,10 @@ impl WorldContainerAccess<'_> {
             .get_mut(pos)
             .is_some_and(|entity| entity.randomizable_container_mut().is_some());
         if randomizable {
-            let max = crate::inventory::container_max_stack_size(&item)?;
+            let max = crate::inventory::container_max_stack_size_with_registry(
+                &item,
+                self.world.registries.content_registry(),
+            )?;
             item.set_count(item.count().min(max));
             return self.world.with_level(self.dimension, |level| {
                 level.set_randomizable_container_item(pos, local, item)
