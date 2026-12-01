@@ -3,8 +3,8 @@ use super::*;
 const SCOREBOARD_LINE_HEIGHT: i32 = 9;
 const SCOREBOARD_RIGHT_PADDING: i32 = 3;
 const SCOREBOARD_SPACER: &str = ": ";
-const SCOREBOARD_BODY_ALPHA: f32 = 0.3;
-const SCOREBOARD_HEADER_ALPHA: f32 = 0.4;
+pub(super) const SCOREBOARD_BODY_ALPHA: f32 = 0.3;
+pub(super) const SCOREBOARD_HEADER_ALPHA: f32 = 0.4;
 
 /// One right-side scoreboard entry after native Component localization.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +115,8 @@ pub(super) fn push_hud_scoreboard_sidebar<'a>(
     frame_index: u64,
     surface_size: PhysicalSize<u32>,
     sidebar: &HudScoreboardSidebar,
+    header_tint: [f32; 4],
+    body_tint: [f32; 4],
 ) {
     let title_width = hud_font_runs_width(&sidebar.title_runs, glyphs).unwrap_or(0);
     let entry_widths = sidebar
@@ -138,7 +140,7 @@ pub(super) fn push_hud_scoreboard_sidebar<'a>(
         layout.header_y - 10,
         rect_width,
         9,
-        [0.0, 0.0, 0.0, SCOREBOARD_HEADER_ALPHA],
+        header_tint,
     );
     push_hud_fill_rect(
         vertices,
@@ -151,7 +153,7 @@ pub(super) fn push_hud_scoreboard_sidebar<'a>(
             .bottom
             .saturating_sub(layout.header_y.saturating_sub(1))
             .max(0) as u32,
-        [0.0, 0.0, 0.0, SCOREBOARD_BODY_ALPHA],
+        body_tint,
     );
     push_scoreboard_text(
         vertices,

@@ -2387,3 +2387,47 @@ fn staged_post_effect_reload_reconciles_surface_resize_before_commit() {
         .expect("ordinary live resize must ignore unmaterialized post-effect graphs");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn unused_broken_post_effect_graph_and_renamed_sampler_info_do_not_reject_pack() {
+    let Some(mut renderer) = Renderer::new_offscreen(16, 16) else {
+        return;
+    };
+    let root = unique_temp_dir("post-effect-unused-broken-and-sampler-info");
+    write_live_catalog(&root, [0.0, 1.0, 0.0, 1.0]);
+    // Rename `OutSize` to `OutputPixels` in `SamplerInfo` (std140-compatible layout).
+    write_text(
+        &asset(&root, "minecraft", "shaders/post/invert_override.fsh"),
+        "#version 330\nuniform sampler2D InSampler;\nlayout(std140) uniform SamplerInfo { vec2 OutputPixels; vec2 SourcePixels; };\nin vec2 texCoord;\nout vec4 fragColor;\nvoid main() { vec2 s = OutputPixels + SourcePixels; fragColor = vec4(0.0, s.x > 0.0 ? 1.0 : 0.0, 0.0, 1.0); }\n",
+    );
+    // Add an unused custom post-effect graph whose fragment shader is syntactically broken.
+    write_text(
+        &asset(&root, "custom", "shaders/post/unused_broken.fsh"),
+        "#version 330\nout vec4 fragColor;\nvoid main() { fragColor = + ; }\n",
+    );
+    write_text(
+        &asset(&root, "custom", "post_effect/unused_broken.json"),
+        r#"{
+          "targets": {},
+          "passes": [{
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "custom:post/unused_broken",
+            "inputs": [{"sampler_name":"In","target":"minecraft:main"}],
+            "output": "minecraft:main"
+          }]
+        }"#,
+    );
+
+    let catalog = PostEffectCatalog::load(&fixture_roots(&root)).unwrap();
+    renderer
+        .reload_post_effect_graphs(&catalog.renderer_projection())
+        .expect("unused broken post-effect graph must not reject pack reload");
+    renderer.set_camera_post_effect(Some("minecraft:invert"), true);
+    let pixels = renderer.render_offscreen_frame().unwrap();
+    let corner = pixels.pixel(2, 2);
+    assert!(
+        corner[1] > 240 && corner[0] < 8 && corner[2] < 8,
+        "renamed SamplerInfo uniform must compile and render green, got {corner:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

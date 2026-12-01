@@ -48,8 +48,16 @@ impl PostEffectGraphRuntime {
         height: u32,
         resources: &PostEffectResourceProjection,
     ) -> Result<Self> {
-        let generation =
-            PostEffectGraphGeneration::new(device, queue, format, width, height, resources)?;
+        let required_ids = VanillaPostEffect::REQUIRED.map(VanillaPostEffect::id);
+        let generation = PostEffectGraphGeneration::new_for_graphs(
+            device,
+            queue,
+            format,
+            width,
+            height,
+            resources,
+            &required_ids,
+        )?;
         for effect in VanillaPostEffect::REQUIRED {
             if !generation.contains_graph(effect.id()) {
                 bail!(

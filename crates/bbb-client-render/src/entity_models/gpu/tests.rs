@@ -773,7 +773,7 @@ fn entity_model_glint_shader_uses_vanilla_texture_transform_shape() {
     let armor_glint = entity_model_glint_shader("0.16", true);
     assert!(entity_glint.contains("const GLINT_UV_SCALE: f32 = 0.5"));
     assert!(armor_glint.contains("const GLINT_UV_SCALE: f32 = 0.16"));
-    assert!(entity_glint.contains("const GLINT_ALPHA: f32 = 0.75"));
+    assert!(entity_glint.contains("* camera.glint_offsets.z"));
     assert!(entity_glint.contains("const GLINT_ANGLE: f32 = 0.1745329252"));
     assert!(entity_glint.contains("glint_offsets: vec4<f32>"));
     assert!(entity_glint.contains("view_proj_view_offset_z: mat4x4<f32>"));

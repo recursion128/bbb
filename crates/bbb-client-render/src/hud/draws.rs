@@ -424,6 +424,8 @@ impl Renderer {
             .filter(|_| self.hud_command_confirmation.is_none())
         {
             if sound_subtitle_placement == Some(HudSoundSubtitlePlacement::BeforeScreen) {
+                let subtitle_bg = self
+                    .hud_text_background_tint_from_opacity(HUD_SOUND_SUBTITLE_BACKGROUND_TINT[3]);
                 push_hud_sound_subtitles(
                     &mut vertices,
                     &mut commands,
@@ -434,6 +436,7 @@ impl Renderer {
                     crate::text_obfuscation_seed(),
                     surface_size,
                     &self.hud_sound_subtitles,
+                    subtitle_bg,
                 );
             }
             game_event::push_hud_game_event_screen(
@@ -477,13 +480,43 @@ impl Renderer {
             .flatten();
 
         if !self.hide_gui {
+            // Vanilla `Gui.extractCameraOverlays` (`Gui.java:258-289`): spyglass scope or
+            // equippable camera overlays, then powder-snow freezing outline, then portal or
+            // (mutually exclusive) nausea confusion overlay.
             if let (Some(scope), Some(texture)) = (
                 self.hud_spyglass_scope,
                 self.gui_texture("textures/misc/spyglass_scope.png"),
             ) {
                 push_hud_spyglass_scope(&mut vertices, &mut commands, texture, surface_size, scope);
             }
-            if let (Some(confusion), Some(texture)) = (
+            for overlay in &self.hud_camera_overlays {
+                let Some(texture) = self.gui_texture(&overlay.texture_id) else {
+                    continue;
+                };
+                push_hud_draw_with_uv_and_tint(
+                    &mut vertices,
+                    &mut commands,
+                    texture,
+                    surface_size,
+                    full_screen_hud_rect(surface_size),
+                    HudUvRect {
+                        min: [0.0, 0.0],
+                        max: [1.0, 1.0],
+                    },
+                    [1.0, 1.0, 1.0, overlay.alpha],
+                );
+            }
+            if let Some(portal) = self.hud_portal_overlay {
+                let start = vertices.len() as u32;
+                vertices.extend_from_slice(&hud_quad_vertices(
+                    surface_size,
+                    full_screen_hud_rect(surface_size),
+                    portal.sprite_uv,
+                    [1.0, 1.0, 1.0, portal.alpha()],
+                ));
+                let end = vertices.len() as u32;
+                commands.push(HudDrawCommand::TerrainAtlas { start, end });
+            } else if let (Some(confusion), Some(texture)) = (
                 self.hud_confusion_overlay,
                 self.gui_texture("textures/misc/nausea.png"),
             ) {
@@ -503,34 +536,6 @@ impl Renderer {
                     start,
                     end,
                 });
-            }
-            if let Some(portal) = self.hud_portal_overlay {
-                let start = vertices.len() as u32;
-                vertices.extend_from_slice(&hud_quad_vertices(
-                    surface_size,
-                    full_screen_hud_rect(surface_size),
-                    portal.sprite_uv,
-                    [1.0, 1.0, 1.0, portal.alpha()],
-                ));
-                let end = vertices.len() as u32;
-                commands.push(HudDrawCommand::TerrainAtlas { start, end });
-            }
-            for overlay in &self.hud_camera_overlays {
-                let Some(texture) = self.gui_texture(&overlay.texture_id) else {
-                    continue;
-                };
-                push_hud_draw_with_uv_and_tint(
-                    &mut vertices,
-                    &mut commands,
-                    texture,
-                    surface_size,
-                    full_screen_hud_rect(surface_size),
-                    HudUvRect {
-                        min: [0.0, 0.0],
-                        max: [1.0, 1.0],
-                    },
-                    [1.0, 1.0, 1.0, overlay.alpha],
-                );
             }
         }
 
@@ -1090,6 +1095,11 @@ impl Renderer {
                 self.hud_text_background_opacity
             };
             if let Some(sidebar) = &self.hud_scoreboard_sidebar {
+                // Vanilla `Gui.displayScoreboardSidebar` (`Gui.java:690-691`).
+                let header_tint =
+                    self.hud_text_background_tint_from_opacity(scoreboard::SCOREBOARD_HEADER_ALPHA);
+                let body_tint =
+                    self.hud_text_background_tint_from_opacity(scoreboard::SCOREBOARD_BODY_ALPHA);
                 scoreboard::push_hud_scoreboard_sidebar(
                     &mut vertices,
                     &mut commands,
@@ -1100,6 +1110,8 @@ impl Renderer {
                     crate::text_obfuscation_seed(),
                     surface_size,
                     sidebar,
+                    header_tint,
+                    body_tint,
                 );
             }
             let mut screen_text_draws = Vec::new();
@@ -1214,6 +1226,9 @@ impl Renderer {
         }
 
         if sound_subtitle_placement == Some(HudSoundSubtitlePlacement::BeforeScreen) {
+            // Vanilla `SubtitleOverlay.extractRenderState` (`SubtitleOverlay.java:97`).
+            let subtitle_bg =
+                self.hud_text_background_tint_from_opacity(HUD_SOUND_SUBTITLE_BACKGROUND_TINT[3]);
             push_hud_sound_subtitles(
                 &mut vertices,
                 &mut commands,
@@ -1224,6 +1239,7 @@ impl Renderer {
                 crate::text_obfuscation_seed(),
                 surface_size,
                 &self.hud_sound_subtitles,
+                subtitle_bg,
             );
         }
 
@@ -2153,6 +2169,8 @@ impl Renderer {
         self.push_hud_toast_block(&mut vertices, &mut commands, &mut post_gui_item_commands);
 
         if sound_subtitle_placement == Some(HudSoundSubtitlePlacement::Deferred) {
+            let subtitle_bg =
+                self.hud_text_background_tint_from_opacity(HUD_SOUND_SUBTITLE_BACKGROUND_TINT[3]);
             push_hud_sound_subtitles(
                 &mut vertices,
                 &mut post_gui_item_commands,
@@ -2163,6 +2181,7 @@ impl Renderer {
                 crate::text_obfuscation_seed(),
                 surface_size,
                 &self.hud_sound_subtitles,
+                subtitle_bg,
             );
         }
 

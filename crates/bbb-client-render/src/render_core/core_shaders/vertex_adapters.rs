@@ -690,6 +690,8 @@ layout(std140, set = 0, binding = 0) uniform BbbCamera {
     mat4 BbbSkyModelView;
     vec4 BbbShaderGameTime;
     vec4 BbbViewportSize;
+    vec4 BbbDynamicLightParams;
+    vec4 BbbDynamicLights[64];
 } bbbCamera;
 #ifndef ProjMat
 #define ProjMat bbbCamera.BbbViewProj
@@ -703,7 +705,7 @@ layout(std140, set = 0, binding = 0) uniform BbbCamera {
 #define CameraBlockPos ivec3(0)
 #define CameraOffset vec3(0.0)
 #define ScreenSize bbbCamera.BbbViewportSize.xy
-#define GlintAlpha bbbCamera.BbbGlintOffsets.w
+#define GlintAlpha bbbCamera.BbbGlintOffsets.z
 #define GameTime bbbCamera.BbbShaderGameTime.x
 #define MenuBlurRadius 0
 #define ChunkPosition ivec3(0)
@@ -716,6 +718,30 @@ layout(std140, set = 0, binding = 0) uniform BbbCamera {
 #define FogRenderDistanceEnd bbbCamera.BbbFogDistances.w
 #define FogSkyEnd bbbCamera.BbbFogVisibilityEnds.x
 #define FogCloudsEnd bbbCamera.BbbFogVisibilityEnds.y
+"#;
+
+pub(super) const BBB_DYNAMIC_LIGHTS_GLSL_HELPER: &str = r#"
+vec3 bbb_evaluate_dynamic_lights(vec3 relPos) {
+    uint count = uint(bbbCamera.BbbDynamicLightParams.x);
+    if (count == 0u) {
+        return vec3(0.0);
+    }
+    vec3 accum = vec3(0.0);
+    for (uint i = 0u; i < count; i = i + 1u) {
+        vec4 posInvR = bbbCamera.BbbDynamicLights[i * 2u];
+        vec3 delta = relPos - posInvR.xyz;
+        float invR = posInvR.w;
+        float distNormSq = dot(delta, delta) * invR * invR;
+        if (distNormSq >= 1.0) {
+            continue;
+        }
+        vec3 colorInt = bbbCamera.BbbDynamicLights[i * 2u + 1u].xyz;
+        float oneMinusD = 1.0 - sqrt(distNormSq);
+        float atten = oneMinusD * oneMinusD;
+        accum = max(accum, colorInt * atten);
+    }
+    return min(accum, vec3(1.0));
+}
 "#;
 
 pub(super) fn adapt_terrain_sampler_helpers(source: &str) -> String {

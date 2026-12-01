@@ -16,15 +16,15 @@ pub fn adapt_selected_terrain_shaders(
     if !shader_source_is_selected(vertex) && !shader_source_is_selected(fragment) {
         return Ok(None);
     }
-    let fade = Some(terrain_fade_varying_location(
-        &vertex.source,
-        &fragment.source,
-    )?);
+    let (fade_location, dynamic_light_locations) =
+        terrain_free_varying_locations(&vertex.source, &fragment.source)?;
+    let fade = Some(fade_location);
     Ok(Some(AdaptedTerrainShaders {
         vertex: adapt_terrain_stage(&vertex.source, true, use_rgss, fade)
             .context("adapt selected terrain vertex shader")?,
         fragment: adapt_terrain_stage(&fragment.source, false, use_rgss, fade)
             .context("adapt selected terrain fragment shader")?,
+        dynamic_light_locations,
     }))
 }
 
@@ -570,7 +570,15 @@ pub(super) fn shader_source_is_selected(source: &bbb_render_types::ShaderSource)
 
 /// The first inter-stage location free in both stages after the four the adapter binds, so the
 /// section fade varying never collides with a pack's own explicitly placed varyings.
+#[cfg(test)]
 pub(super) fn terrain_fade_varying_location(vertex: &str, fragment: &str) -> Result<u32> {
+    terrain_free_varying_locations(vertex, fragment).map(|(fade, _)| fade)
+}
+
+fn terrain_free_varying_locations(
+    vertex: &str,
+    fragment: &str,
+) -> Result<(u32, Option<[u32; 2]>)> {
     const MAX_TERRAIN_VARYING_LOCATIONS: u32 = 128;
     static DECLARATION: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let declaration = DECLARATION.get_or_init(|| {
@@ -612,11 +620,99 @@ pub(super) fn terrain_fade_varying_location(vertex: &str, fragment: &str) -> Res
             }
         }
     }
-    let free = (!used).trailing_zeros();
-    if free >= MAX_TERRAIN_VARYING_LOCATIONS {
+    let fade = (!used).trailing_zeros();
+    if fade >= MAX_TERRAIN_VARYING_LOCATIONS {
         bail!("no free terrain varying location below {MAX_TERRAIN_VARYING_LOCATIONS}");
     }
-    Ok(free)
+    used |= 1u128 << fade;
+    let dyn_loc_0 = (!used).trailing_zeros();
+    let dynamic_light_locations = if dyn_loc_0 < MAX_TERRAIN_VARYING_LOCATIONS {
+        used |= 1u128 << dyn_loc_0;
+        let dyn_loc_1 = (!used).trailing_zeros();
+        (dyn_loc_1 < MAX_TERRAIN_VARYING_LOCATIONS).then_some([dyn_loc_0, dyn_loc_1])
+    } else {
+        None
+    };
+    Ok((fade, dynamic_light_locations))
+}
+
+/// Injects BBB dynamic point-light evaluation (`Fast` per-vertex or `Fancy` per-fragment) into
+/// already-adapted pack-selected terrain shaders so resource-pack terrain overrides keep parity
+/// with the embedded WGSL terrain pipeline.
+pub fn apply_selected_terrain_dynamic_lights(
+    shaders: &AdaptedTerrainShaders,
+    mode: bbb_render_types::DynamicLightsMode,
+) -> (String, String) {
+    const PROJECTION_END: &str = "#define FogCloudsEnd bbbCamera.BbbFogVisibilityEnds.y";
+    const VS_VERTEX_COLOR: &str = "layout(location = 2) out vec4 vertexColor;";
+    const FS_VERTEX_COLOR: &str = "layout(location = 2) in vec4 vertexColor;";
+    const REL_POS_EXPR: &str = "vec3(BbbSectionOrigin - ivec3(floor(bbbCamera.BbbCameraPosition.xyz))) - fract(bbbCamera.BbbCameraPosition.xyz) + vec3(BbbPosLight.xyz) * (1.0 / 2048.0) + vec3(8.0)";
+
+    if !mode.is_enabled() {
+        return (shaders.vertex.clone(), shaders.fragment.clone());
+    }
+    let wrap_main = |source: &str, pre_body: &str, post_body: &str| -> Option<String> {
+        static MAIN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let main = MAIN.get_or_init(|| {
+            Regex::new(r"\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{")
+                .expect("terrain main wrapper regex is valid")
+        });
+        let matched = main.find(source)?;
+        Some(format!(
+            "{}void bbb_terrain_user_main() {{{}\nvoid main() {{\n{}    bbb_terrain_user_main();\n{}}}\n",
+            &source[..matched.start()],
+            &source[matched.end()..],
+            pre_body,
+            post_body,
+        ))
+    };
+
+    if matches!(mode, bbb_render_types::DynamicLightsMode::Fancy) {
+        if let Some([loc0, loc1]) = shaders.dynamic_light_locations {
+            if shaders.vertex.contains(PROJECTION_END)
+                && shaders.fragment.contains(PROJECTION_END)
+                && shaders.fragment.contains(FS_VERTEX_COLOR)
+            {
+                let vs_decls = format!(
+                    "{PROJECTION_END}\nlayout(location = {loc0}) out vec3 BbbDynFogPos;\nlayout(location = {loc1}) out vec3 BbbDynBaseTintAo;"
+                );
+                let vs_post = format!(
+                    "    BbbDynFogPos = {REL_POS_EXPR};\n    BbbDynBaseTintAo = Color.rgb;\n"
+                );
+                let fs_decls = format!(
+                    "{PROJECTION_END}\nlayout(location = {loc0}) in vec3 BbbDynFogPos;\nlayout(location = {loc1}) in vec3 BbbDynBaseTintAo;\n{BBB_DYNAMIC_LIGHTS_GLSL_HELPER}"
+                );
+                let fs_pre = "    bbbDynVertexColor = BbbVertexColorIn;\n    if (uint(bbbCamera.BbbDynamicLightParams.y) != 0u && uint(bbbCamera.BbbDynamicLightParams.x) > 0u) {\n        vec3 bbbDynLight = bbb_evaluate_dynamic_lights(BbbDynFogPos);\n        bbbDynVertexColor = vec4(max(bbbDynVertexColor.rgb, BbbDynBaseTintAo * bbbDynLight), bbbDynVertexColor.a);\n    }\n";
+                let vs_with_decls = shaders.vertex.replacen(PROJECTION_END, &vs_decls, 1);
+                let fs_with_decls = shaders
+                    .fragment
+                    .replacen(PROJECTION_END, &fs_decls, 1)
+                    .replacen(
+                        FS_VERTEX_COLOR,
+                        "layout(location = 2) in vec4 BbbVertexColorIn;\nvec4 bbbDynVertexColor;\n#define vertexColor bbbDynVertexColor\n",
+                        1,
+                    );
+                if let (Some(vertex), Some(fragment)) =
+                    (wrap_main(&vs_with_decls, "", &vs_post), wrap_main(&fs_with_decls, fs_pre, ""))
+                {
+                    return (vertex, fragment);
+                }
+            }
+        }
+    }
+
+    // Fast mode (and fallback if a custom shader omits `in vec4 vertexColor` or exhausts varyings).
+    if shaders.vertex.contains(PROJECTION_END) && shaders.vertex.contains(VS_VERTEX_COLOR) {
+        let vs_decls = format!("{PROJECTION_END}\n{BBB_DYNAMIC_LIGHTS_GLSL_HELPER}");
+        let vs_post = format!(
+            "    if (uint(bbbCamera.BbbDynamicLightParams.y) != 0u && uint(bbbCamera.BbbDynamicLightParams.x) > 0u) {{\n        vec3 bbbDynLight = bbb_evaluate_dynamic_lights({REL_POS_EXPR});\n        vertexColor = vec4(max(vertexColor.rgb, Color.rgb * bbbDynLight), vertexColor.a);\n    }}\n"
+        );
+        let vs_with_decls = shaders.vertex.replacen(PROJECTION_END, &vs_decls, 1);
+        if let Some(vertex) = wrap_main(&vs_with_decls, "", &vs_post) {
+            return (vertex, shaders.fragment.clone());
+        }
+    }
+    (shaders.vertex.clone(), shaders.fragment.clone())
 }
 
 pub(super) fn adapt_terrain_stage(
@@ -866,12 +962,7 @@ fn adapt_glint_stage(source: &str, vertex_stage: bool) -> Result<String> {
     let source = if vertex_stage {
         adapt_world_space_fog_distances(&source)
     } else {
-        replace_required(
-            &source,
-            "#define GlintAlpha bbbCamera.BbbGlintOffsets.w",
-            "#define GlintAlpha 0.75",
-            "selected glint strength",
-        )?
+        source
     };
     let source = hoist_combined_sampler_declarations(&source)?;
     let source = bind_glint_stage_locations(&source, vertex_stage)?;

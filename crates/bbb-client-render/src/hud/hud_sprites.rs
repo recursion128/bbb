@@ -22,6 +22,7 @@ impl Renderer {
                     &self.queue,
                     &self.hud_bind_group_layout,
                     &snapshot,
+                    None,
                 )?;
                 (
                     atlas,
@@ -63,8 +64,14 @@ impl Renderer {
         let Some(dynamic) = self.pack.hud_font_book.dynamic_atlas() else {
             return false;
         };
-        let synced_layout = self.pack.hud_font_dynamic_layout_generation;
-        let synced_upload = self.pack.hud_font_dynamic_upload_revision;
+        let (synced_layout, synced_upload) = if self.pack.hud_font_atlas.is_some() {
+            (
+                self.pack.hud_font_dynamic_layout_generation,
+                self.pack.hud_font_dynamic_upload_revision,
+            )
+        } else {
+            (0, 0)
+        };
         if dynamic.layout_generation() == synced_layout
             && dynamic.upload_revision() == synced_upload
         {
@@ -100,6 +107,7 @@ impl Renderer {
                     &self.queue,
                     &self.hud_bind_group_layout,
                     &snapshot,
+                    self.pack.hud_font_atlas.as_ref(),
                 ) {
                     Ok(atlas) => {
                         self.bind_world_text_font_atlas(&atlas.gpu.texture);

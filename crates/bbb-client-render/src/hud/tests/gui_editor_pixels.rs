@@ -418,6 +418,7 @@ fn chat_input_gui_editor_sign_pixels_consume_legacy_codes_in_the_line() {
         hud_coded_string_runs("\u{a7}cAA"),
         vec![HudStyledTextRun {
             text: "AA".to_string(),
+            style: HudTextStyle::all_explicit_false(),
             color: Some(0xFF_5555),
             ..HudStyledTextRun::default()
         }],

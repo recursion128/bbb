@@ -217,11 +217,37 @@ impl Renderer {
         if self.hide_gui && !self.hud_has_ingame_ui_screen() {
             return None;
         }
-        Some(if self.hud_has_any_screen() {
+        // Vanilla `Gui.extractRenderState` (`Gui.java:219-222`) defers subtitles when no screen
+        // is open or the active screen is an in-game UI (`Screen.isInGameUi()`), flushing them
+        // after screens and toasts in `GameRenderer.render` (`GameRenderer.java:544`).
+        Some(if self.hud_has_any_screen() && !self.hud_has_ingame_ui_screen() {
             HudSoundSubtitlePlacement::BeforeScreen
         } else {
             HudSoundSubtitlePlacement::Deferred
         })
+    }
+
+    /// Vanilla `Options.getBackgroundOpacity` (`Options.java:1429-1431`).
+    pub(super) fn hud_text_background_opacity_or(&self, default_opacity: f32) -> f32 {
+        if self.hud_background_for_chat_only {
+            default_opacity
+        } else {
+            self.hud_text_background_opacity
+        }
+    }
+
+    /// Vanilla `Options.getBackgroundColor(float)` (`Options.java:1433-1435`).
+    pub(super) fn hud_text_background_tint_from_opacity(&self, default_opacity: f32) -> [f32; 4] {
+        [0.0, 0.0, 0.0, self.hud_text_background_opacity_or(default_opacity)]
+    }
+
+    /// Vanilla `Options.getBackgroundColor(int)` (`Options.java:1437-1439`).
+    pub(super) fn hud_text_background_tint_or(&self, default_tint: [f32; 4]) -> [f32; 4] {
+        if self.hud_background_for_chat_only {
+            default_tint
+        } else {
+            [0.0, 0.0, 0.0, self.hud_text_background_opacity]
+        }
     }
 
     /// Vanilla `GameRenderer.render` extracts `Gui.extractDebugOverlay` after

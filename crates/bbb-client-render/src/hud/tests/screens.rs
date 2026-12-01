@@ -165,7 +165,7 @@ fn command_suggestion_row_width_and_glyphs_come_from_the_resolved_run_list() {
             HudStyledTextRun {
                 shadow_color: None,
                 text: "seed".to_string(),
-                style: HudTextStyle::default(),
+                style: HudTextStyle::all_explicit_false(),
                 color: Some(0xFF_5555),
             },
             HudStyledTextRun::plain("plain"),
@@ -353,6 +353,7 @@ fn stats_row_name_and_value_draw_the_resolved_runs_that_measured_them() {
         hud_coded_string_runs("\u{a7}cVal"),
         vec![HudStyledTextRun {
             text: "Val".to_string(),
+            style: HudTextStyle::all_explicit_false(),
             color: Some(0xFF_5555),
             ..HudStyledTextRun::default()
         }]

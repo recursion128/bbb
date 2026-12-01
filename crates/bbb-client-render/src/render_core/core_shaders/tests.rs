@@ -951,7 +951,9 @@ void main() {
     assert!(adapted
         .hud_item_vertex
         .contains("gl_Position = vec4(Position, 0.0, 1.0)"));
-    assert!(adapted.fragment.contains("#define GlintAlpha 0.75"));
+    assert!(adapted
+        .fragment
+        .contains("#define GlintAlpha bbbCamera.BbbGlintOffsets.z"));
     assert!(adapted
         .hud_item_fragment
         .contains("layout(set = 1, binding = 0) uniform texture2D BbbMaskTexture"));
@@ -1075,6 +1077,109 @@ void main() { fragColor = texture(Sampler0, texCoord0) * vertexColor; }
             (reconstructed - distance).abs() <= distance * 1e-3 + 1e-4,
             "distance={distance} reconstructed={reconstructed}"
         );
+    }
+}
+
+#[test]
+fn selected_terrain_shaders_inject_valid_fast_and_fancy_dynamic_lights() {
+    let vertex = r#"#version 330
+in vec3 Position;
+in vec4 Color;
+in vec2 UV0;
+in ivec2 UV2;
+uniform sampler2D Sampler2;
+out vec4 vertexColor;
+out vec2 texCoord0;
+void main() {
+    gl_Position = ProjMat * vec4(Position, 1.0);
+    vertexColor = Color;
+    texCoord0 = UV0;
+}
+"#;
+    let fragment = r#"#version 330
+uniform sampler2D Sampler0;
+in vec4 vertexColor;
+in vec2 texCoord0;
+out vec4 fragColor;
+void main() {
+    vec4 color = texture(Sampler0, texCoord0) * vertexColor;
+    color = mix(FogColor * vec4(1, 1, 1, color.a), color, ChunkVisibility);
+    fragColor = color;
+}
+"#;
+    let vertex_key = ShaderSourceKey {
+        id: TERRAIN_SHADER_ID.to_string(),
+        stage: ShaderStage::Vertex,
+    };
+    let fragment_key = ShaderSourceKey {
+        id: TERRAIN_SHADER_ID.to_string(),
+        stage: ShaderStage::Fragment,
+    };
+    let projection = CoreShaderSourceProjection::new(
+        1,
+        Arc::new(BTreeMap::from([
+            (
+                vertex_key.clone(),
+                ShaderSource {
+                    key: vertex_key,
+                    resource_id: "minecraft:shaders/core/terrain.vsh".to_string(),
+                    source: vertex.to_string(),
+                    pack_id: "pack".to_string(),
+                    imports: Vec::new(),
+                },
+            ),
+            (
+                fragment_key.clone(),
+                ShaderSource {
+                    key: fragment_key,
+                    resource_id: "minecraft:shaders/core/terrain.fsh".to_string(),
+                    source: fragment.to_string(),
+                    pack_id: "pack".to_string(),
+                    imports: Vec::new(),
+                },
+            ),
+        ])),
+    );
+    let adapted = adapt_selected_terrain_shaders(&projection, false)
+        .expect("adapt selected terrain shaders")
+        .expect("selected terrain shaders present");
+    assert_eq!(adapted.dynamic_light_locations, Some([5, 6]));
+
+    let validate = |stage: wgpu::naga::ShaderStage, source: &str| {
+        let module = wgpu::naga::front::glsl::Frontend::default()
+            .parse(&stage.into(), source)
+            .unwrap_or_else(|errors| panic!("{}", errors.emit_to_string(source)));
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("adapted dynamic-light terrain shader must validate in Naga");
+    };
+
+    for mode in [
+        bbb_render_types::DynamicLightsMode::Off,
+        bbb_render_types::DynamicLightsMode::Fast,
+        bbb_render_types::DynamicLightsMode::Fancy,
+    ] {
+        let (vs, fs) = apply_selected_terrain_dynamic_lights(&adapted, mode);
+        validate(wgpu::naga::ShaderStage::Vertex, &vs);
+        validate(wgpu::naga::ShaderStage::Fragment, &fs);
+        match mode {
+            bbb_render_types::DynamicLightsMode::Off => {
+                assert!(!vs.contains("bbb_evaluate_dynamic_lights"));
+                assert!(!fs.contains("bbb_evaluate_dynamic_lights"));
+            }
+            bbb_render_types::DynamicLightsMode::Fast => {
+                assert!(vs.contains("bbb_evaluate_dynamic_lights"));
+                assert!(!fs.contains("bbb_evaluate_dynamic_lights"));
+            }
+            bbb_render_types::DynamicLightsMode::Fancy => {
+                assert!(vs.contains("BbbDynFogPos"));
+                assert!(vs.contains("BbbDynBaseTintAo"));
+                assert!(fs.contains("bbb_evaluate_dynamic_lights(BbbDynFogPos)"));
+            }
+        }
     }
 }
 

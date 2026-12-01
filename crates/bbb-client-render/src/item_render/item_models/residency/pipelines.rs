@@ -266,7 +266,6 @@ struct VertexOut {
 };
 
 const GLINT_UV_SCALE: f32 = 8.0;
-const GLINT_ALPHA: f32 = 0.75;
 const GLINT_ANGLE: f32 = 0.1745329252;
 
 fn total_fog_value(spherical_distance: f32, cylindrical_distance: f32) -> f32 {
@@ -300,7 +299,7 @@ fn vs_main(input: VertexIn) -> VertexOut {
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let color = textureSample(item_glint_texture, item_glint_sampler, fract(input.uv));
     if (color.a < 0.1) { discard; }
-    let fade = (1.0 - total_fog_value(input.spherical_distance, input.cylindrical_distance)) * GLINT_ALPHA;
+    let fade = (1.0 - total_fog_value(input.spherical_distance, input.cylindrical_distance)) * camera.glint_offsets.z;
     return vec4<f32>(color.rgb * fade, color.a);
 }
 "#,

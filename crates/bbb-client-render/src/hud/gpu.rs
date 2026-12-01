@@ -559,12 +559,15 @@ pub(crate) fn create_dynamic_hud_font_atlas_gpu(
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     snapshot: &bbb_render_types::HudDynamicAtlasSnapshot,
+    previous: Option<&HudSpriteGpu>,
 ) -> Result<HudSpriteGpu> {
-    validate_rgba(
-        snapshot.static_width,
-        snapshot.static_height,
-        &snapshot.static_rgba,
-    )?;
+    if snapshot.static_width > 0 || snapshot.static_height > 0 || !snapshot.static_rgba.is_empty() {
+        validate_rgba(
+            snapshot.static_width,
+            snapshot.static_height,
+            &snapshot.static_rgba,
+        )?;
+    }
     let width = snapshot.width.max(1);
     let height = snapshot.height.max(1);
     let max_dim = device.limits().max_texture_dimension_2d;
@@ -595,12 +598,9 @@ pub(crate) fn create_dynamic_hud_font_atlas_gpu(
         height,
         depth_or_array_layers: 1,
     };
-    #[cfg(not(target_arch = "wasm32"))]
     let usage = wgpu::TextureUsages::TEXTURE_BINDING
         | wgpu::TextureUsages::COPY_DST
         | wgpu::TextureUsages::COPY_SRC;
-    #[cfg(target_arch = "wasm32")]
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("bbb-hud-dynamic-font-atlas"),
         size,
@@ -621,6 +621,26 @@ pub(crate) fn create_dynamic_hud_font_atlas_gpu(
             snapshot.static_height,
             &snapshot.static_rgba,
         );
+    } else if let Some(previous) = previous {
+        let copy_width = previous.width.min(width);
+        let copy_height = previous.height.min(height);
+        if copy_width > 0 && copy_height > 0 {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("bbb-hud-dynamic-font-atlas-resize-copy"),
+            });
+            encoder.copy_texture_to_texture(
+                previous.gpu.texture.as_image_copy(),
+                texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: copy_width,
+                    height: copy_height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            // Submit the GPU-side copy before writing newly realized glyphs so any glyph placed
+            // inside the previous bounds during this frame stays on top of the copied region.
+            queue.submit(Some(encoder.finish()));
+        }
     }
     for glyph in &snapshot.glyphs {
         if glyph.width > 0
@@ -747,5 +767,116 @@ mod tests {
     fn item_atlas_update_validation_requires_the_original_rgba_extent() {
         assert!(validate_rgba(2, 1, &[0; 8]).is_ok());
         assert!(validate_rgba(2, 1, &[0; 4]).is_err());
+    }
+
+    #[test]
+    fn dynamic_font_atlas_resize_preserves_previous_pixels_and_overlays_new_glyphs() {
+        let Some(renderer) = crate::Renderer::new_offscreen(16, 16) else {
+            return;
+        };
+        let initial = bbb_render_types::HudDynamicAtlasSnapshot {
+            width: 8,
+            height: 8,
+            static_width: 4,
+            static_height: 4,
+            static_rgba: std::sync::Arc::from([10u8, 20, 30, 255].repeat(16)),
+            glyphs: vec![bbb_render_types::HudDynamicGlyphUpload {
+                x: 0,
+                y: 4,
+                width: 4,
+                height: 4,
+                rgba: [40u8, 50, 60, 255].repeat(16),
+            }],
+            layout_generation: 1,
+            upload_revision: 1,
+        };
+        let initial_gpu = create_dynamic_hud_font_atlas_gpu(
+            &renderer.device,
+            &renderer.queue,
+            &renderer.hud_bind_group_layout,
+            &initial,
+            None,
+        )
+        .expect("initial dynamic font atlas");
+
+        let resized = bbb_render_types::HudDynamicAtlasSnapshot {
+            width: 16,
+            height: 8,
+            static_width: 0,
+            static_height: 0,
+            static_rgba: std::sync::Arc::from([]),
+            glyphs: vec![
+                // Intra-frame glyph placed inside previous 8x8 bounds.
+                bbb_render_types::HudDynamicGlyphUpload {
+                    x: 4,
+                    y: 4,
+                    width: 4,
+                    height: 4,
+                    rgba: [70u8, 80, 90, 255].repeat(16),
+                },
+                // Growth-triggering glyph placed in the new 8..16 column.
+                bbb_render_types::HudDynamicGlyphUpload {
+                    x: 8,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                    rgba: [100u8, 110, 120, 255].repeat(16),
+                },
+            ],
+            layout_generation: 2,
+            upload_revision: 3,
+        };
+        let resized_gpu = create_dynamic_hud_font_atlas_gpu(
+            &renderer.device,
+            &renderer.queue,
+            &renderer.hud_bind_group_layout,
+            &resized,
+            Some(&initial_gpu),
+        )
+        .expect("resized dynamic font atlas");
+
+        let bytes_per_row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bbb-test-font-atlas-readback"),
+            size: u64::from(bytes_per_row * 8),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            resized_gpu.gpu.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(8),
+                },
+            },
+            wgpu::Extent3d {
+                width: 16,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+        );
+        renderer.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().unwrap();
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let off = (y * bytes_per_row + x * 4) as usize;
+            [data[off], data[off + 1], data[off + 2], data[off + 3]]
+        };
+        assert_eq!(pixel(1, 1), [10, 20, 30, 255], "static region copied");
+        assert_eq!(pixel(1, 5), [40, 50, 60, 255], "old glyph copied");
+        assert_eq!(pixel(5, 5), [70, 80, 90, 255], "intra-frame pre-resize glyph preserved");
+        assert_eq!(pixel(9, 1), [100, 110, 120, 255], "post-resize glyph written");
     }
 }

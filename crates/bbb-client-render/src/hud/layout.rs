@@ -67,7 +67,7 @@ const HUD_TOOLTIP_FIRST_LINE_EXTRA_GAP: u32 = 2;
 /// guiHeight - 68)` (Gui.java:321), text at `(-width / 2, -4)` (:330).
 const HUD_OVERLAY_MESSAGE_BOTTOM_OFFSET: i32 = 68;
 const HUD_OVERLAY_MESSAGE_TEXT_Y: i32 = -4;
-/// Vanilla `Gui.extractSelectedItemName` (Gui.java:1090-1101): `guiHeight - 59`,
+/// Vanilla `Gui.extractSelectedItemName` (Gui.java:615-617): `guiHeight - 59`,
 /// pushed down 14 more when `gameMode.canHurtPlayer()` is false.
 const HUD_SELECTED_ITEM_NAME_BOTTOM_OFFSET: i32 = 59;
 const HUD_SELECTED_ITEM_NAME_NO_HEALTH_OFFSET: i32 = 14;

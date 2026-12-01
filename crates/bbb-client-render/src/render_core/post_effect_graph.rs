@@ -122,7 +122,32 @@ impl PostEffectGraphGeneration {
         resources: &PostEffectResourceProjection,
     ) -> Result<Self> {
         capture_gpu_errors(device, || {
-            Self::build(device, queue, format, width, height, resources)
+            Self::build(device, queue, format, width, height, resources, None)
+        })
+    }
+
+    /// Compiles only `required_graph_ids` and the static textures they reference.
+    /// Mirrors Vanilla `ShaderManager` (`ShaderManager.java:148-224`) so broken or
+    /// unused custom post-effect graphs in a resource pack do not reject pack reload.
+    pub(crate) fn new_for_graphs(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        resources: &PostEffectResourceProjection,
+        required_graph_ids: &[&str],
+    ) -> Result<Self> {
+        capture_gpu_errors(device, || {
+            Self::build(
+                device,
+                queue,
+                format,
+                width,
+                height,
+                resources,
+                Some(required_graph_ids),
+            )
         })
     }
 
@@ -133,24 +158,57 @@ impl PostEffectGraphGeneration {
         width: u32,
         height: u32,
         resources: &PostEffectResourceProjection,
+        graph_filter: Option<&[&str]>,
     ) -> Result<Self> {
         let screen_size = [width.max(1), height.max(1)];
         let nearest_sampler = create_sampler(device, "bbb-post-effect-nearest-sampler", false);
         let linear_sampler = create_sampler(device, "bbb-post-effect-linear-sampler", true);
+        let selected_graphs: Vec<(&str, &PostEffectGraph)> = match graph_filter {
+            Some(ids) => ids
+                .iter()
+                .map(|&id| {
+                    let graph = resources.graphs().get(id).with_context(|| {
+                        format!("selected post-effect catalog is missing required graph {id}")
+                    })?;
+                    Ok((id, graph))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            None => resources
+                .graphs()
+                .iter()
+                .map(|(id, graph)| (id.as_str(), graph))
+                .collect(),
+        };
+        let referenced_textures: Option<std::collections::BTreeSet<&str>> =
+            graph_filter.map(|_| {
+                selected_graphs
+                    .iter()
+                    .flat_map(|(_, graph)| graph.passes.iter())
+                    .flat_map(|pass| pass.inputs.iter())
+                    .filter_map(|input| match input {
+                        PostEffectInput::Texture { location, .. } => Some(location.as_str()),
+                        PostEffectInput::Target { .. } => None,
+                    })
+                    .collect()
+            });
         let textures = resources
             .textures()
             .iter()
+            .filter(|(id, _)| {
+                referenced_textures
+                    .as_ref()
+                    .is_none_or(|used| used.contains(id.as_str()))
+            })
             .map(|(id, image)| {
                 create_static_texture(device, queue, image).map(|texture| (id.clone(), texture))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let graphs = resources
-            .graphs()
-            .iter()
+        let graphs = selected_graphs
+            .into_iter()
             .map(|(id, graph)| {
                 CompiledGraph::new(device, format, resources, graph)
                     .with_context(|| format!("compile post-effect graph {id}"))
-                    .map(|graph| (id.clone(), graph))
+                    .map(|compiled| (id.to_string(), compiled))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
         Ok(Self {

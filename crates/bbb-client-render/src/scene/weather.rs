@@ -485,7 +485,7 @@ pub(crate) fn build_weather_mesh(state: &WeatherRenderState) -> Option<WeatherMe
     append_columns(
         &mut vertices,
         &mut indices,
-        &table,
+        table,
         &state.rain_columns,
         state.frame,
         RAIN_MAX_ALPHA,
@@ -494,7 +494,7 @@ pub(crate) fn build_weather_mesh(state: &WeatherRenderState) -> Option<WeatherMe
     append_columns(
         &mut vertices,
         &mut indices,
-        &table,
+        table,
         &state.snow_columns,
         state.frame,
         SNOW_MAX_ALPHA,
@@ -755,21 +755,27 @@ fn weather_vertex(
     }
 }
 
-fn weather_column_size_table() -> [[f32; 2]; WEATHER_TABLE_SIZE * WEATHER_TABLE_SIZE] {
-    let mut table = [[0.0; 2]; WEATHER_TABLE_SIZE * WEATHER_TABLE_SIZE];
-    for z in 0..WEATHER_TABLE_SIZE {
-        for x in 0..WEATHER_TABLE_SIZE {
-            let delta_x = x as f32 - WEATHER_TABLE_HALF as f32;
-            let delta_z = z as f32 - WEATHER_TABLE_HALF as f32;
-            let distance = (delta_x * delta_x + delta_z * delta_z).sqrt();
-            table[z * WEATHER_TABLE_SIZE + x] = if distance > 0.0 {
-                [-delta_z / distance, delta_x / distance]
-            } else {
-                [0.0, 0.0]
-            };
+/// Vanilla `WeatherEffectRenderer` constructor (`WeatherEffectRenderer.java:63`):
+/// precomputes the invariant 32x32 precipitation column tangent table once.
+fn weather_column_size_table() -> &'static [[f32; 2]; WEATHER_TABLE_SIZE * WEATHER_TABLE_SIZE] {
+    static TABLE: std::sync::OnceLock<Box<[[f32; 2]; WEATHER_TABLE_SIZE * WEATHER_TABLE_SIZE]>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Box::new([[0.0; 2]; WEATHER_TABLE_SIZE * WEATHER_TABLE_SIZE]);
+        for z in 0..WEATHER_TABLE_SIZE {
+            for x in 0..WEATHER_TABLE_SIZE {
+                let delta_x = x as f32 - WEATHER_TABLE_HALF as f32;
+                let delta_z = z as f32 - WEATHER_TABLE_HALF as f32;
+                let distance = (delta_x * delta_x + delta_z * delta_z).sqrt();
+                table[z * WEATHER_TABLE_SIZE + x] = if distance > 0.0 {
+                    [-delta_z / distance, delta_x / distance]
+                } else {
+                    [0.0, 0.0]
+                };
+            }
         }
-    }
-    table
+        table
+    })
 }
 
 fn weather_column_half_size(

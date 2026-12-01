@@ -325,6 +325,9 @@ pub(super) fn push_hud_player_list<'a>(
         rows as u32 * 9 + 1,
         [0.0, 0.0, 0.0, 0.5],
     );
+    // Vanilla `PlayerTabOverlay.extractRenderState` (`PlayerTabOverlay.java:189`) calls
+    // `options.getBackgroundColor(553648127)` for per-slot row fills.
+    let row_background_tint = renderer.hud_text_background_tint_or([1.0, 1.0, 1.0, 32.0 / 255.0]);
     let table_left = screen_width / 2 - table_width as i32 / 2;
     for (index, entry) in entries.iter().enumerate() {
         let column = index / rows;
@@ -339,7 +342,7 @@ pub(super) fn push_hud_player_list<'a>(
             row_y,
             slot_width,
             8,
-            [1.0, 1.0, 1.0, 32.0 / 255.0],
+            row_background_tint,
         );
         if list.show_heads {
             if let Some(sprite) = renderer.hud_player_face_with_hat(entry.skin, entry.show_hat) {

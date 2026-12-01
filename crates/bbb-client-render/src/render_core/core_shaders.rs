@@ -50,6 +50,7 @@ pub const BLIT_SCREEN_SHADER_ID: &str = "minecraft:core/blit_screen";
 pub struct AdaptedTerrainShaders {
     pub vertex: String,
     pub fragment: String,
+    pub dynamic_light_locations: Option<[u32; 2]>,
 }
 
 #[derive(PartialEq)]

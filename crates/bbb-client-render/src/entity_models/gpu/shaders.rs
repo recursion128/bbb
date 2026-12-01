@@ -1436,7 +1436,6 @@ struct Camera {{
 }};
 
 const GLINT_UV_SCALE: f32 = {scale};
-const GLINT_ALPHA: f32 = 0.75;
 const GLINT_ANGLE: f32 = 0.1745329252;
 
 @group(0) @binding(0)
@@ -1510,7 +1509,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {{
     if color.a < 0.1 {{
         discard;
     }}
-    let fade = (1.0 - total_fog_value(input.spherical_distance, input.cylindrical_distance)) * GLINT_ALPHA;
+    let fade = (1.0 - total_fog_value(input.spherical_distance, input.cylindrical_distance)) * camera.glint_offsets.z;
     return vec4<f32>(color.rgb * fade, color.a);
 }}
 "#

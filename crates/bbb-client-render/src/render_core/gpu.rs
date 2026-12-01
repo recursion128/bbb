@@ -892,6 +892,7 @@ pub fn create_terrain_core_pipelines(
             depth_write_enabled,
             blend,
             alpha_cutout,
+            dynamic_lights_mode,
         )
     };
     Ok(TerrainCorePipelines {
@@ -927,12 +928,18 @@ fn create_selected_terrain_pipeline(
     depth_write_enabled: bool,
     blend: Option<wgpu::BlendState>,
     alpha_cutout: Option<&str>,
+    dynamic_lights_mode: DynamicLightsMode,
 ) -> Result<wgpu::RenderPipeline> {
+    let (vertex_base, fragment_base) =
+        crate::render_core::core_shaders::apply_selected_terrain_dynamic_lights(
+            shaders,
+            dynamic_lights_mode,
+        );
     let defines = alpha_cutout.map_or_else(Vec::new, |value| vec![("ALPHA_CUTOUT", Some(value))]);
     let vertex_source =
-        crate::render_core::core_shaders::shader_with_defines(&shaders.vertex, &defines);
+        crate::render_core::core_shaders::shader_with_defines(&vertex_base, &defines);
     let fragment_source =
-        crate::render_core::core_shaders::shader_with_defines(&shaders.fragment, &defines);
+        crate::render_core::core_shaders::shader_with_defines(&fragment_base, &defines);
     let (vertex, fragment) = crate::render_core::core_shaders::compile_selected_shader_stages(
         device,
         label,

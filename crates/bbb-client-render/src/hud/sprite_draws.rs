@@ -522,6 +522,7 @@ pub(super) fn push_hud_sound_subtitles<'a>(
     frame_index: u64,
     surface_size: PhysicalSize<u32>,
     subtitles: &HudSoundSubtitles,
+    background_tint: [f32; 4],
 ) {
     let Some(font_atlas) = font_atlas else {
         return;
@@ -543,7 +544,7 @@ pub(super) fn push_hud_sound_subtitles<'a>(
             row_layout.background.y,
             row_layout.background.width,
             row_layout.background.height,
-            HUD_SOUND_SUBTITLE_BACKGROUND_TINT,
+            background_tint,
         );
         let brightness = f32::from(row.brightness) / 255.0;
         let tint = [brightness, brightness, brightness, 1.0];

@@ -25,6 +25,12 @@ const DYNAMIC_GLYPH_GAP: u32 = 1;
 pub(super) enum LazyProviderSource {
     Unihex(Arc<UnihexGlyphSource>),
     TrueType(Arc<TtfGlyphSource>),
+    #[cfg(test)]
+    TestSolid {
+        rasterize_count: Arc<std::sync::atomic::AtomicUsize>,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl LazyProviderSource {
@@ -32,6 +38,17 @@ impl LazyProviderSource {
         match self {
             Self::Unihex(source) => source.rasterize_glyph_rgba(glyph_index),
             Self::TrueType(source) => source.rasterize_glyph_rgba(glyph_index),
+            #[cfg(test)]
+            Self::TestSolid {
+                rasterize_count,
+                width,
+                height,
+            } => {
+                rasterize_count.fetch_add(1, Ordering::Relaxed);
+                let tag = (glyph_index as u8).wrapping_add(1);
+                let pixel = [tag, tag.wrapping_mul(3), tag.wrapping_mul(7), 255];
+                pixel.repeat((*width * *height) as usize)
+            }
         }
     }
 }
@@ -240,6 +257,50 @@ impl DynamicFontAtlas {
             return None;
         }
     }
+    fn incremental_resize_snapshot(&self, synced_upload_rev: u64) -> HudDynamicAtlasSnapshot {
+        let (width, height, layout_generation, upload_revision, pending) = {
+            let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+            let start = state.realized_order.partition_point(|&lazy_id| {
+                state.placements[lazy_id as usize]
+                    .is_some_and(|placement| placement.upload_rev <= synced_upload_rev)
+            });
+            let pending = state.realized_order[start..]
+                .iter()
+                .filter_map(|&lazy_id| {
+                    state.placements[lazy_id as usize].map(|placement| (lazy_id, placement))
+                })
+                .collect::<Vec<_>>();
+            (
+                state.width,
+                state.height,
+                state.layout_generation,
+                state.upload_revision,
+                pending,
+            )
+        };
+        let glyphs = pending
+            .into_iter()
+            .map(|(lazy_id, placement)| HudDynamicGlyphUpload {
+                x: placement.x,
+                y: placement.y,
+                width: placement.width,
+                height: placement.height,
+                rgba: self.rasterize_entry(lazy_id),
+            })
+            .collect();
+        // Existing static and previously realized glyphs stay at identical coordinates and are
+        // copied GPU-side from the previous atlas texture (`static_width == 0 && static_height == 0`).
+        HudDynamicAtlasSnapshot {
+            width,
+            height,
+            static_width: 0,
+            static_height: 0,
+            static_rgba: Arc::from([]),
+            glyphs,
+            layout_generation,
+            upload_revision,
+        }
+    }
 }
 
 impl HudDynamicFontAtlas for DynamicFontAtlas {
@@ -363,7 +424,11 @@ impl HudDynamicFontAtlas for DynamicFontAtlas {
             return HudDynamicAtlasUpdate::Unchanged;
         }
         if cur_layout != synced_layout_gen {
-            return HudDynamicAtlasUpdate::Resized(self.snapshot());
+            return HudDynamicAtlasUpdate::Resized(if synced_layout_gen == 0 {
+                self.snapshot()
+            } else {
+                self.incremental_resize_snapshot(synced_upload_rev)
+            });
         }
         let (latest_upload_rev, pending, resized) = {
             let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
@@ -384,7 +449,11 @@ impl HudDynamicFontAtlas for DynamicFontAtlas {
             }
         };
         if resized {
-            return HudDynamicAtlasUpdate::Resized(self.snapshot());
+            return HudDynamicAtlasUpdate::Resized(if synced_layout_gen == 0 {
+                self.snapshot()
+            } else {
+                self.incremental_resize_snapshot(synced_upload_rev)
+            });
         }
         if pending.is_empty() {
             return HudDynamicAtlasUpdate::Unchanged;
@@ -475,5 +544,76 @@ mod tests {
         let (width, height) = atlas.atlas_dimensions();
         assert!(width <= 2_048 && height <= 2_048);
         assert!(u64::from(width) * u64::from(height) * 4 <= MAX_DYNAMIC_FONT_ATLAS_BYTES);
+    }
+
+    #[test]
+    fn atlas_growth_poll_only_rasterizes_newly_realized_glyphs() {
+        let rasterize_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = LazyProviderSource::TestSolid {
+            rasterize_count: Arc::clone(&rasterize_count),
+            width: 8,
+            height: 8,
+        };
+        let entries = (0..6)
+            .map(|i| LazyGlyphDescriptor {
+                source_index: 0,
+                glyph_index: i,
+                width: 8,
+                height: 8,
+            })
+            .collect();
+        let atlas = DynamicFontAtlas::new(
+            8,
+            8,
+            Arc::from([255u8; 8 * 8 * 4]),
+            16,
+            16,
+            64,
+            HudUvRect {
+                min: [0.0, 0.0],
+                max: [0.5, 0.5],
+            },
+            vec![source],
+            entries,
+        );
+
+        let initial = atlas.snapshot();
+        assert_eq!(initial.width, 16);
+        assert_eq!(initial.height, 16);
+        assert_eq!(initial.static_width, 8);
+        assert_eq!(rasterize_count.load(Ordering::Relaxed), 0);
+
+        // Realize one glyph that fits inside the initial 16x16 atlas and sync it.
+        let _ = atlas.ensure_glyph_uv(0);
+        let HudDynamicAtlasUpdate::Uploads {
+            upload_revision,
+            uploads,
+        } = atlas.poll_updates(initial.layout_generation, initial.upload_revision)
+        else {
+            panic!("expected incremental upload for glyph 0");
+        };
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(rasterize_count.load(Ordering::Relaxed), 1);
+
+        // Realize glyph 1 (still fits inside 16x16) and glyph 2 (triggers growth to 16x32) in the
+        // same frame before polling again. Only glyphs 1 and 2 may be rasterized; glyph 0 and the
+        // static region are copied on the GPU.
+        let _ = atlas.ensure_glyph_uv(1);
+        let _ = atlas.ensure_glyph_uv(2);
+        let HudDynamicAtlasUpdate::Resized(resized) =
+            atlas.poll_updates(initial.layout_generation, upload_revision)
+        else {
+            panic!("expected resized update after atlas growth");
+        };
+        assert!(resized.width > 16 || resized.height > 16);
+        assert_eq!(resized.static_width, 0);
+        assert_eq!(resized.static_height, 0);
+        assert!(resized.static_rgba.is_empty());
+        assert_eq!(resized.glyphs.len(), 2);
+        assert_eq!(
+            rasterize_count.load(Ordering::Relaxed),
+            3,
+            "previously uploaded glyph 0 must not be rerasterized on atlas growth"
+        );
     }
 }

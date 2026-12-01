@@ -58,6 +58,7 @@ fn now_playing_toast_measures_the_styled_glyphs_and_not_the_code() {
         hud_coded_string_runs("\u{a7}cSong"),
         vec![HudStyledTextRun {
             text: "Song".to_string(),
+            style: HudTextStyle::all_explicit_false(),
             color: Some(0xFF_5555),
             ..HudStyledTextRun::default()
         }]
@@ -166,13 +167,174 @@ fn sound_subtitle_placement_obeys_screen_and_hide_gui_rules() {
     });
     assert_eq!(
         renderer.hud_sound_subtitle_placement(),
-        Some(HudSoundSubtitlePlacement::BeforeScreen)
+        Some(HudSoundSubtitlePlacement::Deferred)
     );
     renderer.set_hide_gui(true);
     assert_eq!(
         renderer.hud_sound_subtitle_placement(),
-        Some(HudSoundSubtitlePlacement::BeforeScreen)
+        Some(HudSoundSubtitlePlacement::Deferred)
     );
+}
+
+#[test]
+fn camera_overlays_draw_before_mutually_exclusive_portal_and_nausea() {
+    let Some(mut renderer) = Renderer::new_offscreen(320, 240) else {
+        return;
+    };
+    let sampling = crate::StandaloneTextureSampling::new(false, false);
+    renderer
+        .upload_gui_texture(
+            "textures/misc/pumpkinblur.png",
+            2,
+            2,
+            &[255, 128, 0, 255].repeat(4),
+            sampling,
+        )
+        .expect("pumpkin");
+    renderer
+        .upload_gui_texture(
+            "textures/misc/powder_snow_outline.png",
+            2,
+            2,
+            &[200, 220, 255, 255].repeat(4),
+            sampling,
+        )
+        .expect("snow");
+    renderer
+        .upload_gui_texture(
+            "textures/misc/nausea.png",
+            2,
+            2,
+            &[0, 255, 0, 255].repeat(4),
+            sampling,
+        )
+        .expect("nausea");
+    renderer.set_hud_camera_overlays(vec![
+        HudCameraOverlay {
+            texture_id: "textures/misc/pumpkinblur.png".into(),
+            alpha: 1.0,
+        },
+        HudCameraOverlay {
+            texture_id: "textures/misc/powder_snow_outline.png".into(),
+            alpha: 0.5,
+        },
+    ]);
+    renderer.set_hud_portal_overlay(Some(HudPortalOverlay {
+        sprite_uv: HudUvRect {
+            min: [0.0, 0.0],
+            max: [1.0, 1.0],
+        },
+        intensity: 0.5,
+    }));
+    renderer.set_hud_confusion_overlay(Some(HudConfusionOverlay { strength: 0.5 }));
+
+    // Portal suppresses nausea and draws after equipment + freezing overlays.
+    let draws = renderer.collect_hud_draws();
+    assert_eq!(draws.commands.len(), 3);
+    assert!(matches!(draws.commands[0], HudDrawCommand::Sprite { .. }));
+    assert!(matches!(draws.commands[1], HudDrawCommand::Sprite { .. }));
+    assert!(matches!(draws.commands[2], HudDrawCommand::TerrainAtlas { .. }));
+
+    // Without portal, nausea draws after equipment + freezing overlays.
+    renderer.set_hud_portal_overlay(None);
+    let draws = renderer.collect_hud_draws();
+    assert_eq!(draws.commands.len(), 3);
+    assert!(matches!(draws.commands[0], HudDrawCommand::Sprite { .. }));
+    assert!(matches!(draws.commands[1], HudDrawCommand::Sprite { .. }));
+    assert!(matches!(draws.commands[2], HudDrawCommand::NauseaOverlay { .. }));
+}
+
+#[test]
+fn scoreboard_tab_list_and_subtitles_honor_all_text_background_opacity() {
+    let Some(mut renderer) = Renderer::new_offscreen(320, 240) else {
+        return;
+    };
+    let glyph = HudAsciiGlyph {
+        uv: HudUvRect {
+            min: [0.0, 0.0],
+            max: [1.0, 1.0],
+        },
+        width: 4,
+        height: 8,
+        advance: 5.0,
+        bearing_top: HUD_FONT_BASELINE as f32,
+        ..HudAsciiGlyph::default()
+    };
+    let mut glyphs = HudFontGlyphMap::new();
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789: <>".chars() {
+        glyphs.insert_first_wins(ch, glyph);
+    }
+    renderer
+        .upload_hud_font_atlas(2, 2, &[255; 16], glyphs)
+        .expect("font atlas");
+    renderer.set_hud_text_background_options(0.625, false);
+
+    renderer.set_hud_scoreboard_sidebar(Some(HudScoreboardSidebar {
+        title_runs: vec![HudStyledTextRun::plain("Score")],
+        entries: vec![HudScoreboardSidebarEntry {
+            name_runs: vec![HudStyledTextRun::plain("Alex")],
+            score_runs: vec![HudStyledTextRun::plain("5")],
+        }],
+    }));
+    let sb_draws = renderer.collect_hud_draws();
+    let fill_tints: Vec<[f32; 4]> = sb_draws
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            HudDrawCommand::Fill { start, .. } => Some(sb_draws.vertices[*start as usize].tint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fill_tints, vec![[0.0, 0.0, 0.0, 0.625], [0.0, 0.0, 0.0, 0.625]]);
+    renderer.set_hud_scoreboard_sidebar(None);
+
+    renderer.set_hud_player_list(Some(HudPlayerList {
+        header: None,
+        footer: None,
+        show_heads: false,
+        tick_count: 0,
+        entries: vec![HudPlayerListEntry {
+            profile_id: 1,
+            name_runs: vec![HudStyledTextRun::plain("Alex")],
+            skin: bbb_render_types::EntityPlayerSkin::Default(
+                bbb_render_types::EntityDefaultPlayerSkin::WideSteve,
+            ),
+            show_hat: false,
+            upside_down: false,
+            latency: 10,
+            spectator: false,
+            score: None,
+        }],
+    }));
+    let tab_draws = renderer.collect_hud_draws();
+    let tab_tints: Vec<[f32; 4]> = tab_draws
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            HudDrawCommand::Fill { start, .. } => Some(tab_draws.vertices[*start as usize].tint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tab_tints, vec![[0.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 0.625]]);
+    renderer.set_hud_player_list(None);
+
+    renderer.set_hud_sound_subtitles(HudSoundSubtitles {
+        rows: vec![HudSoundSubtitleRow {
+            text: "Footsteps".into(),
+            direction: HudSoundSubtitleDirection::None,
+            brightness: 255,
+        }],
+    });
+    let sub_draws = renderer.collect_hud_draws();
+    let sub_tints: Vec<[f32; 4]> = sub_draws
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            HudDrawCommand::Fill { start, .. } => Some(sub_draws.vertices[*start as usize].tint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sub_tints, vec![[0.0, 0.0, 0.0, 0.625]]);
 }
 
 #[test]
