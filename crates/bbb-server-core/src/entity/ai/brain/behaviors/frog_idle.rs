@@ -60,7 +60,12 @@ impl BehaviorHooks for Croak {
     }
 
     // `Croak.stop`.
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.world_mut().apply_effect(BrainWorldEffect::SetPose {
             pose_id: POSE_STANDING,
         });

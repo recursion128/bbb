@@ -108,7 +108,14 @@ impl BlockOutlineTarget {
                 .into_iter()
                 .map(|(min, max)| CollisionBox::from_arrays(min, max))
                 .collect();
-            clip_boxes_with_vanilla_probe(&boxes, self.interaction, eye, direction, max_distance, pos)
+            clip_boxes_with_vanilla_probe(
+                &boxes,
+                self.interaction,
+                eye,
+                direction,
+                max_distance,
+                pos,
+            )
         });
         let fluid_hit = self.fluid.and_then(|fluid| {
             if self.interaction.is_empty() {
@@ -154,7 +161,9 @@ fn clip_boxes_with_vanilla_probe(
         eye[1] + diff[1] * 0.001 - f64::from(pos.y),
         eye[2] + diff[2] * 0.001 - f64::from(pos.z),
     ];
-    let inside = boxes.iter().any(|shape| shape.contains_half_open(test_local));
+    let inside = boxes
+        .iter()
+        .any(|shape| shape.contains_half_open(test_local));
     let hit = if interaction.is_empty() {
         raw_hit
     } else {
@@ -163,15 +172,15 @@ fn clip_boxes_with_vanilla_probe(
     let distance = if inside {
         0.001 * max_distance
     } else {
-        let axis =
-            if direction[0].abs() >= direction[1].abs() && direction[0].abs() >= direction[2].abs()
-            {
-                0
-            } else if direction[1].abs() >= direction[2].abs() {
-                1
-            } else {
-                2
-            };
+        let axis = if direction[0].abs() >= direction[1].abs()
+            && direction[0].abs() >= direction[2].abs()
+        {
+            0
+        } else if direction[1].abs() >= direction[2].abs() {
+            1
+        } else {
+            2
+        };
         (hit.location[axis] - eye[axis]) / direction[axis]
     };
     Some(BlockOutlineHit {

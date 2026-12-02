@@ -19,7 +19,10 @@ const INTERACT_WALKUP_DIST: i32 = 2;
 const INTERACT_DIST_SQR: f64 = 5.0;
 
 /// `BehaviorUtils.targetIsValid(brain, memory, VILLAGER)`
-pub(super) fn villager_target(tick: &BrainTick<'_, '_, '_>, memory: MemoryModuleType) -> Option<i32> {
+pub(super) fn villager_target(
+    tick: &BrainTick<'_, '_, '_>,
+    memory: MemoryModuleType,
+) -> Option<i32> {
     let target = tick.memory_entity(memory)?;
     let facts = tick.world().entity_facts(target)?;
     (facts.entity_resource_id == VILLAGER && facts.alive && body_sees_entity(tick, target))
@@ -158,7 +161,12 @@ impl BehaviorHooks for TradeWithVillager {
         }
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         let Some(target) = tick.memory_entity(MemoryModuleType::InteractionTarget) else {
             return;
         };
@@ -174,7 +182,12 @@ impl BehaviorHooks for TradeWithVillager {
             .apply_effect(BrainWorldEffect::TradeWithVillager { target_id: target });
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::InteractionTarget);
     }
 
@@ -232,7 +245,12 @@ impl BehaviorHooks for VillagerMakeLove {
         timestamp <= self.birth_timestamp && Self::partner(tick).is_some()
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let Some(partner) = tick.memory_entity(MemoryModuleType::BreedTarget) else {
             return;
         };
@@ -243,7 +261,12 @@ impl BehaviorHooks for VillagerMakeLove {
         self.birth_timestamp = timestamp + 275 + i64::from(context.next_int(50));
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let Some(partner) = tick.memory_entity(MemoryModuleType::BreedTarget) else {
             return;
         };
@@ -267,7 +290,12 @@ impl BehaviorHooks for VillagerMakeLove {
         }
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::BreedTarget);
     }
 
@@ -362,7 +390,12 @@ impl BehaviorHooks for HarvestFarmland {
         self.above_farmland.is_some()
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if let Some(pos) = self
             .above_farmland
             .filter(|_| timestamp > self.next_ok_start_time)
@@ -371,14 +404,24 @@ impl BehaviorHooks for HarvestFarmland {
         }
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::LookTarget);
         tick.erase_memory(MemoryModuleType::WalkTarget);
         self.time_worked_so_far = 0;
         self.next_ok_start_time = timestamp + 40;
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let position = tick.world().body().position;
         if self
             .above_farmland
@@ -519,7 +562,12 @@ impl BehaviorHooks for UseBonemeal {
         self.time_worked_so_far < BONEMEALING_DURATION && self.crop_pos.is_some()
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         self.target_crop(tick);
         tick.world_mut()
             .apply_effect(BrainWorldEffect::VillagerHeldItem(
@@ -529,13 +577,23 @@ impl BehaviorHooks for UseBonemeal {
         self.time_worked_so_far = 0;
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.world_mut()
             .apply_effect(BrainWorldEffect::VillagerHeldItem(VillagerHeldItem::Clear));
         self.last_bonemealing_session = tick.world().game_time();
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let Some(pos) = self.crop_pos else {
             return;
         };

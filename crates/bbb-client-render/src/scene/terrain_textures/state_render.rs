@@ -425,7 +425,10 @@ impl TerrainResolvedState {
             .combination_count()
             .max(1);
         let start = model_start as usize;
-        &self.variant_model_indices[start..start.saturating_add(count).min(self.variant_model_indices.len())]
+        &self.variant_model_indices[start
+            ..start
+                .saturating_add(count)
+                .min(self.variant_model_indices.len())]
     }
 
     pub(crate) fn dynamic_tint_key(&self, dynamic_index: u32) -> TerrainResolvedTintKey {
@@ -586,14 +589,17 @@ impl TerrainResourceSource {
         let wants_blend = state.block_name.map_or(water_fluid, |block_name| {
             block_wants_biome_blend(block_name, water_fluid)
         });
-        let choices = state.has_block_model.then(|| {
-            state.block_name.and_then(|block_name| {
-                self.core
-                    .block_models
-                    .as_ref()?
-                    .block_state_model_choices(block_name, state.block_properties)
+        let choices = state
+            .has_block_model
+            .then(|| {
+                state.block_name.and_then(|block_name| {
+                    self.core
+                        .block_models
+                        .as_ref()?
+                        .block_state_model_choices(block_name, state.block_properties)
+                })
             })
-        }).flatten();
+            .flatten();
         let combinations = choices
             .as_ref()
             .map_or(1, |choices| choices.combination_count().max(1));
@@ -855,9 +861,10 @@ impl TerrainResourceSource {
         let local_z = (position.z & 15) as usize;
         let context = self.tints.tint_context();
         if !tint_key.wants_blend {
-            let biome_id = access
-                .cache
-                .resolve_biome(local_x, local_y, local_z, access.sample_noise_biome);
+            let biome_id =
+                access
+                    .cache
+                    .resolve_biome(local_x, local_y, local_z, access.sample_noise_biome);
             return resolve_tint_pair(needs_cell, tint_key, |source| {
                 context.resolve_tint(source, biome_id, Some(position), None)
             });

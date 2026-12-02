@@ -143,9 +143,7 @@ pub struct BrainPlayer {
 /// Production builds wrap [`MobBrainWorld`] directly with zero trait dispatch
 /// or replay buffering; unit tests can pass `&mut TestWorld` via `Into`.
 #[cfg(not(test))]
-pub struct BrainWorld<'a, 'l, 'w>(
-    crate::entity::ai::mob::brain_runtime::MobBrainWorld<'a, 'l, 'w>,
-);
+pub struct BrainWorld<'a, 'l, 'w>(crate::entity::ai::mob::brain_runtime::MobBrainWorld<'a, 'l, 'w>);
 
 #[cfg(test)]
 enum BrainWorldInner<'a, 'l, 'w> {

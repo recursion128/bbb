@@ -213,7 +213,10 @@ pub(super) fn enable_pack(
                 position_insert(&mut selected, unopened.clone(), position, |pack| {
                     selection_config(pack.source)
                 });
-                (None, crate::world::datapack_install::DatapackInsertion::Default)
+                (
+                    None,
+                    crate::world::datapack_install::DatapackInsertion::Default,
+                )
             }
             PackInsertion::First => (
                 Some(0),
@@ -237,7 +240,10 @@ pub(super) fn enable_pack(
                 } else {
                     crate::world::datapack_install::DatapackInsertion::Before(existing.id.clone())
                 };
-                (Some(at + usize::from(insertion == PackInsertion::After)), op_ins)
+                (
+                    Some(at + usize::from(insertion == PackInsertion::After)),
+                    op_ins,
+                )
             }
         };
         if let Some(index) = index {
@@ -480,11 +486,7 @@ fn debug_profiler_results(sample: Option<CommandDebugProfilerSample>) -> (f64, i
 
 /// `ReloadCommand.register` (ReloadCommand.java:44-49): the answer goes out
 /// before the reload runs, and the reload itself is the server's work.
-pub(super) fn reload(
-    run: &mut CommandRun,
-    source: &CommandSource,
-    cx: &mut CommandCx<'_>,
-) -> i32 {
+pub(super) fn reload(run: &mut CommandRun, source: &CommandSource, cx: &mut CommandCx<'_>) -> i32 {
     run.succeed(translatable("commands.reload.success", Vec::new()), true);
     cx.world.enqueue_datapack_reload_op(
         crate::world::datapack_install::DatapackReloadOp::Rediscover,

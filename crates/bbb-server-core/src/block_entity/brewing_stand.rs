@@ -262,7 +262,8 @@ impl BrewingStandBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> bbb_server_types::Result<()> {
-        self.base = ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
+        self.base =
+            ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
         self.items = vec![RuntimeItemStack::empty(); BREWING_STAND_CONTAINER_SIZE];
         load_items(unique_field(record, TAG_ITEMS), &mut self.items, load)?;
         self.brew_time = short_or(record, TAG_BREW_TIME, 0);

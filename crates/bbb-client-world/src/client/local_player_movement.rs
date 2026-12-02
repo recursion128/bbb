@@ -19,8 +19,7 @@ use super::local_player_collision::{
     LocalPlayerCollisionContext, WorldCollisionBox, COLLISION_EPSILON,
 };
 use super::local_player_fluid::{
-    local_player_fluid_contact, local_player_fluid_contact_without_current,
-    EntityFluidContactState,
+    local_player_fluid_contact, local_player_fluid_contact_without_current, EntityFluidContactState,
 };
 use crate::entities::{
     vanilla_living_entity_type, EntityBlockEffectMovement, EntityClientMovementEffectState,
@@ -1736,8 +1735,7 @@ fn local_player_is_sprinting_possible_with_contact(
         local_player_has_enough_food_to_sprint(world)
     };
 
-    let in_shallow_water =
-        !allowed_in_shallow_water && contact.in_water() && !contact.eye_in_water;
+    let in_shallow_water = !allowed_in_shallow_water && contact.in_water() && !contact.eye_in_water;
     local_player_effect_amplifier(world, VANILLA_MOB_EFFECT_BLINDNESS_ID).is_none()
         && sprint_source_is_eligible
         && !in_shallow_water

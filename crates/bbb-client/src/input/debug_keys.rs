@@ -230,7 +230,11 @@ const DEBUG_KEYS: &[(DebugKeyGate, DebugKeyMatch, DebugKeyAction)] = &[
             true
         }),
     ),
-    (Always, Binding("key.debug.spectate"), Run(debug_key_spectate)),
+    (
+        Always,
+        Binding("key.debug.spectate"),
+        Run(debug_key_spectate),
+    ),
     (
         Always,
         Binding("key.debug.switchGameMode"),

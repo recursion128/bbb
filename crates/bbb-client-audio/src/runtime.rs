@@ -2097,17 +2097,19 @@ mod tests {
         // Insert a stopped voice that will be pruned during the next launch,
         // keeping `playing.len()` equal to 1 before and after launch.
         runtime
-            .handle_command(&AudioCommand::PlayLocalSound(crate::PlayLocalSoundCommand {
-                sound: make_sound("minecraft:ui.button.click"),
-                category: AudioCategory::Master,
-                packet_volume: 1.0,
-                packet_pitch: 1.0,
-                gain: 1.0,
-                channel_gain: 1.0,
-                playback_rate: 1.0,
-                seed: 0,
-                managed_music: false,
-            }))
+            .handle_command(&AudioCommand::PlayLocalSound(
+                crate::PlayLocalSoundCommand {
+                    sound: make_sound("minecraft:ui.button.click"),
+                    category: AudioCategory::Master,
+                    packet_volume: 1.0,
+                    packet_pitch: 1.0,
+                    gain: 1.0,
+                    channel_gain: 1.0,
+                    playback_rate: 1.0,
+                    seed: 0,
+                    managed_music: false,
+                },
+            ))
             .unwrap();
         runtime.scheduler.playing[0].handle.stop();
         pump_kira(&mut runtime);

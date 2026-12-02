@@ -550,7 +550,9 @@ impl SpriteImage {
 impl SpriteImage {
     /// Reconstructs (or borrows) the full row-major sprite sheet matching the original PNG
     /// layout so mipmap generation sees the entire sheet (Vanilla `SpriteContents.java:86`).
-    pub(crate) fn animation_sheet_rgba(&self) -> Result<Option<std::borrow::Cow<'_, SpriteSheetRgba>>> {
+    pub(crate) fn animation_sheet_rgba(
+        &self,
+    ) -> Result<Option<std::borrow::Cow<'_, SpriteSheetRgba>>> {
         if let Some(sheet) = self.static_mip_sheet.as_ref() {
             return Ok(Some(std::borrow::Cow::Borrowed(sheet)));
         }

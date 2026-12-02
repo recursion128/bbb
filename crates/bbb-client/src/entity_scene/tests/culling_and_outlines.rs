@@ -701,8 +701,14 @@ fn entity_scene_outline_preserves_hitbox_width_near_world_border() {
     let hitbox = outline.colored_boxes[0];
     let width_x = hitbox.max[0] - hitbox.min[0];
     let width_z = hitbox.max[2] - hitbox.min[2];
-    assert!((width_x - 0.6).abs() < 1e-4, "expected 0.6 width_x, got {width_x}");
-    assert!((width_z - 0.6).abs() < 1e-4, "expected 0.6 width_z, got {width_z}");
+    assert!(
+        (width_x - 0.6).abs() < 1e-4,
+        "expected 0.6 width_x, got {width_x}"
+    );
+    assert!(
+        (width_z - 0.6).abs() < 1e-4,
+        "expected 0.6 width_z, got {width_z}"
+    );
 }
 
 #[test]

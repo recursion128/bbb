@@ -1,14 +1,5 @@
 #[cfg(target_arch = "wasm32")]
 use std::sync::mpsc::Sender;
-use std::{
-    collections::{HashMap, VecDeque},
-    path::PathBuf,
-    sync::{
-        mpsc::{self, Receiver},
-        Arc, Mutex,
-    },
-    time::Duration,
-};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     collections::HashSet,
@@ -17,6 +8,15 @@ use std::{
     path::Path,
     sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
     thread,
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::{
+        mpsc::{self, Receiver},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2255,10 +2255,7 @@ mod tests {
         // Staying idle past positive TTL expires both name and UUID entries and
         // prunes their eviction-order queues so stale keys cannot evict refreshed ones.
         thread::sleep(Duration::from_millis(60));
-        assert_eq!(
-            cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)),
-            None
-        );
+        assert_eq!(cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)), None);
         assert_eq!(
             cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
             None
@@ -2389,9 +2386,12 @@ mod tests {
         // 3. Valid disk-cache hits without an eviction signal stay reusable across
         //    subsequent ordinary requests without ever hitting the network.
         let reusable_url = format!("{base_url}/texture/never-fetched-over-network");
-        let reusable_path =
-            texture_cache_path_for_client(&temp_dir, &ProfileTextureHttpClient::new_loopback_for_test().unwrap(), &reusable_url)
-                .unwrap();
+        let reusable_path = texture_cache_path_for_client(
+            &temp_dir,
+            &ProfileTextureHttpClient::new_loopback_for_test().unwrap(),
+            &reusable_url,
+        )
+        .unwrap();
         fs::create_dir_all(reusable_path.parent().unwrap()).unwrap();
         fs::write(&reusable_path, &good_png).unwrap();
         let reusable_request = DynamicTextureFetchRequest {

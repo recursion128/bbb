@@ -75,8 +75,10 @@ impl ChatEntryState {
         let displayed = self.command_block_displayed_previous_output().unwrap_or("");
         let displayed_units: Vec<u16> = displayed.encode_utf16().collect();
         if self.previous_output_edit.value() == displayed_units.as_slice() {
-            self.previous_output_edit
-                .hud(self.previous_output_focused && !displayed.is_empty(), hovered)
+            self.previous_output_edit.hud(
+                self.previous_output_focused && !displayed.is_empty(),
+                hovered,
+            )
         } else {
             text_field::TextField::with_value(
                 &displayed_units,

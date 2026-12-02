@@ -1286,8 +1286,8 @@ async fn serverbound_sub_threshold_compressed_frame_is_rejected() {
 }
 
 #[tokio::test]
-async fn required_resource_pack_disconnects_only_on_decline_and_finishes_on_other_terminal_statuses()
-{
+async fn required_resource_pack_disconnects_only_on_decline_and_finishes_on_other_terminal_statuses(
+) {
     // Declined disconnects with the required-pack rejection message.
     {
         let mut configured = (*config()).clone();
@@ -1502,7 +1502,8 @@ async fn oversized_uncompressed_full_registry_still_allows_status_and_core_dedup
 
     // Negotiating `minecraft:core` selects the small deduplicated frame and succeeds.
     {
-        let (mut client, handle, driver, _) = enter_configuration(configured.clone(), "en_us").await;
+        let (mut client, handle, driver, _) =
+            enter_configuration(configured.clone(), "en_us").await;
         client
             .send(encode_select_known_packs(&[crate::vanilla_core_known_pack()]).unwrap())
             .await;

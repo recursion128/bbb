@@ -373,7 +373,10 @@ impl ItemTextureState {
     }
 
     /// Returns the immutable per-frame alpha masks built once with the atlas.
-    pub(super) fn alpha_mask(&self, texture_index: u32) -> Option<crate::item_render::SpriteAlphaFrames> {
+    pub(super) fn alpha_mask(
+        &self,
+        texture_index: u32,
+    ) -> Option<crate::item_render::SpriteAlphaFrames> {
         self.alpha_masks.get(texture_index as usize).cloned()
     }
 }

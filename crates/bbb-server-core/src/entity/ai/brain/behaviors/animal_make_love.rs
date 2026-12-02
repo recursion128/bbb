@@ -181,7 +181,12 @@ impl BehaviorHooks for AnimalMakeLove {
     }
 
     // `AnimalMakeLove.start` (`:51-58`).
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let Some(partner_id) = self.find_valid_breed_partner(tick) else {
             return;
         };
@@ -239,7 +244,12 @@ impl BehaviorHooks for AnimalMakeLove {
     }
 
     // `AnimalMakeLove.tick` (`:74-84`).
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let Some(partner_id) = tick.memory_entity(MemoryModuleType::BreedTarget) else {
             return;
         };
@@ -267,7 +277,12 @@ impl BehaviorHooks for AnimalMakeLove {
 
     // `AnimalMakeLove.stop` (`:86-91`); the partner's own `BREED_TARGET` is
     // left where it is, which is what the source does.
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::BreedTarget);
         tick.erase_memory(MemoryModuleType::WalkTarget);
         tick.erase_memory(MemoryModuleType::LookTarget);

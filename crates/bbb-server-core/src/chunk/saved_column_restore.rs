@@ -394,16 +394,12 @@ impl ChunkStore {
                 continue;
             };
             let is_dummy = BlockEntity::is_dummy_record(record);
-            let Some(block_entity) = BlockEntity::promote_pending_with_resolver(
-                pos,
-                block_state_id,
-                record,
-                resolver,
-            )
-            .map_err(|error| SaveError::InvalidNbt {
-                path: None,
-                detail: error.to_string(),
-            })?
+            let Some(block_entity) =
+                BlockEntity::promote_pending_with_resolver(pos, block_state_id, record, resolver)
+                    .map_err(|error| SaveError::InvalidNbt {
+                    path: None,
+                    detail: error.to_string(),
+                })?
             else {
                 // `LevelChunk.promotePendingBlockEntity` (`LevelChunk.java:601-607`):
                 // drop a stale `DUMMY` marker whose block no longer carries a block entity.

@@ -137,7 +137,12 @@ impl BehaviorHooks for PlayFallback {
     fn for_each_required_memory(&self, visit: &mut dyn FnMut(MemoryModuleType)) {
         self.selection.for_each_required_memory(visit);
     }
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if timestamp < self.next_attempt {
             return;
         }
@@ -150,7 +155,12 @@ impl BehaviorHooks for PlayFallback {
             self.selection.try_start(tick, context, timestamp);
         }
     }
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if !tick.is_active(super::super::Activity::PLAY)
             || !tick.world().body().villager.is_some_and(|facts| facts.baby)
         {
@@ -159,7 +169,12 @@ impl BehaviorHooks for PlayFallback {
             self.selection.tick_or_stop(tick, context, timestamp);
         }
     }
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if self.selection.status() == super::super::BehaviorStatus::Running {
             self.selection.do_stop(tick, context, timestamp);
         }
@@ -253,7 +268,12 @@ impl BehaviorHooks for JumpOnBed {
         self.bed.is_some()
     }
     // `JumpOnBed.start`.
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, _timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         self.walking_left = 100;
         self.jumps_left = 3 + context.body_random().next_int(4);
         self.cooldown = 0;
@@ -281,7 +301,12 @@ impl BehaviorHooks for JumpOnBed {
             }
     }
     // `JumpOnBed.tick`.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if !self.over_bed(tick) {
             self.walking_left -= 1;
         } else if self.cooldown > 0 {

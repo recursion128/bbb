@@ -62,7 +62,12 @@ pub(super) fn closer_to_center_than(pos: BlockPos, position: Vec3d, distance: f6
     dx * dx + dy * dy + dz * dz < distance * distance
 }
 
-fn walk_to(tick: &mut BrainTick<'_, '_, '_>, pos: BlockPos, speed_modifier: f32, close_enough: i32) {
+fn walk_to(
+    tick: &mut BrainTick<'_, '_, '_>,
+    pos: BlockPos,
+    speed_modifier: f32,
+    close_enough: i32,
+) {
     tick.set_memory_value(
         MemoryModuleType::WalkTarget,
         MemoryValue::WalkTarget(MemoryWalkTarget::at(pos, speed_modifier, close_enough)),
@@ -231,13 +236,23 @@ impl BehaviorHooks for GoToPotentialJobSite {
         tick.has_memory_value(MemoryModuleType::PotentialJobSite)
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if let Some(pos) = global_pos(tick, MemoryModuleType::PotentialJobSite) {
             walk_to(tick, pos.pos, self.speed_modifier, 1);
         }
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if let Some(pos) = global_pos(tick, MemoryModuleType::PotentialJobSite) {
             if in_this_level(tick, &pos) {
                 tick.world_mut().poi_release(pos.pos);
@@ -449,7 +464,12 @@ impl BehaviorHooks for WorkAtPoi {
         at_job_site(tick)
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         tick.set_memory_value(
             MemoryModuleType::LastWorkedAtPoi,
             MemoryValue::Long(timestamp),
@@ -813,11 +833,21 @@ impl BehaviorHooks for LookAndFollowTradingPlayer {
         self.follow(tick);
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         self.follow(tick);
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::WalkTarget);
         tick.erase_memory(MemoryModuleType::LookTarget);
     }
@@ -841,7 +871,9 @@ pub fn look_and_follow_trading_player(speed_modifier: f32) -> Behavior {
     )
 }
 
-fn nearby_villagers(tick: &BrainTick<'_, '_, '_>) -> Vec<(i32, crate::entity::ai::VillagerJobFacts)> {
+fn nearby_villagers(
+    tick: &BrainTick<'_, '_, '_>,
+) -> Vec<(i32, crate::entity::ai::VillagerJobFacts)> {
     let body_id = tick.world().body().entity_id;
     let Some(MemoryValue::EntityList(ids)) = tick.memory(MemoryModuleType::NearestLivingEntities)
     else {

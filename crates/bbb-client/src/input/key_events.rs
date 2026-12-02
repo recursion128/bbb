@@ -57,10 +57,7 @@ fn handle_player_status_binding(
         return false;
     }
     if world.local_player_is_dead() {
-        if matches!(
-            bound,
-            ResolvedBinding::Key(KeyCode::Enter | KeyCode::Space)
-        ) {
+        if matches!(bound, ResolvedBinding::Key(KeyCode::Enter | KeyCode::Space)) {
             queue_perform_respawn_command(counters, net_commands);
         }
         return true;
@@ -324,8 +321,7 @@ fn handle_gameplay_binding(
             input.hide_gui = !input.hide_gui;
             return;
         }
-        if just_pressed
-            && input.binding_matches_resolved("key.toggleSpectatorShaderEffects", bound)
+        if just_pressed && input.binding_matches_resolved("key.toggleSpectatorShaderEffects", bound)
         {
             input.toggle_camera_post_effect();
             return;
@@ -417,8 +413,10 @@ fn handle_gameplay_binding(
             input.smooth_camera = !input.smooth_camera;
             return;
         }
-        let suppress_opening_text =
-            matches!(bound, ResolvedBinding::Key(_) | ResolvedBinding::Scancode(_));
+        let suppress_opening_text = matches!(
+            bound,
+            ResolvedBinding::Key(_) | ResolvedBinding::Scancode(_)
+        );
         if just_pressed && input.binding_matches_resolved("key.chat", bound) {
             open_chat_entry_with_measurer(
                 input,

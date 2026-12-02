@@ -200,7 +200,14 @@ pub(super) fn write_armor_stand(
     last_hurt_by_mob: Option<Uuid>,
     items: crate::entity::item::ItemResolver<'_>,
 ) {
-    write_living_entity(entries, entity, data.living(), true, last_hurt_by_mob, items);
+    write_living_entity(
+        entries,
+        entity,
+        data.living(),
+        true,
+        last_hurt_by_mob,
+        items,
+    );
     entries.extend([
         NbtSummaryEntry {
             name: "Invisible".into(),

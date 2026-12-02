@@ -339,13 +339,11 @@ fn extract_camera_and_env<'a>(
     );
     let camera_view_bob_effect =
         camera_view_bob_effect_from_world(world, basics.entity_partial_tick, context.view_bobbing);
-    let camera_spinning_effect = state
-        .camera_spinning_ticks
-        .effect_for_world_with_scale(
-            world,
-            basics.entity_partial_tick,
-            context.screen_effect_scale,
-        );
+    let camera_spinning_effect = state.camera_spinning_ticks.effect_for_world_with_scale(
+        world,
+        basics.entity_partial_tick,
+        context.screen_effect_scale,
+    );
     // Vanilla `GameRenderer.extract` samples the current interpolated camera
     // once per rendered frame, after the client tick. FOV, color, fog, and sky
     // must consume this same `Camera.getFluidInCamera` result.
@@ -630,9 +628,10 @@ fn extract_world_scene(
     );
     let crosshair_target = crosshair_pick.target;
     let targeted_entity_hit = match crosshair_target {
-        Some(CrosshairTarget::Entity(hit)) => {
-            Some((hit.entity_id, [hit.location.x, hit.location.y, hit.location.z]))
-        }
+        Some(CrosshairTarget::Entity(hit)) => Some((
+            hit.entity_id,
+            [hit.location.x, hit.location.y, hit.location.z],
+        )),
         _ => None,
     };
     let targeted_entity_id = targeted_entity_hit.map(|(entity_id, _)| entity_id);

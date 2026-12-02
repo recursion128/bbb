@@ -327,7 +327,8 @@ impl ChunkMap {
         let page_index = index / FAMILY_GROUP_SIZE;
         let offset = index % FAMILY_GROUP_SIZE;
         if page_index == self.pages.len() {
-            self.pages.push(PublicationShared::from(ChunkPage::default()));
+            self.pages
+                .push(PublicationShared::from(ChunkPage::default()));
         }
         let page = &mut self.pages[page_index];
         if page.record_group.get().is_some() {
@@ -424,9 +425,7 @@ impl ChunkMap {
         let mut survivors = Vec::new();
         for (page_index, page) in self.pages.iter().enumerate().skip(keep_pages) {
             let base = page_index * FAMILY_GROUP_SIZE;
-            for (offset, (column, derived)) in
-                page.columns.iter().zip(&page.derived).enumerate()
-            {
+            for (offset, (column, derived)) in page.columns.iter().zip(&page.derived).enumerate() {
                 if kept[base + offset] {
                     survivors.push((column.clone(), derived.clone()));
                 }
@@ -571,8 +570,12 @@ impl ChunkMap {
             let group = page
                 .record_group
                 .get_or_init(|| RecordGroup::from_columns(&page.columns));
-            group.by_type.get(&type_id).into_iter().flatten().map(
-                move |&(offset, record_index)| {
+            group
+                .by_type
+                .get(&type_id)
+                .into_iter()
+                .flatten()
+                .map(move |&(offset, record_index)| {
                     let column = &page.columns[offset];
                     let record = &column.block_entities[record_index];
                     let pos = BlockPos {
@@ -589,8 +592,7 @@ impl ChunkMap {
                             .saturating_add(i32::from(record.local_z)),
                     };
                     (pos, record)
-                },
-            )
+                })
         })
     }
 

@@ -68,7 +68,11 @@ impl CommandHistoryStore {
 
     /// Vanilla `CommandHistory.addCommand` (`CommandHistory.java:32-41`).
     pub(super) fn add_command(&mut self, command: String) {
-        if self.last_commands.back().is_some_and(|last| last == &command) {
+        if self
+            .last_commands
+            .back()
+            .is_some_and(|last| last == &command)
+        {
             return;
         }
         while self.last_commands.len() >= COMMAND_HISTORY_LIMIT {
@@ -1325,7 +1329,9 @@ pub(super) fn latest_custom_chat_completion_text(
     let next_cursor = start + top.text.units().len();
     Some((
         String::from_utf16_lossy(&value),
-        String::from_utf16_lossy(&value[..next_cursor]).chars().count(),
+        String::from_utf16_lossy(&value[..next_cursor])
+            .chars()
+            .count(),
     ))
 }
 
@@ -1837,8 +1843,7 @@ mod batch_4_tests {
             add_recent_chat(&mut input, format!("/say {i}"));
         }
 
-        let persisted =
-            std::fs::read_to_string(game_dir.join(COMMAND_HISTORY_FILE_NAME)).unwrap();
+        let persisted = std::fs::read_to_string(game_dir.join(COMMAND_HISTORY_FILE_NAME)).unwrap();
         let lines: Vec<&str> = persisted.lines().collect();
         assert_eq!(lines.len(), COMMAND_HISTORY_LIMIT);
         assert_eq!(lines.first().copied(), Some("/say 5"));
@@ -1906,7 +1911,9 @@ mod sync_suggestion_tests {
             .suggestion_list
             .as_ref()
             .expect("suggestion list synced");
-        assert!(list.rect.is_some_and(|rect| rect.width > 0 && rect.height > 0));
+        assert!(list
+            .rect
+            .is_some_and(|rect| rect.width > 0 && rect.height > 0));
 
         let hud = input
             .command_suggestion_hud_state_ref(&world, &FallbackTextMeasurer, surface)
@@ -1928,7 +1935,9 @@ mod sync_suggestion_tests {
         }));
         let mut input = ClientInputState::new(true);
         input.set_auto_suggestions(false);
-        input.recent_chat.push_back("/previous".encode_utf16().collect());
+        input
+            .recent_chat
+            .push_back("/previous".encode_utf16().collect());
         let mut counters = NetCounters::default();
         let commands = None;
         open_chat_entry_with_measurer(

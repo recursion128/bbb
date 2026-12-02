@@ -72,7 +72,8 @@ impl RuntimeLightUpdateQueue {
             stats.live_initial_loads += 1;
         }
         self.live_len += 1;
-        self.queue.push_back(QueuedLightEntry { generation, update });
+        self.queue
+            .push_back(QueuedLightEntry { generation, update });
     }
 
     pub(crate) fn pop_front(&mut self) -> Option<QueuedLightUpdate> {

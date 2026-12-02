@@ -82,8 +82,7 @@ impl NoiseStructurePlan {
         }) {
             return Vec::new();
         }
-        let Some(attempts) =
-            self.random_spread_attempt_order(set_id, level_seed, chunk_x, chunk_z)
+        let Some(attempts) = self.random_spread_attempt_order(set_id, level_seed, chunk_x, chunk_z)
         else {
             return Vec::new();
         };

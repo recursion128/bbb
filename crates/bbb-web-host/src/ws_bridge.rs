@@ -628,12 +628,18 @@ mod tests {
         let first = ws.recv().await.unwrap().expect("SRV metadata text frame");
         assert_eq!(
             first,
-            WsMessage::Text(format!(r#"{{"srv_redirect":["127.0.0.1",{upstream_port}]}}"#))
+            WsMessage::Text(format!(
+                r#"{{"srv_redirect":["127.0.0.1",{upstream_port}]}}"#
+            ))
         );
         ws.send(&WsMessage::Binary(b"hello".to_vec()))
             .await
             .unwrap();
-        let reply_data = ws.recv().await.unwrap().expect("binary reply from upstream");
+        let reply_data = ws
+            .recv()
+            .await
+            .unwrap()
+            .expect("binary reply from upstream");
         assert_eq!(reply_data, WsMessage::Binary(b"world".to_vec()));
         ws.send(&WsMessage::Close(1000u16.to_be_bytes().to_vec()))
             .await
@@ -643,7 +649,10 @@ mod tests {
             .expect("Close reply after SRV session")
             .unwrap()
             .expect("expected Close frame");
-        assert_eq!(close_reply, WsMessage::Close(1000u16.to_be_bytes().to_vec()));
+        assert_eq!(
+            close_reply,
+            WsMessage::Close(1000u16.to_be_bytes().to_vec())
+        );
 
         upstream_task.await.unwrap();
         server_task.await.unwrap();
@@ -734,7 +743,11 @@ mod tests {
         close_payload.extend_from_slice(b"normal shutdown");
 
         let mut ws = WsStream::new(client, Vec::new());
-        let echoed = ws.recv().await.unwrap().expect("binary reply from upstream");
+        let echoed = ws
+            .recv()
+            .await
+            .unwrap()
+            .expect("binary reply from upstream");
         assert_eq!(echoed, WsMessage::Binary(b"world".to_vec()));
         ws.send(&WsMessage::Close(close_payload.clone()))
             .await

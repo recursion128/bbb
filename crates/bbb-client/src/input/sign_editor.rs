@@ -455,10 +455,12 @@ mod tests {
             block_entities: std::sync::Arc::new(vec![record]),
             light: LightData::default(),
         });
-        assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-            pos,
-            block_state_id: oak_sign_id,
-        }));
+        assert!(
+            world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                pos,
+                block_state_id: oak_sign_id,
+            })
+        );
 
         let mut input = ClientInputState::new(true);
         let mut counters = NetCounters::default();
@@ -478,10 +480,7 @@ mod tests {
             &FallbackTextMeasurer,
         ));
         assert!(input.sync_sign_editor_edits_to_world(&mut world));
-        assert_ne!(
-            world.stable_block_entity_render_revision(),
-            revision_before
-        );
+        assert_ne!(world.stable_block_entity_render_revision(), revision_before);
 
         submit_sign_editor(&mut input, &mut counters, &commands);
         assert!(!input.sign_editor_is_open());

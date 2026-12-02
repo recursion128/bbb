@@ -663,13 +663,14 @@ impl ServerWorld {
                 (entities.external_player_root_vehicle(player.entity_id())
                     == Some(ticked_entity_id))
                 .then(|| {
-                    let placement = entities.external_player_vehicle_placement_with_rider_and_tags(
-                        player.entity_id(),
-                        player.rotation().y_rot,
-                        player.pose_scale(),
-                        player.pose_id,
-                        &registry_tags,
-                    )?;
+                    let placement = entities
+                        .external_player_vehicle_placement_with_rider_and_tags(
+                            player.entity_id(),
+                            player.rotation().y_rot,
+                            player.pose_scale(),
+                            player.pose_id,
+                            &registry_tags,
+                        )?;
                     let direct_vehicle = entities.external_player_vehicle(player.entity_id())?;
                     let stat = entities.get(direct_vehicle).and_then(riding_stat);
                     Some((connection_id, placement, stat))

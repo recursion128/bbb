@@ -1241,8 +1241,7 @@ mod tests {
         assert_eq!(overridden.location, raw_hit.location);
         assert_eq!(overridden.pos, raw_hit.pos);
 
-        let hopper_east =
-            vanilla_block_state_with_property(hopper_down, "facing", "east").unwrap();
+        let hopper_east = vanilla_block_state_with_property(hopper_down, "facing", "east").unwrap();
         assert_eq!(vanilla_block_state_interaction_boxes(hopper_east).len(), 2);
         assert_eq!(
             vanilla_block_state_interaction_boxes(

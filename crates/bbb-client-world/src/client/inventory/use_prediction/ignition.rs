@@ -240,9 +240,9 @@ impl WorldStore {
             block.block_state_id,
         )
         .or_else(|| {
-            block.block_name.and_then(|name| {
-                self.registry_holder_id_by_resource_id("minecraft:block", name)
-            })
+            block
+                .block_name
+                .and_then(|name| self.registry_holder_id_by_resource_id("minecraft:block", name))
         })?;
         self.registry_holder_ids_for_tag("minecraft:block", tag)
             .map(|holder_ids| holder_ids.contains(&block_type_id))

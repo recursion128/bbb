@@ -206,10 +206,8 @@ mod tests {
 
     #[test]
     fn offhand_use_animates_offhand_slot_without_animating_selected_mainhand_slot() {
-        let root = std::env::temp_dir().join(format!(
-            "bbb-hud-items-offhand-use-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("bbb-hud-items-offhand-use-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let assets = root
             .join("sources")
@@ -224,7 +222,10 @@ mod tests {
             assets.join("atlases").join("items.json"),
             r#"{"sources":[{"type":"minecraft:directory","prefix":"item/","source":"item"}]}"#,
         );
-        write(assets.join("atlases").join("blocks.json"), r#"{"sources":[]}"#);
+        write(
+            assets.join("atlases").join("blocks.json"),
+            r#"{"sources":[]}"#,
+        );
         write(
             assets.join("items").join("bow.json"),
             r#"{"model":{"type":"minecraft:condition","property":"minecraft:using_item","on_false":{"type":"minecraft:model","model":"minecraft:item/bow"},"on_true":{"type":"minecraft:model","model":"minecraft:item/bow_pulling_0"}}}"#,
@@ -234,12 +235,18 @@ mod tests {
             ("bow_pulling_0", [160u8, 80, 120, 255]),
         ] {
             write(
-                assets.join("models").join("item").join(format!("{name}.json")),
+                assets
+                    .join("models")
+                    .join("item")
+                    .join(format!("{name}.json")),
                 &format!(
                     r#"{{"parent":"minecraft:builtin/generated","textures":{{"layer0":"minecraft:item/{name}"}}}}"#
                 ),
             );
-            let tex = assets.join("textures").join("item").join(format!("{name}.png"));
+            let tex = assets
+                .join("textures")
+                .join("item")
+                .join(format!("{name}.png"));
             std::fs::create_dir_all(tex.parent().unwrap()).unwrap();
             image::save_buffer(&tex, &rgba, 1, 1, image::ColorType::Rgba8).unwrap();
         }

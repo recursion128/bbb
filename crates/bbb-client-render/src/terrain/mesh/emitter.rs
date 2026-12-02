@@ -143,7 +143,14 @@ pub(super) fn emit_box(
         max[1] = fluid_self_height(fluid_val, x, y, z, lookup);
         (
             fluid_top_flow(x, y, z, fluid_val, lookup),
-            Some(fluid_corner_heights(x, y, z, max[1], fluid_val.kind, lookup)),
+            Some(fluid_corner_heights(
+                x,
+                y,
+                z,
+                max[1],
+                fluid_val.kind,
+                lookup,
+            )),
         )
     } else {
         (None, None)

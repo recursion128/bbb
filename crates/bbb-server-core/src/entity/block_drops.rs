@@ -295,10 +295,8 @@ fn append_explosion_stack(
 ) -> bbb_server_types::Result<()> {
     let mut input =
         bbb_server_types::item_stack::RuntimeItemStack::from_summary(input).into_summary();
-    let limit = crate::inventory::item_rules::max_stack_size_with_registry(
-        &input,
-        content_registry,
-    )?;
+    let limit =
+        crate::inventory::item_rules::max_stack_size_with_registry(&input, content_registry)?;
     for collector in collectors.iter_mut() {
         let Some(to) = collector.stacks.first_mut() else {
             continue;
@@ -308,13 +306,11 @@ fn append_explosion_stack(
         {
             continue;
         }
-        let transferred = (crate::inventory::item_rules::max_stack_size_with_registry(
-            to,
-            content_registry,
-        )?
-        .min(16)
-            - to.count)
-            .min(input.count);
+        let transferred =
+            (crate::inventory::item_rules::max_stack_size_with_registry(to, content_registry)?
+                .min(16)
+                - to.count)
+                .min(input.count);
         to.count += transferred;
         input.count -= transferred;
         if bbb_registry_codec::item_stack_summary_is_empty(&input) {

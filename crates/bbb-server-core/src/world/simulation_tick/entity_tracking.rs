@@ -182,8 +182,10 @@ impl ServerWorld {
                 let index = match carrier_index.as_ref() {
                     Some(index) => index,
                     None => {
-                        let mut built =
-                            rustc_hash::FxHashMap::with_capacity_and_hasher(carriers.len(), Default::default());
+                        let mut built = rustc_hash::FxHashMap::with_capacity_and_hasher(
+                            carriers.len(),
+                            Default::default(),
+                        );
                         for facts in &carriers {
                             match facts {
                                 Ok((carrier, held)) => {

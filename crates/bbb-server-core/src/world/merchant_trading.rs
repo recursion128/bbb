@@ -488,15 +488,17 @@ impl ServerWorld {
             .and_then(crate::entity::Entity::merchant_offers)
             .map(crate::entity::merchant::MerchantOffers::revision);
         if let Some(revision) = revision {
-            if player.inventory.merchant_revision_matches(trader_id, revision) {
+            if player
+                .inventory
+                .merchant_revision_matches(trader_id, revision)
+            {
                 return;
             }
         }
         match self.merchant_menu_trades(&key, trader_id) {
             Ok(trades) => {
                 let inventory = &mut self.levels[connection_id].inventory;
-                inventory
-                    .refresh_merchant_trades_at(trades, revision.map(|rev| (trader_id, rev)));
+                inventory.refresh_merchant_trades_at(trades, revision.map(|rev| (trader_id, rev)));
                 inventory.take_merchant_events();
             }
             Err(error) => tracing::warn!("merchant offers: {error}"),
@@ -753,11 +755,7 @@ fn merchant_cost(
         item_id: resolved.item_id,
         count: cost.count(),
         component_predicate: ItemCostComponentPredicateSummary {
-            components: resolved
-                .exact_components
-                .clone()
-                .unwrap_or_default()
-                .into(),
+            components: resolved.exact_components.clone().unwrap_or_default().into(),
         },
     };
     Ok((

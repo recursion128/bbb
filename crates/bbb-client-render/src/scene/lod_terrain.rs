@@ -345,9 +345,7 @@ impl LodTerrainGpu {
     }
 
     pub(crate) fn has_draws(&self) -> bool {
-        !self.slot_chunks.is_empty()
-            && self.vertex_buffer.is_some()
-            && self.index_buffer.is_some()
+        !self.slot_chunks.is_empty() && self.vertex_buffer.is_some() && self.index_buffer.is_some()
     }
 
     #[cfg(test)]

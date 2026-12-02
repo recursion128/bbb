@@ -164,7 +164,12 @@ impl BehaviorHooks for AnimalPanic {
 
     // `AnimalPanic.tick`: a new destination only
     // while the navigation has nothing to follow, and never a null one.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if !tick.world().body_navigation_is_done() {
             return;
         }
@@ -181,7 +186,12 @@ impl BehaviorHooks for AnimalPanic {
     }
 
     // `AnimalPanic.stop`.
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::IsPanicking);
     }
 
@@ -232,7 +242,12 @@ impl BehaviorHooks for CountDownCooldownTicks {
     }
 
     // `CountDownCooldownTicks.tick` (`:33-37`).
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if let Some(MemoryValue::Int(ticks)) = tick.memory(self.cooldown_ticks) {
             let next = *ticks - 1;
             tick.set_memory_value(self.cooldown_ticks, MemoryValue::Int(next));
@@ -240,7 +255,12 @@ impl BehaviorHooks for CountDownCooldownTicks {
     }
 
     // `CountDownCooldownTicks.stop` (`:39-42`).
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(self.cooldown_ticks);
     }
 
@@ -658,7 +678,12 @@ impl BehaviorHooks for ShootTongue {
     }
 
     // `ShootTongue.stop`.
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::AttackTarget);
         tick.world_mut().set_tongue_target(None);
         tick.world_mut().apply_effect(BrainWorldEffect::SetPose {
@@ -667,7 +692,12 @@ impl BehaviorHooks for ShootTongue {
     }
 
     // `ShootTongue.tick`.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         let Some(target) = tick.memory_entity(MemoryModuleType::AttackTarget) else {
             return;
         };
@@ -825,7 +855,12 @@ impl BehaviorHooks for LookAtTargetSink {
     }
 
     // `LookAtTargetSink.stop` (`:18-20`).
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::LookTarget);
     }
 
@@ -833,7 +868,12 @@ impl BehaviorHooks for LookAtTargetSink {
     // currentPosition` (`EntityTracker`,
     // `BlockPosTracker`): the tracked entity's position plus its eye
     // height, or the tracked block's centre.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         let Some(position) = look_target_aim_position(tick) else {
             return;
         };
@@ -967,7 +1007,12 @@ impl BehaviorHooks for MoveToTargetSink {
     }
 
     // `MoveToTargetSink.tick` (`:96-111`).
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         let new_path = tick.world().body_path();
         if self.path != new_path {
             self.path = new_path;
@@ -999,7 +1044,12 @@ impl BehaviorHooks for MoveToTargetSink {
     }
 
     // `MoveToTargetSink.stop` (`:78-89`).
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if let Some(target) = walk_target(tick) {
             if !reached_target(tick, target) && tick.world().body_navigation_is_stuck() {
                 // `level.getRandom().nextInt(40)` (`:82`).
@@ -1130,7 +1180,10 @@ pub(crate) fn entity_tracker(
 
 /// `PositionTracker.currentBlockPosition()`, which
 /// the `EntityTracker` arm answers from the tracked entity as of this call
-fn tracker_block_position(tick: &BrainTick<'_, '_, '_>, tracker: MemoryPositionTracker) -> BlockPos {
+fn tracker_block_position(
+    tick: &BrainTick<'_, '_, '_>,
+    tracker: MemoryPositionTracker,
+) -> BlockPos {
     match tracker {
         MemoryPositionTracker::BlockPos(pos) => pos,
         MemoryPositionTracker::Entity {
@@ -1321,7 +1374,12 @@ impl BehaviorHooks for Swim {
 
     // `Swim.tick`: the draw is the body's own random
     // (`body.getRandom()`), which is the stream this context carries.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if context.next_float() < self.chance {
             tick.world_mut().request_body_jump();
         }
@@ -1750,7 +1808,12 @@ impl BehaviorHooks for RunOne {
 
     // `GateBehavior.tryStart` has already marked
     // the gate running before shuffling and trying the children.
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if !self.ordered_try_all {
             self.shuffle(&context.random);
         }
@@ -1772,7 +1835,12 @@ impl BehaviorHooks for RunOne {
 
     // `GateBehavior.tickOrStop` (`:80-85`) ticks every running child; the
     // generic driver ends the gate through `stops_after_tick` below.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         for (child, _) in &mut self.children {
             if child.status() == BehaviorStatus::Running {
                 child.tick_or_stop(tick, context, timestamp);
@@ -1780,7 +1848,12 @@ impl BehaviorHooks for RunOne {
         }
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         for (child, _) in &mut self.children {
             if child.status() == BehaviorStatus::Running {
                 child.do_stop(tick, context, timestamp);
@@ -1982,7 +2055,12 @@ impl BehaviorHooks for FollowTemptation {
     // `FollowTemptation.stop` (`:76-82`): the cooldown is what CORE's
     // `CountDownCooldownTicks` counts back down, so the two behaviours are the
     // two halves of the same gate.
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.set_memory_value(
             MemoryModuleType::TemptationCooldownTicks,
             MemoryValue::Int(FOLLOW_TEMPTATION_COOLDOWN),
@@ -1993,7 +2071,12 @@ impl BehaviorHooks for FollowTemptation {
     }
 
     // `FollowTemptation.tick` (`:84-96`).
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         // `getTemptingPlayer(body).get()` (`:85`), which `canStillUse` has
         // already answered present for.
         let Some(player) = tick.memory_entity(MemoryModuleType::TemptingPlayer) else {

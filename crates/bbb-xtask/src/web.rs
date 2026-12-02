@@ -6,10 +6,7 @@ use std::{
     hash::{BuildHasher, Hasher},
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
-    sync::{
-        atomic::AtomicU64,
-        Arc, Mutex, PoisonError,
-    },
+    sync::{atomic::AtomicU64, Arc, Mutex, PoisonError},
 };
 use std::{
     env,
@@ -676,10 +673,7 @@ impl TempTokenFile {
         let mut last_err = None;
         for _ in 0..16 {
             let id = NEXT_TOKEN_FILE_ID.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!(
-                ".bbb-web-up-mcp-{}-{id}.token",
-                std::process::id()
-            ));
+            let path = dir.join(format!(".bbb-web-up-mcp-{}-{id}.token", std::process::id()));
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -689,10 +683,7 @@ impl TempTokenFile {
                     let guard = Self { path, secret };
                     file.write_all(format!("web-up:manage:{}\n", guard.secret).as_bytes())
                         .map_err(|err| {
-                            XtaskError::failed(format!(
-                                "write {}: {err}",
-                                guard.path.display()
-                            ))
+                            XtaskError::failed(format!("write {}: {err}", guard.path.display()))
                         })?;
                     return Ok(guard);
                 }
@@ -841,8 +832,7 @@ fn request_mcp_server_stop(addr: SocketAddr, secret: &str, timeout: Duration) ->
     if !(200..300).contains(&notify_status) {
         return false;
     }
-    let stop_body =
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"server.stop","arguments":{}}}"#;
+    let stop_body = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"server.stop","arguments":{}}}"#;
     match mcp_post(addr, secret, Some(&session), stop_body, deadline) {
         Ok((200, _, payload)) => {
             !payload.contains("\"isError\":true") || payload.contains("\"bbb/deferred\"")
@@ -1219,7 +1209,8 @@ mod tests {
             parse_management_listening_addr(log_line),
             Some("127.0.0.1:54321".parse().unwrap())
         );
-        let non_loopback = r#"{"fields":{"event":"management.listening","address":"Some(192.168.1.5:54321)"}}"#;
+        let non_loopback =
+            r#"{"fields":{"event":"management.listening","address":"Some(192.168.1.5:54321)"}}"#;
         assert_eq!(parse_management_listening_addr(non_loopback), None);
         let other_event = r#"{"fields":{"event":"server.ready","address":"127.0.0.1:25565"}}"#;
         assert_eq!(parse_management_listening_addr(other_event), None);

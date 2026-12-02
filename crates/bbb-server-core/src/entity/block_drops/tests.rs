@@ -150,8 +150,13 @@ fn explosion_collectors_honor_components_stack_size_and_the_sixteen_item_ceiling
         ..ORIGIN
     };
     let vanilla = bbb_protocol::content_registry::ContentRegistry::vanilla();
-    append_explosion_stack(&mut collectors, second, stack("minecraft:stone", 4), vanilla)
-        .expect("the fresh drop is admitted");
+    append_explosion_stack(
+        &mut collectors,
+        second,
+        stack("minecraft:stone", 4),
+        vanilla,
+    )
+    .expect("the fresh drop is admitted");
     assert_eq!(collectors.len(), 2);
     assert_eq!(collectors[0].stacks[0].count, 16);
     assert_eq!(collectors[1].pos, second);

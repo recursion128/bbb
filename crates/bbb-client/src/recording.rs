@@ -319,10 +319,8 @@ mod tests {
 
     #[test]
     fn failed_recording_cleanup_removes_partial_output_and_tolerates_missing_file() {
-        let path = std::env::temp_dir().join(format!(
-            "bbb-recording-cleanup-{}.mp4",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("bbb-recording-cleanup-{}.mp4", std::process::id()));
         std::fs::write(&path, b"partial").unwrap();
         assert!(path.exists());
         remove_failed_recording_output(&path);

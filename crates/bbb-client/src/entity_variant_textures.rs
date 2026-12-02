@@ -1062,7 +1062,11 @@ mod tests {
 
         runtime.synchronize_with_uploader(&world, &mut uploader);
 
-        assert_eq!(uploader.images.len(), 3, "missingno plus adult and baby cat");
+        assert_eq!(
+            uploader.images.len(),
+            3,
+            "missingno plus adult and baby cat"
+        );
         assert_eq!(uploader.images[1].size, [64, 32]);
         assert_eq!(uploader.images[2].size, [32, 32]);
         assert!(runtime.ready_texture("example:entity/cat/lynx").is_some());
@@ -1307,7 +1311,11 @@ mod tests {
 
         runtime.synchronize_with_uploader(&world, &mut uploader);
 
-        assert_eq!(uploader.images.len(), 2, "missingno plus zombie nautilus variant");
+        assert_eq!(
+            uploader.images.len(),
+            2,
+            "missingno plus zombie nautilus variant"
+        );
         let texture = runtime
             .ready_texture("example:entity/nautilus/coral")
             .expect("successful upload must publish the zombie-nautilus texture");

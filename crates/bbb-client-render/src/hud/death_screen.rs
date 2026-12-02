@@ -11,12 +11,12 @@ use crate::hud::gui_atlas::GuiSprites;
 use super::{
     absolute_hud_rect, hud_coded_string_runs, hud_component_runs_width, hud_font_runs_width,
     hud_rich_tooltip_lines, hud_wrap_chat_runs_with_interactions,
-    push_hud_component_screen_text_draw, push_hud_component_tooltip,
-    push_hud_debug_options_button, push_hud_draw, push_hud_draw_with_uv_and_tint,
-    push_hud_fill_gradient, push_hud_screen_text_draw, sanitize_hud_rich_tooltip,
-    HudComponentScreenTextDraw, HudComponentTextRun, HudDebugOptionsButtonSprites, HudDrawCommand,
-    HudFontGlyphBook, HudFontGlyphMap, HudObfuscatedGlyphPool, HudRichTooltip, HudScreenTextDraw,
-    HudSpriteGpu, HudStyledTextRun, HudTextStyle, HudUvRect, HudVertex, HUD_TINT_WHITE,
+    push_hud_component_screen_text_draw, push_hud_component_tooltip, push_hud_debug_options_button,
+    push_hud_draw, push_hud_draw_with_uv_and_tint, push_hud_fill_gradient,
+    push_hud_screen_text_draw, sanitize_hud_rich_tooltip, HudComponentScreenTextDraw,
+    HudComponentTextRun, HudDebugOptionsButtonSprites, HudDrawCommand, HudFontGlyphBook,
+    HudFontGlyphMap, HudObfuscatedGlyphPool, HudRichTooltip, HudScreenTextDraw, HudSpriteGpu,
+    HudStyledTextRun, HudTextStyle, HudUvRect, HudVertex, HUD_TINT_WHITE,
 };
 
 const MAIN_BUTTON_WIDTH: i32 = 200;
@@ -1333,11 +1333,17 @@ mod tests {
             other => panic!("expected main death screen, got {other:?}"),
         };
         // "fell here" is 9 * 6 = 54px centered at x=160 -> [133, 187); "fell " is [133, 163), "here" is [163, 187).
-        assert_eq!(cause_tooltip_at(&sanitized, &fonts, size, (140.0, 86.0)), None);
+        assert_eq!(
+            cause_tooltip_at(&sanitized, &fonts, size, (140.0, 86.0)),
+            None
+        );
         assert_eq!(
             cause_tooltip_at(&sanitized, &fonts, size, (170.0, 86.0)),
             Some(&tooltip)
         );
-        assert_eq!(cause_tooltip_at(&sanitized, &fonts, size, (170.0, 70.0)), None);
+        assert_eq!(
+            cause_tooltip_at(&sanitized, &fonts, size, (170.0, 70.0)),
+            None
+        );
     }
 }

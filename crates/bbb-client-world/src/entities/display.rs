@@ -652,12 +652,24 @@ fn lerp_i8(alpha: f32, from: i8, to: i8) -> i8 {
 fn srgb_lerp_argb(alpha: f32, from: i32, to: i32) -> i32 {
     let from = from as u32;
     let to = to as u32;
-    let a = lerp_int(alpha, ((from >> 24) & 0xFF) as i32, ((to >> 24) & 0xFF) as i32).clamp(0, 255)
-        as u32;
-    let r = lerp_int(alpha, ((from >> 16) & 0xFF) as i32, ((to >> 16) & 0xFF) as i32).clamp(0, 255)
-        as u32;
-    let g = lerp_int(alpha, ((from >> 8) & 0xFF) as i32, ((to >> 8) & 0xFF) as i32).clamp(0, 255)
-        as u32;
+    let a = lerp_int(
+        alpha,
+        ((from >> 24) & 0xFF) as i32,
+        ((to >> 24) & 0xFF) as i32,
+    )
+    .clamp(0, 255) as u32;
+    let r = lerp_int(
+        alpha,
+        ((from >> 16) & 0xFF) as i32,
+        ((to >> 16) & 0xFF) as i32,
+    )
+    .clamp(0, 255) as u32;
+    let g = lerp_int(
+        alpha,
+        ((from >> 8) & 0xFF) as i32,
+        ((to >> 8) & 0xFF) as i32,
+    )
+    .clamp(0, 255) as u32;
     let b = lerp_int(alpha, (from & 0xFF) as i32, (to & 0xFF) as i32).clamp(0, 255) as u32;
     ((a << 24) | (r << 16) | (g << 8) | b) as i32
 }
@@ -1142,27 +1154,29 @@ mod tests {
             y_head_rot: 0.0,
             data: 0,
         });
-        assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
-            id: 50,
-            values: vec![
-                value(
-                    entity_type_id,
-                    "DATA_BLOCK_STATE_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_BLOCK_STATE_ID,
-                    EntityDataValueKind::BlockState(1),
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_TRANSLATION_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
-                    EntityDataValueKind::Vector3f {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                ),
-            ],
-        }));
+        assert!(
+            world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+                id: 50,
+                values: vec![
+                    value(
+                        entity_type_id,
+                        "DATA_BLOCK_STATE_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_BLOCK_STATE_ID,
+                        EntityDataValueKind::BlockState(1),
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSLATION_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
+                        EntityDataValueKind::Vector3f {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                    ),
+                ],
+            })
+        );
         world.advance_entity_client_animations(1);
 
         let sample = |world: &crate::WorldStore, partial_ticks: f32| {
@@ -1175,66 +1189,80 @@ mod tests {
             );
             sources.remove(0)
         };
-        assert_eq!(sample(&world, 0.0).transformation.translation, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            sample(&world, 0.0).transformation.translation,
+            [0.0, 0.0, 0.0]
+        );
 
         // Configure a 2-tick start delay and 20-tick translation + 90 deg Y rotation.
         let half_90 = std::f32::consts::FRAC_PI_4;
-        assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
-            id: 50,
-            values: vec![
-                value(
-                    entity_type_id,
-                    "DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
-                    EntityDataValueKind::Int(2),
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
-                    EntityDataValueKind::Int(20),
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_TRANSLATION_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
-                    EntityDataValueKind::Vector3f {
-                        x: 10.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_SCALE_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
-                    EntityDataValueKind::Vector3f {
-                        x: 3.0,
-                        y: 3.0,
-                        z: 3.0,
-                    },
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_LEFT_ROTATION_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_QUATERNION_ID,
-                    EntityDataValueKind::Quaternionf {
-                        x: 0.0,
-                        y: half_90.sin(),
-                        z: 0.0,
-                        w: half_90.cos(),
-                    },
-                ),
-            ],
-        }));
+        assert!(
+            world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+                id: 50,
+                values: vec![
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                        EntityDataValueKind::Int(2),
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                        EntityDataValueKind::Int(20),
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSLATION_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
+                        EntityDataValueKind::Vector3f {
+                            x: 10.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_SCALE_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
+                        EntityDataValueKind::Vector3f {
+                            x: 3.0,
+                            y: 3.0,
+                            z: 3.0,
+                        },
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_LEFT_ROTATION_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_QUATERNION_ID,
+                        EntityDataValueKind::Quaternionf {
+                            x: 0.0,
+                            y: half_90.sin(),
+                            z: 0.0,
+                            w: half_90.cos(),
+                        },
+                    ),
+                ],
+            })
+        );
         // Before ticking, previously latched render state still holds at origin.
-        assert_eq!(sample(&world, 0.5).transformation.translation, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            sample(&world, 0.5).transformation.translation,
+            [0.0, 0.0, 0.0]
+        );
 
         // Tick 2 arms start_tick = 2 + 2 = 4; during delay ticks 2..3 pose stays at origin.
         world.advance_entity_client_animations(1);
-        assert_eq!(sample(&world, 0.5).transformation.translation, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            sample(&world, 0.5).transformation.translation,
+            [0.0, 0.0, 0.0]
+        );
         world.advance_entity_client_animations(1);
-        assert_eq!(sample(&world, 0.5).transformation.translation, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            sample(&world, 0.5).transformation.translation,
+            [0.0, 0.0, 0.0]
+        );
 
         // Tick 4 begins interpolation; at tick 14 (10 ticks elapsed, partial 0.0) progress == 0.5.
         world.advance_entity_client_animations(11);
@@ -1246,33 +1274,35 @@ mod tests {
         assert!((mid.transformation.left_rotation[3] - half_45.cos()).abs() < 1e-4);
 
         // Retarget mid-flight at tick 14: next transition must start from the current [5, 0, 0] pose.
-        assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
-            id: 50,
-            values: vec![
-                value(
-                    entity_type_id,
-                    "DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
-                    EntityDataValueKind::Int(0),
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
-                    EntityDataValueKind::Int(10),
-                ),
-                value(
-                    entity_type_id,
-                    "DATA_TRANSLATION_ID",
-                    VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
-                    EntityDataValueKind::Vector3f {
-                        x: 5.5,
-                        y: 10.0,
-                        z: 0.0,
-                    },
-                ),
-            ],
-        }));
+        assert!(
+            world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+                id: 50,
+                values: vec![
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                        EntityDataValueKind::Int(0),
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                        EntityDataValueKind::Int(10),
+                    ),
+                    value(
+                        entity_type_id,
+                        "DATA_TRANSLATION_ID",
+                        VANILLA_ENTITY_DATA_SERIALIZER_VECTOR3_ID,
+                        EntityDataValueKind::Vector3f {
+                            x: 5.5,
+                            y: 10.0,
+                            z: 0.0,
+                        },
+                    ),
+                ],
+            })
+        );
         // Tick 15 captures previous_progress at tick 15 = (15 - 4) / 20 = 0.55 => x = 5.5,
         // and starts the 10-tick transition from [5.5, 0, 0] to [5.5, 10, 0].
         world.advance_entity_client_animations(1);

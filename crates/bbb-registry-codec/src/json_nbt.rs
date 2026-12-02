@@ -25,7 +25,10 @@ impl JsonToNbtInput for RegistryJsonValue {
         }
     }
 
-    fn visit_json_nbt_array(&self, mut visit: impl FnMut(&Self) -> ProtocolResult<()>) -> ProtocolResult<()> {
+    fn visit_json_nbt_array(
+        &self,
+        mut visit: impl FnMut(&Self) -> ProtocolResult<()>,
+    ) -> ProtocolResult<()> {
         if let RegistryJsonValue::Array(values) = self {
             for value in values {
                 visit(value)?;

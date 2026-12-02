@@ -226,19 +226,25 @@ mod tests {
 
         // Worst-case 9-slot non-match: all 9 ingredients accept iron or diamond,
         // 8 slots are iron and the 9th is stick -> fails without 9! backtracking.
-        let nine_iron_or_diamond = vec![
-            ingredient(&[VANILLA_ITEM_IRON_INGOT_ID, VANILLA_ITEM_DIAMOND_ID]);
-            9
-        ];
+        let nine_iron_or_diamond =
+            vec![ingredient(&[VANILLA_ITEM_IRON_INGOT_ID, VANILLA_ITEM_DIAMOND_ID]); 9];
         let eight_iron_one_stick = [
             &iron, &iron, &iron, &iron, &iron, &iron, &iron, &iron, &stick,
         ];
-        assert!(!can_craft(&nine_iron_or_diamond, &eight_iron_one_stick, &tags));
+        assert!(!can_craft(
+            &nine_iron_or_diamond,
+            &eight_iron_one_stick,
+            &tags
+        ));
 
         // Replacing stick with diamond makes all 9 match.
         let eight_iron_one_diamond = [
             &iron, &iron, &iron, &iron, &iron, &iron, &iron, &iron, &diamond,
         ];
-        assert!(can_craft(&nine_iron_or_diamond, &eight_iron_one_diamond, &tags));
+        assert!(can_craft(
+            &nine_iron_or_diamond,
+            &eight_iron_one_diamond,
+            &tags
+        ));
     }
 }

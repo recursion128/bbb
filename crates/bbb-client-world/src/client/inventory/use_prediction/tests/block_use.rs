@@ -1162,7 +1162,10 @@ fn water_bucket_on_lit_campfire_predicts_waterlogging_and_dowse_particles() {
     );
     let waterlogged = world.probe_block(pos).unwrap();
     assert_eq!(
-        waterlogged.block_properties.get("waterlogged").map(String::as_str),
+        waterlogged
+            .block_properties
+            .get("waterlogged")
+            .map(String::as_str),
         Some("true")
     );
     assert_eq!(
@@ -2155,7 +2158,11 @@ fn ignition_and_portal_prediction_follow_synced_block_tags() {
         "minecraft:soul_fire_base_blocks",
         vec![VANILLA_BLOCK_STONE_ID],
     );
-    set_block(&mut custom_soul, clicked, block_state_id("minecraft:stone", []));
+    set_block(
+        &mut custom_soul,
+        clicked,
+        block_state_id("minecraft:stone", []),
+    );
     set_main_hand(&mut custom_soul, VANILLA_ITEM_FLINT_AND_STEEL_ID);
     assert!(matches!(
         custom_soul.predict_local_block_use(
@@ -2176,7 +2183,11 @@ fn ignition_and_portal_prediction_follow_synced_block_tags() {
         block_state_id("minecraft:air", []),
         Some(("minecraft:the_end", VANILLA_GAME_TYPE_SURVIVAL_ID as i8)),
     );
-    install_block_tag(&mut stripped_soul, "minecraft:soul_fire_base_blocks", vec![]);
+    install_block_tag(
+        &mut stripped_soul,
+        "minecraft:soul_fire_base_blocks",
+        vec![],
+    );
     set_block(
         &mut stripped_soul,
         clicked,

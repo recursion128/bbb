@@ -286,7 +286,9 @@ impl EnvironmentAudioRuntime {
         }
 
         let day_time = world.world_time().map(|time| time.day_time).unwrap_or(0);
-        let end_flash = self.end_flash_state.get_or_insert_with(EndFlashState::default);
+        let end_flash = self
+            .end_flash_state
+            .get_or_insert_with(EndFlashState::default);
         let stepped_sequential = self
             .last_end_flash_day_time
             .is_some_and(|prev| day_time > prev && day_time - prev <= i64::from(ticks));

@@ -112,7 +112,8 @@ impl ServerWorld {
             );
             return Some(BlockInteractionRefusal::SpawnProtection);
         }
-        (!self.player_may_interact_block(id, pos)).then_some(BlockInteractionRefusal::MayNotInteract)
+        (!self.player_may_interact_block(id, pos))
+            .then_some(BlockInteractionRefusal::MayNotInteract)
     }
 }
 

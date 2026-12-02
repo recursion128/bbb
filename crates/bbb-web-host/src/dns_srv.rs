@@ -4,9 +4,12 @@
 //! so `bbb-web-host` can resolve SRV-advertised Minecraft servers for browser WebSocket
 //! sessions without requiring extra resolver crate dependencies.
 
-#[cfg(any(not(windows), test))]
-use std::{net::SocketAddr, sync::atomic::{AtomicU16, Ordering}};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(any(not(windows), test))]
+use std::{
+    net::SocketAddr,
+    sync::atomic::{AtomicU16, Ordering},
+};
 
 #[cfg(any(not(windows), test))]
 use tokio::net::UdpSocket;
@@ -49,8 +52,12 @@ pub fn select_srv_target(records: &[SrvRecord], random_draw: u64) -> Option<(Str
         .iter()
         .filter_map(|rec| {
             let host = rec.target.trim().trim_end_matches('.');
-            (!host.is_empty() && rec.port != 0)
-                .then_some((rec.priority, rec.weight, host, rec.port))
+            (!host.is_empty() && rec.port != 0).then_some((
+                rec.priority,
+                rec.weight,
+                host,
+                rec.port,
+            ))
         })
         .collect();
     if candidates.is_empty() {

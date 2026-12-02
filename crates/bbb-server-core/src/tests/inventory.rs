@@ -1593,8 +1593,13 @@ fn stackable_custom_item_merges_and_splits_by_registered_max_stack_size() {
     let mut world = spawn_pinned_world(config);
     join_loaded(&sender, &receiver, &mut world, 1, "alice", 1);
 
-    let too_many =
-        crate::tests::console_command(&sender, &receiver, &mut world, 1, "give alice modtest:gem 1601");
+    let too_many = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut world,
+        1,
+        "give alice modtest:gem 1601",
+    );
     let Ok(AdminResult::Command(too_many_report)) = &admin_outcome(&too_many).result else {
         panic!("expected command report");
     };
@@ -1604,8 +1609,13 @@ fn stackable_custom_item_merges_and_splits_by_registered_max_stack_size() {
         "{too_many_report:?}"
     );
 
-    let given =
-        crate::tests::console_command(&sender, &receiver, &mut world, 2, "give alice modtest:gem 20");
+    let given = crate::tests::console_command(
+        &sender,
+        &receiver,
+        &mut world,
+        2,
+        "give alice modtest:gem 20",
+    );
     assert_eq!(crate::tests::console_command_answer(&given).0, Some(1));
 
     let inv = world.player_inventory_for_test(ConnectionId(1));

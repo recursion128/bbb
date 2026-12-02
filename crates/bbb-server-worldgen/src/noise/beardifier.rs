@@ -81,11 +81,8 @@ impl JigsawBeardifier {
                     }
                     let start_junctions = start.junctions();
                     let track_close = !start_junctions.is_empty();
-                    let mut close_pieces = ClosePieceMask::new(if track_close {
-                        start.pieces().len()
-                    } else {
-                        0
-                    });
+                    let mut close_pieces =
+                        ClosePieceMask::new(if track_close { start.pieces().len() } else { 0 });
                     let mut any_close_piece = false;
                     for (piece_index, piece) in start.pieces().iter().enumerate() {
                         if !piece_is_close(

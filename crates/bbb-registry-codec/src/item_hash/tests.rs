@@ -840,7 +840,10 @@ fn hashes_rich_components_and_resolvable_profile() {
         ]))
     );
     // Unregistered dialog tag inside inline dialog still fails hashing.
-    assert_eq!(hash_component(&VanillaHashLookup, &rich_inline_dialog), None);
+    assert_eq!(
+        hash_component(&VanillaHashLookup, &rich_inline_dialog),
+        None
+    );
     // Item stack carrying custom_name with an inline notice dialog hashes cleanly.
     let named_stack = ItemStackSummary {
         item_id: Some(1),

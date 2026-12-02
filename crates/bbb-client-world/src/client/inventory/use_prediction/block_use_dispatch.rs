@@ -534,16 +534,15 @@ impl WorldStore {
         );
         let mut updates = Vec::with_capacity(2);
         updates.push((context.pos, predicted_block_state_id));
-        let connected_pos = if let Some((neighbor_pos, neighbor_predicted_state_id)) =
-            connected_chest
-        {
-            if let Some(neighbor_state_id) = neighbor_predicted_state_id {
-                updates.push((neighbor_pos, neighbor_state_id));
-            }
-            Some(neighbor_pos)
-        } else {
-            None
-        };
+        let connected_pos =
+            if let Some((neighbor_pos, neighbor_predicted_state_id)) = connected_chest {
+                if let Some(neighbor_state_id) = neighbor_predicted_state_id {
+                    updates.push((neighbor_pos, neighbor_state_id));
+                }
+                Some(neighbor_pos)
+            } else {
+                None
+            };
         if !self.predict_local_player_block_states(&updates, context.sequence) {
             return None;
         }
@@ -607,8 +606,7 @@ impl WorldStore {
                 };
                 vanilla_block_state_with_property(neighbor.block_state_id, "type", opposite_type)?
             } else if neighbor_type != "single"
-                && chest_connected_direction(neighbor_facing, neighbor_type)
-                    == Some(dir_to_clicked)
+                && chest_connected_direction(neighbor_facing, neighbor_type) == Some(dir_to_clicked)
             {
                 neighbor.block_state_id
             } else {
@@ -668,7 +666,10 @@ impl WorldStore {
     }
 }
 
-fn apply_transformed_block_properties(target_block_type_id: i32, source_state_id: i32) -> Option<i32> {
+fn apply_transformed_block_properties(
+    target_block_type_id: i32,
+    source_state_id: i32,
+) -> Option<i32> {
     let mut state_id = vanilla_block_default_state_id(target_block_type_id)?;
     for (property, value) in vanilla_block_state_properties(source_state_id) {
         state_id = vanilla_block_state_with_property(state_id, property, value)?;

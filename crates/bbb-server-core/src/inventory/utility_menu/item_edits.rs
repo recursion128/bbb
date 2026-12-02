@@ -247,8 +247,8 @@ pub(super) fn hover_name(
         VANILLA_ITEM_TIPPED_ARROW_ID => Some("item.minecraft.tipped_arrow.effect."),
         _ => None,
     }) {
-        if let Some(patch) = stack
-            .effective_component(VANILLA_DATA_COMPONENT_POTION_CONTENTS_TYPE_ID, resolver)?
+        if let Some(patch) =
+            stack.effective_component(VANILLA_DATA_COMPONENT_POTION_CONTENTS_TYPE_ID, resolver)?
         {
             let mut key: Vec<u16> = prefix.encode_utf16().collect();
             if let Some(custom) = &patch.potion_contents.custom_name {

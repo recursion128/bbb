@@ -468,10 +468,12 @@ impl ProbeContext {
             .is_some_and(|timeout| now > timeout);
         let player_shortcut_ready = self.world.local_player_is_spectator()
             || self.world.local_player_is_dead()
-            || self
-                .world
-                .local_player_pose()
-                .is_some_and(|pose| !self.world.dimension().contains_y(pose.position.y.floor() as i32));
+            || self.world.local_player_pose().is_some_and(|pose| {
+                !self
+                    .world
+                    .dimension()
+                    .contains_y(pose.position.y.floor() as i32)
+            });
         let player_chunk_decoded = self.world.local_player_pose().is_some_and(|pose| {
             let chunk = ChunkPos {
                 x: (pose.position.x.floor() as i32).div_euclid(16),

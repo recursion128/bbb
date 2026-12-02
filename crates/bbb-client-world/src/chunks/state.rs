@@ -629,7 +629,10 @@ impl SignTextSideState {
     /// The structured rich components matching [`Self::lines_for_filter`], used
     /// by sign rendering to localize translatable sign messages against the
     /// active resource language (`AbstractSignRenderer.java:87-93`).
-    pub fn line_components_for_filter(&self, should_filter: bool) -> Option<&[RichTextComponent; 4]> {
+    pub fn line_components_for_filter(
+        &self,
+        should_filter: bool,
+    ) -> Option<&[RichTextComponent; 4]> {
         if should_filter && self.filtered_lines.is_some() {
             self.filtered_line_components.as_ref()
         } else {

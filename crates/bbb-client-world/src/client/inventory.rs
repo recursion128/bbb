@@ -1739,11 +1739,11 @@ impl InventoryState {
                         {
                             // Vanilla `AbstractContainerMenu.doClick` (`AbstractContainerMenu.java:524-534`)
                             // loops `THROW` button 1 while `ItemStack.isSameItem(slot.getItem(), itemStack)`.
-                            while container_slot_item(&slots_after, request.slot_num)
-                                .is_some_and(|item| {
+                            while container_slot_item(&slots_after, request.slot_num).is_some_and(
+                                |item| {
                                     item_stack_is_non_empty(item) && item.item_id == taken_item_id
-                                })
-                            {
+                                },
+                            ) {
                                 if apply_interactive_menu_result_throw(
                                     container_id,
                                     menu_type_id,

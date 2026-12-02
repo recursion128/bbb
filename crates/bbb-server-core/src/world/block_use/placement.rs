@@ -356,7 +356,9 @@ impl ServerWorld {
                 view,
                 &*tags,
                 read,
-                &mut |state, pos| placement_is_unobstructed(state, pos, entities, &content_registry),
+                &mut |state, pos| {
+                    placement_is_unobstructed(state, pos, entities, &content_registry)
+                },
                 Some(brightness),
                 sources,
             )

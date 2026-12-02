@@ -118,8 +118,8 @@ impl PlayerInventoryMenu {
             {
                 let item = self.slot_item(slot).into_owned();
                 if !item.is_empty() {
-                    let full =
-                        item.max_stack_size_with_registry(self.effective_content_registry(resolver))?;
+                    let full = item
+                        .max_stack_size_with_registry(self.effective_content_registry(resolver))?;
                     self.menu.carried = item.with_count(full);
                 }
                 Ok(())
@@ -406,9 +406,9 @@ impl PlayerInventoryMenu {
                     }
                 }
             } else if clicked.same_item_same_effective_components(&carried, resolver)? {
-                let room =
-                    carried.max_stack_size_with_registry(self.effective_content_registry(resolver))?
-                        - carried.count();
+                let room = carried
+                    .max_stack_size_with_registry(self.effective_content_registry(resolver))?
+                    - carried.count();
                 let taken =
                     self.slot_safe_take(resolver, maps, slot, clicked.count(), room, creative)?;
                 if !taken.is_empty() {

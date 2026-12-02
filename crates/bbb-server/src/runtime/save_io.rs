@@ -347,7 +347,12 @@ impl SaveIo {
                     .into_iter()
                     .map(RecordRead::PlayerAdvancements),
             )
-            .chain(world.pending_runtime_maps().into_iter().map(RecordRead::Map))
+            .chain(
+                world
+                    .pending_runtime_maps()
+                    .into_iter()
+                    .map(RecordRead::Map),
+            )
             .filter(|read| !self.reading.contains(read))
             .collect::<Vec<_>>();
         reads.sort();
@@ -489,10 +494,7 @@ impl SaveIo {
             }
             RecordReadResult::Map(map_id, record) => {
                 self.reading.remove(&RecordRead::Map(map_id));
-                world.complete_runtime_map(
-                    map_id,
-                    record.map(|loaded| loaded.map(|map| *map)),
-                );
+                world.complete_runtime_map(map_id, record.map(|loaded| loaded.map(|map| *map)));
             }
         }
     }
@@ -1430,7 +1432,13 @@ mod tests {
             })
             .unwrap();
         world.tick(receiver.drain());
-        run_admin_command(&sender, &receiver, &mut world, 1, "give alice minecraft:map");
+        run_admin_command(
+            &sender,
+            &receiver,
+            &mut world,
+            1,
+            "give alice minecraft:map",
+        );
         let (use_id, use_payload) =
             bbb_protocol::packets::encode_play_use_item(bbb_protocol::packets::UseItem {
                 hand: bbb_protocol::packets::InteractionHand::MainHand,

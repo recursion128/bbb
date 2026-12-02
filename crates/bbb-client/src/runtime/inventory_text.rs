@@ -1127,10 +1127,8 @@ mod carried_tooltip_tests {
 
     #[test]
     fn carried_item_hides_ordinary_slot_tooltip_but_keeps_bundle_tooltip() {
-        let root = std::env::temp_dir().join(format!(
-            "bbb-carried-tooltip-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("bbb-carried-tooltip-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let lang = root
             .join("sources")

@@ -561,7 +561,8 @@ fn pack_synchronized_registry(
 ) -> Result<PublishedRegistry, RegistrySyncError> {
     let registry_id = &loaded.registry_id;
     let animal_registry_id = animal_variant_registry_static_id(registry_id);
-    let mut cached_animal_variants = animal_registry_id.map(|_| Vec::with_capacity(loaded.elements.len()));
+    let mut cached_animal_variants =
+        animal_registry_id.map(|_| Vec::with_capacity(loaded.elements.len()));
     let mut entries = Vec::with_capacity(loaded.elements.len());
     for element in &loaded.elements {
         // Vanilla encodes the bound registry value, not a second JSON parse
@@ -655,13 +656,14 @@ fn pack_synchronized_registry(
         if let (Some(animal_registry_id), Some(cached)) =
             (animal_registry_id, cached_animal_variants.as_mut())
         {
-            let source = element
-                .decoded_loaded_source(usize::MAX)
-                .map_err(|error| RegistrySyncError {
-                    registry_id: registry_id.clone(),
-                    element_id: element.id.clone(),
-                    message: error.to_string(),
-                })?;
+            let source =
+                element
+                    .decoded_loaded_source(usize::MAX)
+                    .map_err(|error| RegistrySyncError {
+                        registry_id: registry_id.clone(),
+                        element_id: element.id.clone(),
+                        message: error.to_string(),
+                    })?;
             let decoded =
                 bbb_registry_codec::registry_codec::animal_variants::decode_animal_variant_element(
                     animal_registry_id,

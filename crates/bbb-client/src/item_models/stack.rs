@@ -85,10 +85,8 @@ pub(crate) fn sample_item_model_time_context(
         .map_or_else(
             || world.sampled_client_environment_attributes(),
             |pos| {
-                world.sampled_client_environment_attributes_at(
-                    pos,
-                    EnvironmentBiomeSampling::Direct,
-                )
+                world
+                    .sampled_client_environment_attributes_at(pos, EnvironmentBiomeSampling::Direct)
             },
         )
         .ok();

@@ -61,7 +61,12 @@ impl BehaviorHooks for SleepInBed {
             && tick.world().bed_occupied(bed) == Some(false)
     }
 
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if timestamp <= self.next_ok_start_time {
             return;
         }
@@ -95,7 +100,12 @@ impl BehaviorHooks for SleepInBed {
         position.y > f64::from(bed.y) + 0.4 && closer_to_center_than(bed, position, 1.14)
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if sleeping(tick) || self.lay_down_at == timestamp {
             stop_sleeping(tick);
             self.next_ok_start_time = timestamp + 40;

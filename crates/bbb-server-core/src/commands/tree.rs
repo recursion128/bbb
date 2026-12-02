@@ -46,9 +46,7 @@ pub fn usable_command_tree(permission: CommandPermission) -> Commands {
         OnceLock::new(),
     ];
     CACHED[permission_slot(permission)]
-        .get_or_init(|| {
-            build_usable_command_tree_with_features(permission, &["minecraft:vanilla"])
-        })
+        .get_or_init(|| build_usable_command_tree_with_features(permission, &["minecraft:vanilla"]))
         .clone()
 }
 
@@ -76,11 +74,9 @@ fn build_usable_command_tree_with_features(
     wire_index.insert(VANILLA_COMMAND_TREE_ROOT, 0i32);
     let mut cursor = 0;
     while cursor < order.len() {
-        for child in catalog::usable_children_with_features(
-            order[cursor],
-            permission,
-            enabled_features,
-        ) {
+        for child in
+            catalog::usable_children_with_features(order[cursor], permission, enabled_features)
+        {
             wire_index.insert(child, order.len() as i32);
             order.push(child);
         }

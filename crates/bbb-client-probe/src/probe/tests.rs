@@ -1356,7 +1356,10 @@ async fn hold_session_reports_remote_play_disconnect_as_incomplete_hold() {
     enc.write_u16(msg.len() as u16);
     enc.write_bytes(msg);
     server
-        .send_packet(bbb_protocol::ids::play::CLIENTBOUND_DISCONNECT, &enc.into_inner())
+        .send_packet(
+            bbb_protocol::ids::play::CLIENTBOUND_DISCONNECT,
+            &enc.into_inner(),
+        )
         .await
         .unwrap();
 
@@ -1382,9 +1385,10 @@ async fn observed_block_events_preserve_sound_timestamps_and_lid_cursor_past_rin
     let client = client_task.await.unwrap();
     let mut probe = ProbeContext::new(client);
 
-    let chest_block_id = bbb_protocol::block_types::vanilla_block_type_for_resource_id("minecraft:chest")
-        .expect("chest block id")
-        .id;
+    let chest_block_id =
+        bbb_protocol::block_types::vanilla_block_type_for_resource_id("minecraft:chest")
+            .expect("chest block id")
+            .id;
     let note_block_id =
         bbb_protocol::block_types::vanilla_block_type_for_resource_id("minecraft:note_block")
             .expect("note block id")

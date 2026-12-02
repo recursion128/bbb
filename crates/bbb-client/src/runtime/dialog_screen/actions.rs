@@ -542,7 +542,8 @@ mod tests {
         world.apply_add_entity(bbb_protocol::packets::AddEntity {
             id: 300,
             uuid: uuid::Uuid::from_u128(300),
-            entity_type_id: bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COMMAND_BLOCK_MINECART_ID,
+            entity_type_id:
+                bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COMMAND_BLOCK_MINECART_ID,
             position: bbb_protocol::packets::Vec3d {
                 x: 0.0,
                 y: 64.0,

@@ -482,7 +482,14 @@ fn default_respawn_and_spawn_packet_adjust_to_moved_world_border_center() {
             _ => None,
         })
         .expect("join sends border-adjusted SetDefaultSpawnPosition");
-    assert_eq!(join_spawn_packet.pos, BlockPos { x: 100, y: min_y, z: -80 });
+    assert_eq!(
+        join_spawn_packet.pos,
+        BlockPos {
+            x: 100,
+            y: min_y,
+            z: -80
+        }
+    );
 
     // Death respawn without a personal spawn point (TeleportTransition.createDefault)
     // searches around the effective border center and then advertises its loaded surface Y.

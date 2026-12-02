@@ -573,10 +573,12 @@ void main() {
                 imports: Vec::new(),
             },
         );
-        let projection = bbb_render_types::CoreShaderSourceProjection::new(1, std::sync::Arc::new(sources));
-        let adapted = crate::render_core::core_shaders::adapt_selected_terrain_shaders(&projection, false)
-            .unwrap()
-            .expect("custom terrain shader adapted");
+        let projection =
+            bbb_render_types::CoreShaderSourceProjection::new(1, std::sync::Arc::new(sources));
+        let adapted =
+            crate::render_core::core_shaders::adapt_selected_terrain_shaders(&projection, false)
+                .unwrap()
+                .expect("custom terrain shader adapted");
         renderer.pipelines.terrain = crate::gpu::create_terrain_core_pipelines(
             &renderer.device,
             renderer.config.format,

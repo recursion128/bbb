@@ -689,7 +689,8 @@ impl WorldStore {
                 .filter(|item| item.count > 0)
                 .and_then(|item| item.item_id);
             if item_id == Some(bbb_protocol::item_types::VANILLA_ITEM_BOW_ID) {
-                let scale = (self.entities.player_ticks_using_item(camera_id) / 20.0).clamp(0.0, 1.0);
+                let scale =
+                    (self.entities.player_ticks_using_item(camera_id) / 20.0).clamp(0.0, 1.0);
                 modifier *= 1.0 - scale * scale * 0.15;
             } else if first_person
                 && item_id == Some(bbb_protocol::item_types::VANILLA_ITEM_SPYGLASS_ID)

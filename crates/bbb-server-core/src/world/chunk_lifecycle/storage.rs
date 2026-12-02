@@ -114,9 +114,13 @@ impl ServerWorld {
                     .iter()
                     .filter(|(_, status)| **status == EntityChunkLoadStatus::Pending)
                     .filter(|(&chunk, _)| {
-                        !self.cold.pending_entity_chunks_for_pearls.iter().any(|staged| {
-                            staged.chunk == chunk && staged.dimension == *level.dimension
-                        })
+                        !self
+                            .cold
+                            .pending_entity_chunks_for_pearls
+                            .iter()
+                            .any(|staged| {
+                                staged.chunk == chunk && staged.dimension == *level.dimension
+                            })
                     })
                     .map(|(&chunk, _)| (level.dimension.as_ref().clone(), chunk)),
             );
@@ -220,7 +224,9 @@ impl ServerWorld {
         let mut ready = Vec::new();
         for mut staged in std::mem::take(&mut self.cold.pending_entity_chunks_for_pearls) {
             if staged.waiting_owners.remove(&owner) {
-                staged.held_pearl_uuids.extend(owner_pearl_uuids.iter().copied());
+                staged
+                    .held_pearl_uuids
+                    .extend(owner_pearl_uuids.iter().copied());
             }
             if staged.waiting_owners.is_empty() {
                 ready.push(staged);

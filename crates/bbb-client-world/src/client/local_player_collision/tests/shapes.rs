@@ -502,7 +502,10 @@ fn piston_push_clips_local_player_against_solid_wall_and_limits_per_tick_delta()
     set_block(
         &mut world,
         base,
-        vanilla_block_state_id("minecraft:piston", [("extended", "false"), ("facing", "east")]),
+        vanilla_block_state_id(
+            "minecraft:piston",
+            [("extended", "false"), ("facing", "east")],
+        ),
     );
     // Full-height wall at x = 2 blocks the player from being pushed past x = 1.7 (AABB max = 2.0).
     let stone = vanilla_block_state_id("minecraft:stone", []);
@@ -541,7 +544,10 @@ fn piston_catch_up_ticks_reset_budget_per_tick_while_same_tick_pistons_share_bud
     set_block(
         &mut catch_up,
         BlockPos { x: 0, y: 5, z: 5 },
-        vanilla_block_state_id("minecraft:piston", [("extended", "false"), ("facing", "east")]),
+        vanilla_block_state_id(
+            "minecraft:piston",
+            [("extended", "false"), ("facing", "east")],
+        ),
     );
     catch_up.set_local_player_pose(LocalPlayerPoseState {
         position: bbb_protocol::packets::Vec3d {
@@ -556,12 +562,14 @@ fn piston_catch_up_ticks_reset_budget_per_tick_while_same_tick_pistons_share_bud
         game_time: 102,
         clock_updates: Vec::new(),
     });
-    assert!(catch_up.apply_block_event(bbb_protocol::packets::BlockEvent {
-        pos: bbb_protocol::packets::BlockPos { x: 0, y: 5, z: 5 },
-        b0: 0,
-        b1: 5,
-        block_id: bbb_protocol::block_types::VANILLA_BLOCK_PISTON_ID,
-    }));
+    assert!(
+        catch_up.apply_block_event(bbb_protocol::packets::BlockEvent {
+            pos: bbb_protocol::packets::BlockPos { x: 0, y: 5, z: 5 },
+            b0: 0,
+            b1: 5,
+            block_id: bbb_protocol::block_types::VANILLA_BLOCK_PISTON_ID,
+        })
+    );
     catch_up.advance_moving_piston_ticks(2);
     let pose = catch_up.local_player_pose().expect("player pose");
     assert!(

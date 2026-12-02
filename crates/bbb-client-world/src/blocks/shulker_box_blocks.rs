@@ -644,7 +644,12 @@ mod tests {
         let pos = BlockPos { x: 3, y: 4, z: 5 };
         set_shulker_box(&mut world, pos, "minecraft:shulker_box", "up");
         // Solid stone ceiling at y = 7 leaves 0.2 blocks headroom above a standing player at y = 5.0 (top 6.8).
-        set_block(&mut world, BlockPos { x: 3, y: 7, z: 5 }, "minecraft:stone", &[]);
+        set_block(
+            &mut world,
+            BlockPos { x: 3, y: 7, z: 5 },
+            "minecraft:stone",
+            &[],
+        );
         world.local_player.pose = Some(crate::LocalPlayerPoseState {
             position: bbb_protocol::packets::Vec3d {
                 x: 3.5,
@@ -658,12 +663,20 @@ mod tests {
         send_block_event(&mut world, pos, 1, 1);
         world.advance_shulker_box_lid_ticks(1);
         let after_one = world.local_player_pose().unwrap();
-        assert!((after_one.position.y - 5.11).abs() < 1e-5, "y={}", after_one.position.y);
+        assert!(
+            (after_one.position.y - 5.11).abs() < 1e-5,
+            "y={}",
+            after_one.position.y
+        );
 
         // Second opening tick lifts up to the stone ceiling at y = 7.0 (player feet at 5.20).
         world.advance_shulker_box_lid_ticks(1);
         let after_two = world.local_player_pose().unwrap();
-        assert!((after_two.position.y - 5.20).abs() < 1e-5, "y={}", after_two.position.y);
+        assert!(
+            (after_two.position.y - 5.20).abs() < 1e-5,
+            "y={}",
+            after_two.position.y
+        );
 
         // Closing never displaces entities.
         send_block_event(&mut world, pos, 1, 0);
@@ -677,7 +690,7 @@ mod tests {
         let mut world = world_with_air_chunk();
         world.apply_game_event(bbb_protocol::packets::GameEvent {
             event_id: 3, // CHANGE_GAME_MODE
-            param: 3.0, // Spectator
+            param: 3.0,  // Spectator
         });
         let pos = BlockPos { x: 3, y: 4, z: 5 };
         set_shulker_box(&mut world, pos, "minecraft:shulker_box", "up");

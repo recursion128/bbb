@@ -622,5 +622,8 @@ fn experimental_minecart_eases_local_rider_yaw_only_when_rotate_with_minecart_is
     assert!((on_1 - (-5.0)).abs() < 1.0e-4, "expected -5.0, got {on_1}");
     // Tick 2: cart turned +30 -> rotation_offset = 60,
     // player_rotation_offset eases 15 -> 37.5 -> rider yaw = -5 - 22.5 = -27.5.
-    assert!((on_2 - (-27.5)).abs() < 1.0e-4, "expected -27.5, got {on_2}");
+    assert!(
+        (on_2 - (-27.5)).abs() < 1.0e-4,
+        "expected -27.5, got {on_2}"
+    );
 }

@@ -719,7 +719,10 @@ fn custom_block_probe_and_render_light_expose_identity_offset_and_emission() {
             .map(String::as_str),
         Some("2")
     );
-    assert_eq!(store.sample_block_collision_shape_is_full_block(pos), Some(true));
+    assert_eq!(
+        store.sample_block_collision_shape_is_full_block(pos),
+        Some(true)
+    );
     assert_eq!(
         store.sample_render_light(pos),
         Some(VanillaLightCoords::from_stored(3, 5, 12, false))
@@ -883,7 +886,9 @@ fn local_destroy_prediction_emits_only_level_event_2001_without_duplicate_sound_
     assert_eq!(events[0].event_type, 2001);
     assert_eq!(events[0].pos, pos);
     assert_eq!(events[0].data, old_state);
-    assert!(store.take_pending_local_interaction_sound_actions().is_empty());
+    assert!(store
+        .take_pending_local_interaction_sound_actions()
+        .is_empty());
 }
 
 #[test]

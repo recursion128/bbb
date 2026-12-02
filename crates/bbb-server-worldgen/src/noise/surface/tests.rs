@@ -400,8 +400,7 @@ fn eroded_badlands_pillars_fill_down_to_column_min_y_below_noise_min_y() {
             .unwrap()
             .unwrap(),
     );
-    let source =
-        NoiseDensitySource::from_registry(generation, "test:high_noise_floor", 0).unwrap();
+    let source = NoiseDensitySource::from_registry(generation, "test:high_noise_floor", 0).unwrap();
     let program =
         NoiseSurfaceProgram::from_registry(generation, "test:high_noise_floor", 0, &source)
             .unwrap();
@@ -437,5 +436,8 @@ fn eroded_badlands_pillars_fill_down_to_column_min_y_below_noise_min_y() {
             break;
         }
     }
-    assert!(found_pillar, "expected at least one eroded badlands pillar column");
+    assert!(
+        found_pillar,
+        "expected at least one eroded badlands pillar column"
+    );
 }

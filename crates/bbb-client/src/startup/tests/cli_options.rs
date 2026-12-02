@@ -1227,7 +1227,8 @@ fn stored_panorama_scroll_speed_loads_without_cli_flag() {
 }
 
 #[test]
-fn stored_chat_visibility_main_hand_model_parts_chat_colors_and_exclusive_fullscreen_bind_with_cli_override() {
+fn stored_chat_visibility_main_hand_model_parts_chat_colors_and_exclusive_fullscreen_bind_with_cli_override(
+) {
     let mut options = ClientOptions::defaults(ClientOptionHost::default());
     options.set_raw_for_test("chatVisibility", "1");
     options.set_raw_for_test("chatColors", "false");

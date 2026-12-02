@@ -2872,8 +2872,14 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
         )
         .unwrap();
     // `!north` is false; `!east|south` is true (`north != east`), so only `cube_b` applies.
-    assert_eq!(north.face_textures.get(BlockModelFace::South), "minecraft:block/dirt");
-    assert_eq!(north.face_textures.get(BlockModelFace::North), "minecraft:block/dirt");
+    assert_eq!(
+        north.face_textures.get(BlockModelFace::South),
+        "minecraft:block/dirt"
+    );
+    assert_eq!(
+        north.face_textures.get(BlockModelFace::North),
+        "minecraft:block/dirt"
+    );
     let east = catalog
         .block_render_model(
             "minecraft:negated_part",
@@ -2881,7 +2887,10 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
         )
         .unwrap();
     // `!north` is true (`cube_a`), `!east|south` is false.
-    assert_eq!(east.face_textures.get(BlockModelFace::North), "minecraft:block/stone");
+    assert_eq!(
+        east.face_textures.get(BlockModelFace::North),
+        "minecraft:block/stone"
+    );
 
     // Verify F-109 misspelled negated value does not unconditionally match on a known Vanilla block.
     assert!(catalog
@@ -2906,7 +2915,9 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
         )
         .unwrap();
     assert_eq!(
-        fence_with_empty_side.face_textures.get(BlockModelFace::North),
+        fence_with_empty_side
+            .face_textures
+            .get(BlockModelFace::North),
         "minecraft:block/stone"
     );
     let empty_direct = catalog
@@ -2918,19 +2929,36 @@ fn negated_multipart_empty_elements_literal_slot_and_fractional_uvs_match_vanill
     let literal = catalog
         .block_render_model("minecraft:literal_slot", &BTreeMap::new())
         .unwrap();
-    assert_eq!(literal.face_textures.get(BlockModelFace::North), "minecraft:stone");
-    assert_eq!(literal.face_textures.get(BlockModelFace::South), "minecraft:self_lit");
+    assert_eq!(
+        literal.face_textures.get(BlockModelFace::North),
+        "minecraft:stone"
+    );
+    assert_eq!(
+        literal.face_textures.get(BlockModelFace::South),
+        "minecraft:self_lit"
+    );
 
     // Verify F-372
     let shelf = catalog
         .block_render_model("minecraft:shelf_uv", &BTreeMap::new())
         .unwrap();
     let BlockModelShape::Quads(quads) = shelf.shape else {
-        panic!("fractional UV box must bake through float quad path, got {:?}", shelf.shape);
+        panic!(
+            "fractional UV box must bake through float quad path, got {:?}",
+            shelf.shape
+        );
     };
     assert_eq!(quads.len(), 1);
-    let u_min = quads[0].uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
-    let u_max = quads[0].uvs.iter().map(|uv| uv[0]).fold(f32::NEG_INFINITY, f32::max);
+    let u_min = quads[0]
+        .uvs
+        .iter()
+        .map(|uv| uv[0])
+        .fold(f32::INFINITY, f32::min);
+    let u_max = quads[0]
+        .uvs
+        .iter()
+        .map(|uv| uv[0])
+        .fold(f32::NEG_INFINITY, f32::max);
     assert!((u_min - 8.0 / 16.0).abs() < 1e-6);
     assert!((u_max - 9.5 / 16.0).abs() < 1e-6);
 

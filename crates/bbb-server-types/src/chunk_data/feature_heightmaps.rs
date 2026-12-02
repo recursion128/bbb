@@ -199,14 +199,7 @@ impl FeatureHeightmaps {
         z: i32,
         new_state: i32,
     ) {
-        self.update_after_set_with_registry(
-            column,
-            x,
-            y,
-            z,
-            new_state,
-            ContentRegistry::vanilla(),
-        );
+        self.update_after_set_with_registry(column, x, y, z, new_state, ContentRegistry::vanilla());
     }
 
     /// `ContentRegistry`-aware variant of [`Self::update_after_set`].

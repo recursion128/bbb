@@ -115,9 +115,8 @@ impl WorldStore {
                 interaction.destroying_block_ticks.saturating_add(1);
             next
         };
-        let tutorial_progress = (next_progress.clamp(0.0, 1.0)
-            * (LOCAL_DESTROY_PROGRESS_SCALE as f32))
-            .round() as i32;
+        let tutorial_progress =
+            (next_progress.clamp(0.0, 1.0) * (LOCAL_DESTROY_PROGRESS_SCALE as f32)).round() as i32;
         self.tutorial_on_destroy_block(pos, tutorial_progress);
         let interaction = &mut self.local_player.interaction;
         if next_progress < 1.0 {

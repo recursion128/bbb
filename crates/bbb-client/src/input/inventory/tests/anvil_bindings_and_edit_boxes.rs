@@ -269,12 +269,12 @@ fn container_and_creative_honor_rebound_mouse_and_keyboard_pick_and_swap_binding
         },
         carried_item: ItemStackSummary::empty(),
     });
-    let creative_origin_x =
-        (f64::from(surface.width) - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_WIDTH))
-            * 0.5;
-    let creative_origin_y =
-        (f64::from(surface.height) - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_HEIGHT))
-            * 0.5;
+    let creative_origin_x = (f64::from(surface.width)
+        - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_WIDTH))
+        * 0.5;
+    let creative_origin_y = (f64::from(surface.height)
+        - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_HEIGHT))
+        * 0.5;
     let slot_36_layout = bbb_client_render::hud_creative_inventory_slot_layouts(
         bbb_client_render::HudCreativeInventorySlotLayoutKind::Inventory,
     )
@@ -730,9 +730,9 @@ fn recipe_book_anvil_and_creative_text_fields_place_caret_select_words_and_drag_
         creative.refresh_catalog(&snapshot);
         creative.search_mut().set_text("red wool", None);
 
-        let origin_x =
-            (f64::from(surface.width) - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_WIDTH))
-                * 0.5;
+        let origin_x = (f64::from(surface.width)
+            - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_WIDTH))
+            * 0.5;
         let origin_y = (f64::from(surface.height)
             - f64::from(bbb_client_render::HUD_CREATIVE_INVENTORY_HEIGHT))
             * 0.5;

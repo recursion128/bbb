@@ -120,7 +120,10 @@ fn item_weight(
     if matches!(bees, Some(NbtSummaryValue::List(bees)) if !bees.is_empty()) {
         return Some(Fraction::ONE);
     }
-    Fraction::new(1, i128::from(item.max_stack_size_with_registry(registry).ok()?))
+    Fraction::new(
+        1,
+        i128::from(item.max_stack_size_with_registry(registry).ok()?),
+    )
 }
 
 /// `BundleContents.computeContentWeight` (`BundleContents.java:50-67`).
@@ -387,8 +390,7 @@ impl PlayerInventoryMenu {
         if primary && !other.is_empty() {
             // `Mutable.tryTransfer` (`BundleContents.java:217-226`).
             let mut inserted = 0;
-            if let Some(weight) =
-                item_weight(&other, registry).filter(|_| can_be_in_bundle(&other))
+            if let Some(weight) = item_weight(&other, registry).filter(|_| can_be_in_bundle(&other))
             {
                 let max = contents.max_amount_to_add(weight);
                 let mut taken = self.slot_safe_take(

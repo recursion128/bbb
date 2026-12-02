@@ -377,10 +377,12 @@ mod tests {
             heightmaps: Vec::new(),
             light: bbb_client_world::LightData::default(),
         });
-        assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-            pos: bbb_protocol::packets::BlockPos { x: 0, y: 1, z: 0 },
-            block_state_id: water_state_id,
-        }));
+        assert!(
+            world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                pos: bbb_protocol::packets::BlockPos { x: 0, y: 1, z: 0 },
+                block_state_id: water_state_id,
+            })
+        );
         let camera = CameraPose {
             position: [0.5, 1.2, 0.5],
             y_rot: 0.0,
@@ -465,30 +467,35 @@ mod tests {
             y_head_rot: 0.0,
             data: 0,
         });
-        assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
-            entity_id: 2,
-            slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
-                slot: bbb_protocol::packets::EquipmentSlot::MainHand,
-                item: bbb_protocol::packets::ItemStackSummary {
-                    count: 1,
-                    item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_BOW_ID),
-                    ..bbb_protocol::packets::ItemStackSummary::empty()
-                },
-            }],
-        }));
-        let accessors = bbb_client_world::vanilla_entity_metadata_living_entity_accessors_for_entity_type(
-            bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
-        )
-        .unwrap();
-        assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
-            id: 2,
-            values: vec![bbb_protocol::packets::EntityDataValue {
+        assert!(
+            world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+                entity_id: 2,
+                slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                    slot: bbb_protocol::packets::EquipmentSlot::MainHand,
+                    item: bbb_protocol::packets::ItemStackSummary {
+                        count: 1,
+                        item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_BOW_ID),
+                        ..bbb_protocol::packets::ItemStackSummary::empty()
+                    },
+                }],
+            })
+        );
+        let accessors =
+            bbb_client_world::vanilla_entity_metadata_living_entity_accessors_for_entity_type(
+                bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_PLAYER_ID,
+            )
+            .unwrap();
+        assert!(
+            world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+                id: 2,
+                values: vec![bbb_protocol::packets::EntityDataValue {
                 data_id: accessors.flags_data_id,
                 serializer_id:
                     bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
                 value: bbb_protocol::packets::EntityDataValueKind::Byte(accessors.is_using_mask),
             }],
-        }));
+            })
+        );
         world.advance_entity_client_animations(20);
         assert!(world.apply_set_camera(bbb_protocol::packets::SetCamera { camera_id: 2 }));
 

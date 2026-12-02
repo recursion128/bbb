@@ -1032,9 +1032,7 @@ fn session_registered_mod_items_decode_in_recipe_and_ghost_displays() {
     session_world.apply_update_recipes(decoded_update.clone());
     assert_eq!(session_world.recipes().stonecutter_recipes.len(), 1);
     let resolved = session_world
-        .resolve_slot_display_stacks(
-            &session_world.recipes().stonecutter_recipes[0].option_display,
-        )
+        .resolve_slot_display_stacks(&session_world.recipes().stonecutter_recipes[0].option_display)
         .unwrap();
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].item_id, Some(mod_item_id));
@@ -1074,11 +1072,15 @@ fn session_registered_mod_items_decode_in_recipe_and_ghost_displays() {
     assert!(session_world.open_local_inventory());
     session_world.apply_place_ghost_recipe(decoded_ghost.clone());
     assert_eq!(session_world.counters().ghost_recipe_updates_applied, 1);
-    let ghost_state = session_world.client_ui().last_ghost_recipe.as_ref().unwrap();
-    assert!(ghost_state
-        .slots
+    let ghost_state = session_world
+        .client_ui()
+        .last_ghost_recipe
+        .as_ref()
+        .unwrap();
+    assert!(ghost_state.slots.iter().any(|slot| slot
+        .items
         .iter()
-        .any(|slot| slot.items.iter().any(|item| item.item_id == Some(mod_item_id))));
+        .any(|item| item.item_id == Some(mod_item_id))));
 
     assert!(vanilla_world.open_local_inventory());
     vanilla_world.apply_place_ghost_recipe(decoded_ghost);

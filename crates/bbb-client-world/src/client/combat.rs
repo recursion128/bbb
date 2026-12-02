@@ -287,18 +287,18 @@ impl WorldStore {
         let full = strength_scale >= 1.0
             && delay > 5.0
             && target.is_some_and(|(entity_id, hit_location)| {
-                let target_alive_living = self
-                    .entity_type_id(entity_id)
-                    .is_some_and(|entity_type_id| {
-                        crate::entities::content_facts::entity_is_living(
-                            entity_type_id,
-                            self.content_registry(),
-                        )
-                    })
-                    && self
-                        .entities
-                        .living_entity_health(entity_id)
-                        .is_some_and(|health| health > 0.0);
+                let target_alive_living =
+                    self.entity_type_id(entity_id)
+                        .is_some_and(|entity_type_id| {
+                            crate::entities::content_facts::entity_is_living(
+                                entity_type_id,
+                                self.content_registry(),
+                            )
+                        })
+                        && self
+                            .entities
+                            .living_entity_health(entity_id)
+                            .is_some_and(|health| health > 0.0);
                 if !target_alive_living {
                     return false;
                 }

@@ -892,11 +892,8 @@ impl AsyncRouteDispatcher {
                     ) else {
                         continue;
                     };
-                    let staged = stage_unicast_packet(
-                        &mut self.chunk_wires,
-                        packet,
-                        compression_threshold,
-                    );
+                    let staged =
+                        stage_unicast_packet(&mut self.chunk_wires, packet, compression_threshold);
                     push_pending_event(&mut segment_routes, connection_id, route, staged);
                 }
                 WorldEvent::Close {

@@ -661,8 +661,7 @@ fn search_matches_localized_names_and_live_namespaced_tags_in_catalog_order() {
     }
     crate::item_registry_test_fixture::write_item_registry_fixture(&root, &["stone", "dirt"]);
     let runtime =
-        NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap())
-            .unwrap();
+        NativeItemRuntime::load(&bbb_client_assets::PackRoots::from_root(&root).unwrap()).unwrap();
     fs::remove_dir_all(&root).unwrap();
 
     let search = tab(
@@ -685,25 +684,17 @@ fn search_matches_localized_names_and_live_namespaced_tags_in_catalog_order() {
         vec![0]
     );
     assert_eq!(
-        creative_inventory_visible_items(
-            &world,
-            Some(&runtime),
-            &search,
-            "minecraft:polished",
-        )
-        .iter()
-        .filter_map(|stack| stack.item_id)
-        .collect::<Vec<_>>(),
+        creative_inventory_visible_items(&world, Some(&runtime), &search, "minecraft:polished",)
+            .iter()
+            .filter_map(|stack| stack.item_id)
+            .collect::<Vec<_>>(),
         vec![0],
         "namespaced full-text search intersects the item namespace with names and paths"
     );
-    assert!(creative_inventory_visible_items(
-        &world,
-        Some(&runtime),
-        &search,
-        "example:polished",
-    )
-    .is_empty());
+    assert!(
+        creative_inventory_visible_items(&world, Some(&runtime), &search, "example:polished",)
+            .is_empty()
+    );
 
     world.apply_update_tags(UpdateTags {
         registries: vec![RegistryTags {
@@ -1095,11 +1086,17 @@ fn creative_shift_press_drag_quick_crafts_and_shift_click_without_drag_quick_mov
         true,
     ));
     assert_eq!(
-        world.inventory().inventory_menu_slot_item(36).map(|s| s.count),
+        world
+            .inventory()
+            .inventory_menu_slot_item(36)
+            .map(|s| s.count),
         Some(3)
     );
     assert_eq!(
-        world.inventory().inventory_menu_slot_item(37).map(|s| s.count),
+        world
+            .inventory()
+            .inventory_menu_slot_item(37)
+            .map(|s| s.count),
         Some(2)
     );
     assert!(world.inventory().cursor_item.item_id.is_none());
@@ -1295,9 +1292,7 @@ fn creative_search_plain_query_matches_tooltip_only_and_namespaced_matches_id() 
     search_tab.items = vec![plain_sword, sword];
 
     // Plain query without `:` must NOT match raw resource path `stone_sword`.
-    assert!(
-        creative_inventory_visible_items(&world, None, &search_tab, "stone_sword").is_empty()
-    );
+    assert!(creative_inventory_visible_items(&world, None, &search_tab, "stone_sword").is_empty());
     // Plain query matches display/tooltip text only.
     assert_eq!(
         creative_inventory_visible_items(&world, None, &search_tab, "stone sword").len(),
@@ -1309,13 +1304,11 @@ fn creative_search_plain_query_matches_tooltip_only_and_namespaced_matches_id() 
     );
     // Namespaced query matches namespace + (path OR tooltip text).
     assert_eq!(
-        creative_inventory_visible_items(&world, None, &search_tab, "minecraft:stone_sword")
-            .len(),
+        creative_inventory_visible_items(&world, None, &search_tab, "minecraft:stone_sword").len(),
         2
     );
     assert_eq!(
-        creative_inventory_visible_items(&world, None, &search_tab, "minecraft:excalibur")
-            .len(),
+        creative_inventory_visible_items(&world, None, &search_tab, "minecraft:excalibur").len(),
         1
     );
 }
@@ -1389,11 +1382,17 @@ fn creative_shift_press_on_trash_with_carried_stack_arms_quick_craft_and_clears_
         true,
     ));
     assert_eq!(
-        world.inventory().inventory_menu_slot_item(36).map(|s| s.count),
+        world
+            .inventory()
+            .inventory_menu_slot_item(36)
+            .map(|s| s.count),
         Some(2)
     );
     assert_eq!(
-        world.inventory().inventory_menu_slot_item(37).map(|s| s.count),
+        world
+            .inventory()
+            .inventory_menu_slot_item(37)
+            .map(|s| s.count),
         Some(2)
     );
     assert_eq!(

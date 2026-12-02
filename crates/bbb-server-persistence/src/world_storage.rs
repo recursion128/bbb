@@ -47,8 +47,7 @@ use super::random_sequences_schema::{
     java_26_1_random_sequences_document, load_java_26_1_random_sequences,
 };
 use super::wandering_trader_schema::{
-    java_26_1_wandering_trader_document, load_java_26_1_wandering_trader,
-    Java26WanderingTraderData,
+    java_26_1_wandering_trader_document, load_java_26_1_wandering_trader, Java26WanderingTraderData,
 };
 use super::weather_schema::{
     java_26_1_weather_document, load_java_26_1_weather, Java26WeatherData,
@@ -1462,8 +1461,9 @@ impl Java26WorldStorage {
         }
         for patch in player_patches {
             let document = match baseline.players.get(&patch.uuid) {
-                Some((_source, player)) if player.has_retained_raw() => player
-                    .raw_with_player_save_patch(patch, item_stack_resolver.as_dyn())?,
+                Some((_source, player)) if player.has_retained_raw() => {
+                    player.raw_with_player_save_patch(patch, item_stack_resolver.as_dyn())?
+                }
                 baseline_entry => {
                     let cached_doc = self
                         .player_baseline_cache
@@ -1485,9 +1485,7 @@ impl Java26WorldStorage {
                             )?;
                             doc
                         }
-                        None => {
-                            created_player_document(patch, item_stack_resolver.as_dyn())?
-                        }
+                        None => created_player_document(patch, item_stack_resolver.as_dyn())?,
                     }
                 }
             };

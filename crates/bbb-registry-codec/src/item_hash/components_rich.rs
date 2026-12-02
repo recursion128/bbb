@@ -383,7 +383,10 @@ fn hash_canonical_item_stack_template(
     for entry in entries {
         let name = entry.name.try_to_string().ok()?;
         match name.as_str() {
-            "id" => pairs.push((hash_string(&name), hash_canonical_java_string(&entry.value)?)),
+            "id" => pairs.push((
+                hash_string(&name),
+                hash_canonical_java_string(&entry.value)?,
+            )),
             "count" => pairs.push((hash_string(&name), hash_canonical_int(&entry.value)?)),
             "components" => {
                 if let Some(patch_hash) =
@@ -439,11 +442,7 @@ fn hash_canonical_dialog_input(
                 };
                 let mut hashes = Vec::with_capacity(items.len());
                 for item in items {
-                    hashes.push(hash_canonical_single_option_entry(
-                        lookup,
-                        item,
-                        depth + 1,
-                    )?);
+                    hashes.push(hash_canonical_single_option_entry(lookup, item, depth + 1)?);
                 }
                 hash_list(hashes)
             }

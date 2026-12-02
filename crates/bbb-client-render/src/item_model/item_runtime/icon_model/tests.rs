@@ -426,8 +426,7 @@ fn composite_cuboid_item_shares_single_baked_arc_across_repeated_leaves() {
 fn shared_cuboid_geometry_preserves_distinct_tints_per_model_leaf() {
     use bbb_client_assets::{ClientItemDefinition, ItemCuboidModelCatalog, PackRoots, SpriteImage};
 
-    let temp =
-        std::env::temp_dir().join(format!("bbb-f108-leaf-tints-{}", std::process::id()));
+    let temp = std::env::temp_dir().join(format!("bbb-f108-leaf-tints-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
     let models_dir = temp
         .join("sources")
@@ -559,7 +558,9 @@ fn omitted_select_and_range_dispatch_fallbacks_resolve_to_missing_model() {
                 assert_eq!(layers.len(), 1);
                 assert_eq!(layers[0].texture_index, missing_index);
             }
-            other => panic!("expected missing-model layers for omitted select fallback, got {other:?}"),
+            other => {
+                panic!("expected missing-model layers for omitted select fallback, got {other:?}")
+            }
         },
         other => panic!("expected Select icon model, got {other:?}"),
     }

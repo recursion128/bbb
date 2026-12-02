@@ -559,7 +559,10 @@ mod tests {
         let previewed =
             world.bounding_box_renderable_source_states_matching(Some(&preview), |_, _| true);
         assert_eq!(previewed.len(), 1);
-        assert_eq!(previewed[0].mode, BoundingBoxRenderMode::BoxAndInvisibleBlocks);
+        assert_eq!(
+            previewed[0].mode,
+            BoundingBoxRenderMode::BoxAndInvisibleBlocks
+        );
         assert_eq!(previewed[0].renderable_box.size, [1, 1, 2]);
         assert_eq!(previewed[0].invisible_blocks.len(), 2);
 

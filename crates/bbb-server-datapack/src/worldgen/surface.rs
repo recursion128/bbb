@@ -64,11 +64,7 @@ impl SurfaceRule {
     ) -> Result<Self> {
         Self::decode_at(value, 0, content_registry)
     }
-    fn decode_at(
-        value: &Json,
-        depth: usize,
-        content_registry: &ContentRegistry,
-    ) -> Result<Self> {
+    fn decode_at(value: &Json, depth: usize, content_registry: &ContentRegistry) -> Result<Self> {
         check_depth(depth)?;
         let obj = Obj::of(value)?;
         Ok(match obj.type_id("type")?.as_str() {

@@ -41,7 +41,10 @@ impl ServerWorld {
         .map_err(|error| invalid(error.to_string()))?;
         world.record_unserved_levels(declared.unserved);
         if let Some(saved_features) = candidate.level.enabled_features() {
-            let feature_refs = saved_features.iter().map(String::as_str).collect::<Vec<_>>();
+            let feature_refs = saved_features
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
             world.feature_flags.merge(
                 super::simulation_level::SimulationFeatureFlags::from_feature_ids(
                     feature_refs.iter().copied(),

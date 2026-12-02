@@ -94,13 +94,8 @@ impl PackResources {
     ) -> Result<Self> {
         let terrain_atlas =
             create_terrain_atlas_gpu(cx.device, cx.queue, 1, 1, &[255, 255, 255, 255])?;
-        let [
-            terrain_bind_group,
-            terrain_world_relative_bind_group,
-            hud3d_terrain_bind_group,
-            hud_terrain_atlas_bind_group,
-            gui_item_bind_group,
-        ] = terrain_atlas_bind_groups(cx, &terrain_atlas);
+        let [terrain_bind_group, terrain_world_relative_bind_group, hud3d_terrain_bind_group, hud_terrain_atlas_bind_group, gui_item_bind_group] =
+            terrain_atlas_bind_groups(cx, &terrain_atlas);
         Ok(Self {
             terrain_atlas,
             terrain_atlas_animation: None,

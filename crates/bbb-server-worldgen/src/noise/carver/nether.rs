@@ -40,9 +40,7 @@ impl NetherCarverProgram {
             world_seed,
             "noise_settings.minecraft:nether.carvers",
         )?;
-        let possible_biomes = biome_source
-            .nether_biome_order()
-            .unwrap_or(&NETHER_BIOMES);
+        let possible_biomes = biome_source.nether_biome_order().unwrap_or(&NETHER_BIOMES);
         Ok(Self {
             world_seed,
             program: OverworldCarverProgram::from_registry(

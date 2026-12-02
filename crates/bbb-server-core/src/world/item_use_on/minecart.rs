@@ -30,14 +30,15 @@ pub(super) fn use_on(
 ) -> bool {
     let pos = context.pos();
     // `MinecartItem.useOn` (`MinecartItem.java:32-34`): admit placement by live `#minecraft:rails`.
-    let (state, in_rails_tag, experimental_movement) = world.with_level(context.dimension, |level| {
-        let state = level.block_state(pos);
-        (
-            state,
-            level.block_state_in_tag(state, RAILS_TAG),
-            level.minecart_improvements_enabled(),
-        )
-    });
+    let (state, in_rails_tag, experimental_movement) =
+        world.with_level(context.dimension, |level| {
+            let state = level.block_state(pos);
+            (
+                state,
+                level.block_state_in_tag(state, RAILS_TAG),
+                level.minecart_improvements_enabled(),
+            )
+        });
     if !in_rails_tag {
         return false;
     }

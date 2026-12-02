@@ -2065,8 +2065,5 @@ fn camera_spinning_effect_scales_by_squared_screen_effect_scale_and_omits_at_zer
         .effect_for_world_with_scale(&world, 1.0, 0.5)
         .expect("half scale produces quarter-intensity spinning effect");
     assert!((half.intensity - full.intensity * 0.25).abs() < 1.0e-6);
-    assert_eq!(
-        spinning.effect_for_world_with_scale(&world, 1.0, 0.0),
-        None
-    );
+    assert_eq!(spinning.effect_for_world_with_scale(&world, 1.0, 0.0), None);
 }

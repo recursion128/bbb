@@ -847,10 +847,12 @@ impl LevelCtx<'_, '_> {
             }
             // `:247-249`. The `!isClientSide` half is always true here.
             if redstone::has_analog_output_signal(block_state_id) {
-                if let Some(new_block) = bbb_server_types::block_queries::block_type_of_with_registry(
-                    block_state_id,
-                    self.chunks.content_registry(),
-                ) {
+                if let Some(new_block) =
+                    bbb_server_types::block_queries::block_type_of_with_registry(
+                        block_state_id,
+                        self.chunks.content_registry(),
+                    )
+                {
                     self.update_neighbour_for_output_signal(pos, new_block);
                 }
             }

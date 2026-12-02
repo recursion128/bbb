@@ -458,15 +458,18 @@ mod tests {
         );
 
         let bindings = KeyBindings::from_options(&options);
-        assert_eq!(bindings.resolved("key.jump"), ResolvedBinding::Scancode(105));
+        assert_eq!(
+            bindings.resolved("key.jump"),
+            ResolvedBinding::Scancode(105)
+        );
         assert_ne!(
             bindings.resolved("key.jump"),
             ResolvedBinding::Key(KeyCode::Space)
         );
         assert_eq!(
-            ResolvedBinding::from_physical_key(PhysicalKey::Unidentified(
-                NativeKeyCode::Windows(105)
-            )),
+            ResolvedBinding::from_physical_key(PhysicalKey::Unidentified(NativeKeyCode::Windows(
+                105
+            ))),
             ResolvedBinding::Scancode(105)
         );
         assert_eq!(

@@ -43,7 +43,9 @@ impl ServerMapStore {
         level: &LevelCtx<'_, '_>,
         pos: BlockPos,
     ) -> Option<bool> {
-        if !self.maps.contains_key(&map_id) && self.async_reads && self.stored_maps.contains(&map_id)
+        if !self.maps.contains_key(&map_id)
+            && self.async_reads
+            && self.stored_maps.contains(&map_id)
         {
             self.request_load(map_id);
             let Some(banner) = from_world(level, pos) else {

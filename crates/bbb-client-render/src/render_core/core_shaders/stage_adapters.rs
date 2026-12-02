@@ -575,10 +575,7 @@ pub(super) fn terrain_fade_varying_location(vertex: &str, fragment: &str) -> Res
     terrain_free_varying_locations(vertex, fragment).map(|(fade, _)| fade)
 }
 
-fn terrain_free_varying_locations(
-    vertex: &str,
-    fragment: &str,
-) -> Result<(u32, Option<[u32; 2]>)> {
+fn terrain_free_varying_locations(vertex: &str, fragment: &str) -> Result<(u32, Option<[u32; 2]>)> {
     const MAX_TERRAIN_VARYING_LOCATIONS: u32 = 128;
     static DECLARATION: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let declaration = DECLARATION.get_or_init(|| {
@@ -692,9 +689,10 @@ pub fn apply_selected_terrain_dynamic_lights(
                         "layout(location = 2) in vec4 BbbVertexColorIn;\nvec4 bbbDynVertexColor;\n#define vertexColor bbbDynVertexColor\n",
                         1,
                     );
-                if let (Some(vertex), Some(fragment)) =
-                    (wrap_main(&vs_with_decls, "", &vs_post), wrap_main(&fs_with_decls, fs_pre, ""))
-                {
+                if let (Some(vertex), Some(fragment)) = (
+                    wrap_main(&vs_with_decls, "", &vs_post),
+                    wrap_main(&fs_with_decls, fs_pre, ""),
+                ) {
                     return (vertex, fragment);
                 }
             }

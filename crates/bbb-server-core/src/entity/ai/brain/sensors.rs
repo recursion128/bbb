@@ -355,7 +355,11 @@ fn frog_attackables(tick: &mut BrainTick<'_, '_, '_>) {
 /// `FrogAttackablesSensor.isMatchingEntity`,
 /// whose `mob.closerThan(body, 10.0)` term compares full positions rather than
 /// block centres (`Entity.closerThan`).
-fn is_matching_entity(tick: &BrainTick<'_, '_, '_>, entity_id: i32, unreachable: &[uuid::Uuid]) -> bool {
+fn is_matching_entity(
+    tick: &BrainTick<'_, '_, '_>,
+    entity_id: i32,
+    unreachable: &[uuid::Uuid],
+) -> bool {
     let Some(facts) = tick.world().entity_facts(entity_id) else {
         return false;
     };

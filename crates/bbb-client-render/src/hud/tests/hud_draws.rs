@@ -233,7 +233,10 @@ fn camera_overlays_draw_before_mutually_exclusive_portal_and_nausea() {
     assert_eq!(draws.commands.len(), 3);
     assert!(matches!(draws.commands[0], HudDrawCommand::Sprite { .. }));
     assert!(matches!(draws.commands[1], HudDrawCommand::Sprite { .. }));
-    assert!(matches!(draws.commands[2], HudDrawCommand::TerrainAtlas { .. }));
+    assert!(matches!(
+        draws.commands[2],
+        HudDrawCommand::TerrainAtlas { .. }
+    ));
 
     // Without portal, nausea draws after equipment + freezing overlays.
     renderer.set_hud_portal_overlay(None);
@@ -241,7 +244,10 @@ fn camera_overlays_draw_before_mutually_exclusive_portal_and_nausea() {
     assert_eq!(draws.commands.len(), 3);
     assert!(matches!(draws.commands[0], HudDrawCommand::Sprite { .. }));
     assert!(matches!(draws.commands[1], HudDrawCommand::Sprite { .. }));
-    assert!(matches!(draws.commands[2], HudDrawCommand::NauseaOverlay { .. }));
+    assert!(matches!(
+        draws.commands[2],
+        HudDrawCommand::NauseaOverlay { .. }
+    ));
 }
 
 #[test]
@@ -285,7 +291,10 @@ fn scoreboard_tab_list_and_subtitles_honor_all_text_background_opacity() {
             _ => None,
         })
         .collect();
-    assert_eq!(fill_tints, vec![[0.0, 0.0, 0.0, 0.625], [0.0, 0.0, 0.0, 0.625]]);
+    assert_eq!(
+        fill_tints,
+        vec![[0.0, 0.0, 0.0, 0.625], [0.0, 0.0, 0.0, 0.625]]
+    );
     renderer.set_hud_scoreboard_sidebar(None);
 
     renderer.set_hud_player_list(Some(HudPlayerList {
@@ -315,7 +324,10 @@ fn scoreboard_tab_list_and_subtitles_honor_all_text_background_opacity() {
             _ => None,
         })
         .collect();
-    assert_eq!(tab_tints, vec![[0.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 0.625]]);
+    assert_eq!(
+        tab_tints,
+        vec![[0.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 0.625]]
+    );
     renderer.set_hud_player_list(None);
 
     renderer.set_hud_sound_subtitles(HudSoundSubtitles {

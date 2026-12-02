@@ -1364,11 +1364,9 @@ impl<H: McpHost> McpServer<H> {
             .get(&operation_id)
             .filter(|record| record.principal == principal)
             .or_else(|| {
-                operations
-                    .completed
-                    .iter()
-                    .rev()
-                    .find(|record| record.operation_id == operation_id && record.principal == principal)
+                operations.completed.iter().rev().find(|record| {
+                    record.operation_id == operation_id && record.principal == principal
+                })
             })?;
         Some(json!({
             "operationId": record.operation_id,

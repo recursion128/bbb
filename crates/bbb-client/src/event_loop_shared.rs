@@ -1467,10 +1467,8 @@ mod tests {
 
     #[test]
     fn reserve_screenshot_path_avoids_colliding_with_queued_captures() {
-        let dir = std::env::temp_dir().join(format!(
-            "bbb-screenshot-reserve-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("bbb-screenshot-reserve-{}", std::process::id()));
         let stamp = "2026-12-01_12.00.00";
         let mut pending = std::collections::VecDeque::new();
 

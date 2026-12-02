@@ -278,13 +278,7 @@ fn spread_positions(
                     average.normalize();
                     positions[i].move_away(average);
                 } else {
-                    positions[i].randomize(
-                        world.command_random(level),
-                        min_x,
-                        min_z,
-                        max_x,
-                        max_z,
-                    );
+                    positions[i].randomize(world.command_random(level), min_x, min_z, max_x, max_z);
                 }
                 has_collisions = true;
             }

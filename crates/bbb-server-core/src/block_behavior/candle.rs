@@ -202,7 +202,8 @@ pub(super) fn light_by_projectile(
 ) {
     let can_be_lit = bool_property(block_state_id, LIT) == Some(false)
         && (footing::is_candle_cake(block_state_id)
-            || is_candle(block_state_id) && bool_property(block_state_id, WATERLOGGED) == Some(false));
+            || is_candle(block_state_id)
+                && bool_property(block_state_id, WATERLOGGED) == Some(false));
     if can_be_lit {
         set_lit(level, pos, block_state_id, true, UPDATE_ALL_IMMEDIATE);
     }

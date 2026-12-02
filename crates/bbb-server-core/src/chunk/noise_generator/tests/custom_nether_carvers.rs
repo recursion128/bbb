@@ -259,7 +259,11 @@ fn carver_and_surface_use_world_generation_context_and_allow_zero_height() {
     let mut offset_element = element.clone();
     offset_element.id = "example:offset_nether".to_owned();
     offset_element.source_json = serde_json::to_vec(&offset_settings).unwrap().into();
-    publish_worldgen_element(generation, "minecraft:worldgen/noise_settings", offset_element);
+    publish_worldgen_element(
+        generation,
+        "minecraft:worldgen/noise_settings",
+        offset_element,
+    );
 
     // Zero-height noise settings (`NoiseSettings.java:15`) — including when
     // `min_y < dimension_min_y` (`min_y = -16, height = 0` inside `[0, 128)`) —
@@ -274,7 +278,11 @@ fn carver_and_surface_use_world_generation_context_and_allow_zero_height() {
     let mut zero_element = element;
     zero_element.id = "example:zero_height_nether".to_owned();
     zero_element.source_json = serde_json::to_vec(&zero_settings).unwrap().into();
-    publish_worldgen_element(generation, "minecraft:worldgen/noise_settings", zero_element);
+    publish_worldgen_element(
+        generation,
+        "minecraft:worldgen/noise_settings",
+        zero_element,
+    );
 
     // High cave carver whose lava_level is `below_top: 1` (Y=126 under [0, 128), vs Y=110
     // under [0, 112)) and starts at Y=111 so it carves blocks at Y=111..115 with lava only
@@ -335,7 +343,10 @@ fn carver_and_surface_use_world_generation_context_and_allow_zero_height() {
             }
         }
     }
-    assert!(saw_lava_above_110, "expected carver to fill lava above Y=110 when below_top: 1 resolves to 126");
+    assert!(
+        saw_lava_above_110,
+        "expected carver to fill lava above Y=110 when below_top: 1 resolves to 126"
+    );
 
     let mut zero_stem = noise_stem(NbtSummaryValue::string("example:zero_height_nether"));
     zero_stem.dimension_type = "minecraft:the_nether".to_owned();

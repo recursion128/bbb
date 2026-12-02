@@ -601,10 +601,9 @@ where
                         }
                     } else {
                         self.set(pos, 0);
-                        self.queues.decrease.push_back((
-                            pos,
-                            Entry::skip(to_level, false, direction.opposite()),
-                        ));
+                        self.queues
+                            .decrease
+                            .push_back((pos, Entry::skip(to_level, false, direction.opposite())));
                     }
                 }
             }

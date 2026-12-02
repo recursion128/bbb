@@ -128,13 +128,7 @@ impl ServerWorld {
             this: crate::loot_runtime::LootEntity::Facts(&victim_facts),
             origin: victim_pos,
         };
-        Some(self.apply_killer_mob_experience(
-            dimension,
-            &table,
-            killer_id,
-            value_context,
-            amount,
-        ))
+        Some(self.apply_killer_mob_experience(dimension, &table, killer_id, value_context, amount))
     }
 
     /// `LivingEntity.getExperienceReward(level, killer)` (`LivingEntity.java:581-583`).

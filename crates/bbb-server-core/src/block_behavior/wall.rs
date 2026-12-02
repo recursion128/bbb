@@ -151,11 +151,7 @@ fn contains(unit: VanillaBlockCollisionBox, x: f64, y: f64, z: f64) -> bool {
         && z <= unit.max_z
 }
 
-fn is_covered(
-    above_state: i32,
-    test: Bounds,
-    content_registry: &ContentRegistry,
-) -> Option<bool> {
+fn is_covered(above_state: i32, test: Bounds, content_registry: &ContentRegistry) -> Option<bool> {
     let Some(shape) = vanilla_block_state_static_collision_shape(above_state) else {
         return content_registry
             .block_by_state_id(above_state)

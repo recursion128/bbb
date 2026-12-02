@@ -25,13 +25,7 @@ pub fn generate_sprite_mip_levels(
     mip_level: u32,
 ) -> Result<Vec<SpriteMipLevel>> {
     if let Some((columns, sheet_mips)) = generate_sprite_sheet_mip_levels(image, mip_level)? {
-        return extract_sheet_frame_mip_levels(
-            &sheet_mips,
-            columns,
-            image.width,
-            image.height,
-            0,
-        );
+        return extract_sheet_frame_mip_levels(&sheet_mips, columns, image.width, image.height, 0);
     }
     generate_sprite_rgba_mip_levels(
         &image.id,
@@ -104,8 +98,7 @@ pub(crate) fn extract_sheet_frame_mip_levels(
         }
         let src_x = offset_x.checked_shr(level).unwrap_or(0);
         let src_y = offset_y.checked_shr(level).unwrap_or(0);
-        if src_x.saturating_add(width) > sheet.width
-            || src_y.saturating_add(height) > sheet.height
+        if src_x.saturating_add(width) > sheet.width || src_y.saturating_add(height) > sheet.height
         {
             bail!(
                 "animated sprite frame {frame_index} rect {}x{} at {},{} exceeds sheet mip {}x{}",

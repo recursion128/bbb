@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use bbb_client_clock::Instant;
 use crate::control::NetCounters;
+use bbb_client_clock::Instant;
 use bbb_client_net::NetCommand;
 use bbb_client_world::{
     BookScreenState, WorldStore, MAX_BOOK_PAGE_UTF16_UNITS, MAX_BOOK_TITLE_UTF16_UNITS,
@@ -247,7 +247,8 @@ impl BookScreen {
             return;
         }
         self.edit_title(measurer, |field, layout| {
-            let position = sign_title_clicked_position(field, layout, cursor_position, surface_size);
+            let position =
+                sign_title_clicked_position(field, layout, cursor_position, surface_size);
             field.move_cursor(position, selecting, Some(layout));
         });
     }
@@ -272,7 +273,8 @@ impl BookScreen {
             return;
         };
         self.edit_title(measurer, |field, layout| {
-            let position = sign_title_clicked_position(field, layout, cursor_position, surface_size);
+            let position =
+                sign_title_clicked_position(field, layout, cursor_position, surface_size);
             let start = field.word_position(position, -1);
             let end = field.word_position(position, 1);
             field.move_cursor(start, false, Some(layout));

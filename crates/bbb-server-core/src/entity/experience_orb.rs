@@ -246,8 +246,7 @@ pub(crate) fn unstuck_at_spawn(entity: &mut Entity, level: &LevelCtx<'_, '_>) ->
             y: entity.position().y + height * 0.5,
             z: entity.position().z,
         };
-        let Some(free_center) =
-            find_free_position(level, center, max_distance, width, height)
+        let Some(free_center) = find_free_position(level, center, max_distance, width, height)
         else {
             return false;
         };

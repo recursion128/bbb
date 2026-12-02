@@ -452,7 +452,8 @@ mod tests {
             full_cube_collision: true,
             dynamic_light_rgb: None,
         });
-        let custom_registry = Arc::new(builder.freeze_for_session().expect("valid custom registry"));
+        let custom_registry =
+            Arc::new(builder.freeze_for_session().expect("valid custom registry"));
         let custom_state_id = custom_registry
             .block_by_resource_id("example:opaque_cube")
             .unwrap()
@@ -481,6 +482,9 @@ mod tests {
             crate::BlockPos { x: 1, y: 1, z: 1 },
             false,
         ));
-        assert_eq!(world.local_player_view_blocking_state(), Some(custom_state_id));
+        assert_eq!(
+            world.local_player_view_blocking_state(),
+            Some(custom_state_id)
+        );
     }
 }

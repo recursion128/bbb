@@ -209,7 +209,10 @@ mod tests {
         std::fs::create_dir_all(assets.join("atlases")).unwrap();
         std::fs::create_dir_all(assets.join("particles")).unwrap();
         std::fs::write(
-            assets.join("textures").join("particle").join("generic_0.png"),
+            assets
+                .join("textures")
+                .join("particle")
+                .join("generic_0.png"),
             ONE_BY_ONE_PNG,
         )
         .unwrap();

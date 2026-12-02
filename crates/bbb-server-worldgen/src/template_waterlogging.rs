@@ -327,7 +327,10 @@ mod tests {
         );
         // `BarrierBlock` inherits `SimpleWaterloggedBlock.placeLiquid` (`BarrierBlock.java:25`,
         // `StructureTemplate.java:315`), so template placement waterlogs it in source water.
-        assert_eq!(property(level.get_block(barrier_pos), "waterlogged"), "true");
+        assert_eq!(
+            property(level.get_block(barrier_pos), "waterlogged"),
+            "true"
+        );
 
         for (index, block) in ["minecraft:candle", "minecraft:campfire"]
             .iter()

@@ -1506,18 +1506,21 @@ fn darkness_effect_scale_scales_gamma_reduction_and_lightmap_pulse() {
     attach_lightmap_local_player(&mut world, 42);
     assert!(world.apply_update_mob_effect(mob_effect(42, VANILLA_MOB_EFFECT_DARKNESS_ID, 260)));
 
-    let mut zero = LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(0.0);
+    let mut zero =
+        LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(0.0);
     zero.advance_for_world(10, &world);
     let zero_env = zero.environment_for_world(&world);
     assert!((zero_env.brightness_factor - 0.8).abs() < 1.0e-6);
     assert_eq!(zero_env.darkness_scale, 0.0);
 
-    let mut half = LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(0.5);
+    let mut half =
+        LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(0.5);
     half.advance_for_world(10, &world);
     let half_env = half.environment_for_world(&world);
     assert!((half_env.brightness_factor - 0.3).abs() < 1.0e-6);
 
-    let mut full = LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(1.0);
+    let mut full =
+        LightmapTickState::with_seed_and_brightness(0, 0.8).with_darkness_effect_scale(1.0);
     full.advance_for_world(10, &world);
     let full_env = full.environment_for_world(&world);
     assert_eq!(full_env.brightness_factor, 0.0);
@@ -1593,7 +1596,12 @@ fn end_sky_environment_projects_end_flash_intensity_and_orientation() {
     for clock_time in 600..1200 {
         flash.tick(clock_time);
         if flash.intensity(1.0) > 0.25 {
-            active_tick = Some((clock_time, flash.intensity(1.0), flash.x_angle(), flash.y_angle()));
+            active_tick = Some((
+                clock_time,
+                flash.intensity(1.0),
+                flash.x_angle(),
+                flash.y_angle(),
+            ));
             break;
         }
     }

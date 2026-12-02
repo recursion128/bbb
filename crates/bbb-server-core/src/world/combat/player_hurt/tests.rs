@@ -28,7 +28,15 @@ fn hurt_player(
     difficulty: Difficulty,
     rules: DamageGameRules,
 ) -> HurtOutcome {
-    hurt_player_with_hooks(target, source, false, damage, difficulty, rules, &mut NoopHooks)
+    hurt_player_with_hooks(
+        target,
+        source,
+        false,
+        damage,
+        difficulty,
+        rules,
+        &mut NoopHooks,
+    )
 }
 
 fn registry() -> &'static [DamageTypeFacts] {
@@ -437,7 +445,10 @@ fn the_four_damage_game_rules_and_the_pvp_one_refuse_their_own_sources() {
             "minecraft:drown",
             rules(|rules| rules.drowning_damage = false),
         ),
-        ("minecraft:in_fire", rules(|rules| rules.fire_damage = false)),
+        (
+            "minecraft:in_fire",
+            rules(|rules| rules.fire_damage = false),
+        ),
         (
             "minecraft:freeze",
             rules(|rules| rules.freeze_damage = false),

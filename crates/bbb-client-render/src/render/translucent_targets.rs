@@ -288,21 +288,24 @@ impl Renderer {
                 EntityMeshLane::PlayerTextureItemEntityTranslucent,
                 EntityMeshLane::PlayerTextureItemEntityTranslucentCull,
             ])
-            || [ItemModelDrawTarget::World, ItemModelDrawTarget::WorldRelative]
-                .into_iter()
-                .any(|target| {
-                    self.pack
-                        .item_model_residency
-                        .draws_for_target(target)
-                        .any(|draw| {
-                            matches!(
-                                draw.phase,
-                                ItemModelDrawPhase::Translucent
-                                    | ItemModelDrawPhase::TranslucentNoCull
-                                    | ItemModelDrawPhase::GlintTranslucent
-                            )
-                        })
-                })
+            || [
+                ItemModelDrawTarget::World,
+                ItemModelDrawTarget::WorldRelative,
+            ]
+            .into_iter()
+            .any(|target| {
+                self.pack
+                    .item_model_residency
+                    .draws_for_target(target)
+                    .any(|draw| {
+                        matches!(
+                            draw.phase,
+                            ItemModelDrawPhase::Translucent
+                                | ItemModelDrawPhase::TranslucentNoCull
+                                | ItemModelDrawPhase::GlintTranslucent
+                        )
+                    })
+            })
             || self
                 .pack
                 .item_model_residency

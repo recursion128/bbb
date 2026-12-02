@@ -328,9 +328,11 @@ impl WorldStore {
             .holder_ids_for_tag("minecraft:entity_type", tag)
             .is_some()
         {
-            return self
-                .registries()
-                .holder_is_in_tag("minecraft:entity_type", tag, entity_type_id);
+            return self.registries().holder_is_in_tag(
+                "minecraft:entity_type",
+                tag,
+                entity_type_id,
+            );
         }
         fallback(entity_type_id)
     }
@@ -421,14 +423,13 @@ impl WorldStore {
             .holder_ids_for_tag("minecraft:block", tag)
             .is_some()
         {
-            let block_id = bbb_protocol::block_state_types::vanilla_block_state_block_type_id(
-                block_state_id,
-            )
-            .or_else(|| {
-                self.content_registry()
-                    .block_by_state_id(block_state_id)
-                    .map(|(spec, _)| spec.block_id)
-            });
+            let block_id =
+                bbb_protocol::block_state_types::vanilla_block_state_block_type_id(block_state_id)
+                    .or_else(|| {
+                        self.content_registry()
+                            .block_by_state_id(block_state_id)
+                            .map(|(spec, _)| spec.block_id)
+                    });
             return block_id.is_some_and(|id| {
                 self.registries()
                     .holder_is_in_tag("minecraft:block", tag, id)

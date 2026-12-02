@@ -1294,7 +1294,9 @@ impl TerrainTextureCore {
 
     fn fluid_kind_texture_indices(&self, kind: TerrainFluidKind) -> [u32; 6] {
         let (still, flowing) = match kind {
-            TerrainFluidKind::Water => ("minecraft:block/water_still", "minecraft:block/water_flow"),
+            TerrainFluidKind::Water => {
+                ("minecraft:block/water_still", "minecraft:block/water_flow")
+            }
             TerrainFluidKind::Lava => ("minecraft:block/lava_still", "minecraft:block/lava_flow"),
         };
         let still = self.texture_index(still);

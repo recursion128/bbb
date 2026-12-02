@@ -711,7 +711,10 @@ fn frequency_reduction_methods_follow_vanilla_region_and_salt_rules() {
             salt: 1,
             exclusion_zone: None,
         };
-        let b = CommonPlacement { salt: 999_999, ..a.clone() };
+        let b = CommonPlacement {
+            salt: 999_999,
+            ..a.clone()
+        };
         for x in -8..8 {
             for z in -8..8 {
                 assert_eq!(a.passes_frequency(7, x, z), b.passes_frequency(7, x, z));

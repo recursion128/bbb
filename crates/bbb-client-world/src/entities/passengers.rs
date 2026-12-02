@@ -836,7 +836,12 @@ mod tag_tests {
         let make_world = |player_can_turn: bool| {
             let mut world = world_with_air_chunk();
             world.local_player_id = Some(1);
-            add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [0.5, 2.0, 0.5]);
+            add_entity(
+                &mut world,
+                1,
+                VANILLA_ENTITY_TYPE_PLAYER_ID,
+                [0.5, 2.0, 0.5],
+            );
             add_entity(
                 &mut world,
                 2,
@@ -908,25 +913,34 @@ mod tag_tests {
                 crate::item_profiles::test_equippable(ProtocolEquipmentSlot::Saddle),
             )]);
             for y in 1..=3 {
-                assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-                    pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 0 },
-                    block_state_id: water,
-                }));
+                assert!(
+                    world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                        pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 0 },
+                        block_state_id: water,
+                    })
+                );
             }
             world.local_player_id = Some(1);
-            add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [0.5, 1.0, 0.5]);
+            add_entity(
+                &mut world,
+                1,
+                VANILLA_ENTITY_TYPE_PLAYER_ID,
+                [0.5, 1.0, 0.5],
+            );
             add_entity(&mut world, 2, VANILLA_ENTITY_TYPE_HORSE_ID, [0.5, 1.0, 0.5]);
-            assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
-                entity_id: 2,
-                slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
-                    slot: ProtocolEquipmentSlot::Saddle,
-                    item: bbb_protocol::packets::ItemStackSummary {
-                        count: 1,
-                        item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID),
-                        ..bbb_protocol::packets::ItemStackSummary::empty()
-                    },
-                }],
-            }));
+            assert!(
+                world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+                    entity_id: 2,
+                    slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                        slot: ProtocolEquipmentSlot::Saddle,
+                        item: bbb_protocol::packets::ItemStackSummary {
+                            count: 1,
+                            item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID),
+                            ..bbb_protocol::packets::ItemStackSummary::empty()
+                        },
+                    }],
+                })
+            );
             assert!(world.apply_set_passengers(ProtocolSetPassengers {
                 vehicle_id: 2,
                 passenger_ids: vec![1],
@@ -977,17 +991,19 @@ mod tag_tests {
         add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [0.0; 3]);
         add_entity(&mut world, 2, VANILLA_ENTITY_TYPE_HORSE_ID, [0.0; 3]);
         add_entity(&mut world, 3, VANILLA_ENTITY_TYPE_PIG_ID, [0.0; 3]);
-        assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
-            entity_id: 2,
-            slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
-                slot: ProtocolEquipmentSlot::Saddle,
-                item: bbb_protocol::packets::ItemStackSummary {
-                    count: 1,
-                    item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID),
-                    ..bbb_protocol::packets::ItemStackSummary::empty()
-                },
-            }],
-        }));
+        assert!(
+            world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+                entity_id: 2,
+                slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                    slot: ProtocolEquipmentSlot::Saddle,
+                    item: bbb_protocol::packets::ItemStackSummary {
+                        count: 1,
+                        item_id: Some(bbb_protocol::item_types::VANILLA_ITEM_SADDLE_ID),
+                        ..bbb_protocol::packets::ItemStackSummary::empty()
+                    },
+                }],
+            })
+        );
         assert!(world.apply_set_passengers(ProtocolSetPassengers {
             vehicle_id: 3,
             passenger_ids: vec![2],
@@ -1024,30 +1040,39 @@ mod tag_tests {
                 )
                 .unwrap()
                 .id;
-            assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-                pos: bbb_protocol::packets::BlockPos { x, y: 1, z: 0 },
-                block_state_id: water,
-            }));
+            assert!(
+                world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                    pos: bbb_protocol::packets::BlockPos { x, y: 1, z: 0 },
+                    block_state_id: water,
+                })
+            );
         }
         world.local_player_id = Some(1);
-        add_entity(&mut world, 1, VANILLA_ENTITY_TYPE_PLAYER_ID, [1.5, 1.0, 0.5]);
+        add_entity(
+            &mut world,
+            1,
+            VANILLA_ENTITY_TYPE_PLAYER_ID,
+            [1.5, 1.0, 0.5],
+        );
         add_entity(
             &mut world,
             2,
             VANILLA_ENTITY_TYPE_HAPPY_GHAST_ID,
             [1.5, 1.0, 0.5],
         );
-        assert!(world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
-            entity_id: 2,
-            slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
-                slot: ProtocolEquipmentSlot::Body,
-                item: bbb_protocol::packets::ItemStackSummary {
-                    count: 1,
-                    item_id: Some(77),
-                    ..bbb_protocol::packets::ItemStackSummary::empty()
-                },
-            }],
-        }));
+        assert!(
+            world.apply_set_equipment(bbb_protocol::packets::SetEquipment {
+                entity_id: 2,
+                slots: vec![bbb_protocol::packets::EquipmentSlotUpdate {
+                    slot: ProtocolEquipmentSlot::Body,
+                    item: bbb_protocol::packets::ItemStackSummary {
+                        count: 1,
+                        item_id: Some(77),
+                        ..bbb_protocol::packets::ItemStackSummary::empty()
+                    },
+                }],
+            })
+        );
         assert!(world.apply_set_passengers(ProtocolSetPassengers {
             vehicle_id: 2,
             passenger_ids: vec![1],

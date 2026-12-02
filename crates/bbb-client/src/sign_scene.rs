@@ -112,21 +112,19 @@ fn bake_sign_text_face(
     // `AbstractSignRenderer.java:87-93`, `TranslatableContents.java:86-135`:
     // resolve structured sign components against the active language before
     // consuming `§` codes, splitting, and baking glyphs.
-    let lines: [Vec<WorldTextRun>; 4] =
-        if let Some(components) = side.line_components_for_filter(should_filter_text) {
-            std::array::from_fn(|index| {
-                crate::component_text::localized_world_component_runs(
-                    &components[index],
-                    item_runtime,
-                )
-            })
-        } else {
-            std::array::from_fn(|index| {
-                crate::component_text::world_text_runs(
-                    &side.lines_for_filter(should_filter_text)[index],
-                )
-            })
-        };
+    let lines: [Vec<WorldTextRun>; 4] = if let Some(components) =
+        side.line_components_for_filter(should_filter_text)
+    {
+        std::array::from_fn(|index| {
+            crate::component_text::localized_world_component_runs(&components[index], item_runtime)
+        })
+    } else {
+        std::array::from_fn(|index| {
+            crate::component_text::world_text_runs(
+                &side.lines_for_filter(should_filter_text)[index],
+            )
+        })
+    };
     // Vanilla `submitSignText`: glowing text renders full-bright
     // (`lightVal = 15728880`), otherwise the block-position light coords.
     let text_light = if side.has_glowing_text {
@@ -622,7 +620,12 @@ mod tests {
         let empty = RichTextComponent::plain("");
 
         let side = SignTextSideState {
-            lines: [raw_line.styled().to_vec(), Vec::new(), Vec::new(), Vec::new()],
+            lines: [
+                raw_line.styled().to_vec(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
             line_components: Some([raw_line, empty.clone(), empty.clone(), empty.clone()]),
             filtered_lines: Some([
                 filtered_line.styled().to_vec(),
@@ -630,12 +633,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
             ]),
-            filtered_line_components: Some([
-                filtered_line,
-                empty.clone(),
-                empty.clone(),
-                empty,
-            ]),
+            filtered_line_components: Some([filtered_line, empty.clone(), empty.clone(), empty]),
             ..SignTextSideState::default()
         };
         let glyph = |advance| bbb_client_render::HudAsciiGlyph {

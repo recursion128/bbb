@@ -285,7 +285,13 @@ impl SignalSourceReader for BorrowedChunkSignalSources<'_, '_> {
         direction: Direction,
         support_type: SupportType,
     ) -> bool {
-        SignalSourceReader::support_face(&**self.chunks.borrow(), state, pos, direction, support_type)
+        SignalSourceReader::support_face(
+            &**self.chunks.borrow(),
+            state,
+            pos,
+            direction,
+            support_type,
+        )
     }
 }
 

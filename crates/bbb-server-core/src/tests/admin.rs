@@ -394,7 +394,10 @@ fn save_and_stop_reach_the_runtime_as_lifecycle_events() {
         name: "alice".into(),
     };
     let mut wl_config = ServerWorldConfig::default();
-    wl_config.admin_lists.allowlist.insert(alice.id, alice.clone());
+    wl_config
+        .admin_lists
+        .allowlist
+        .insert(alice.id, alice.clone());
     let mut wl_world = ServerWorld::new(wl_config).unwrap();
     let bob_for_reload = bob.clone();
     wl_world.install_runtime_hooks(crate::world::WorldRuntimeHooks::new(

@@ -373,7 +373,10 @@ fn custom_solid_blocks_update_motion_blocking_heightmaps_and_non_solid_do_not() 
     // Incremental update raising and then removing a custom solid roof rescans down to stone.
     col.set_block_state(2, 10, 3, roof).unwrap();
     maps.update_after_set_with_registry(&col, 2, 10, 3, roof, &registry);
-    assert_eq!(height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3), 11);
+    assert_eq!(
+        height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3),
+        11
+    );
 
     col.set_block_state(2, 10, 3, air).unwrap();
     maps.update_after_set_with_registry(&col, 2, 10, 3, air, &registry);
@@ -381,5 +384,8 @@ fn custom_solid_blocks_update_motion_blocking_heightmaps_and_non_solid_do_not() 
 
     col.set_block_state(2, 4, 3, air).unwrap();
     maps.update_after_set_with_registry(&col, 2, 4, 3, air, &registry);
-    assert_eq!(height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3), -9);
+    assert_eq!(
+        height(&maps, VANILLA_HEIGHTMAP_MOTION_BLOCKING_ID, 2, 3),
+        -9
+    );
 }

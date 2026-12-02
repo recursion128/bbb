@@ -638,7 +638,9 @@ impl ServerWorld {
                 processed += 1;
             }
         }
-        if staging.pending_columns.is_empty() && staging.pending_entity_chunks.is_empty() && finalize
+        if staging.pending_columns.is_empty()
+            && staging.pending_entity_chunks.is_empty()
+            && finalize
         {
             let scope = if self.auto_save {
                 SaveScope::Full
@@ -1333,8 +1335,8 @@ impl ServerWorld {
             level.chunks.mark_persisted(write.chunk_x, write.chunk_z);
             level.chunks.acknowledge_full_chunk_save(chunk);
         }
-        let excluded = (!request.entity_writes.is_empty())
-            .then(|| self.player_ender_pearl_save_exclusions());
+        let excluded =
+            (!request.entity_writes.is_empty()).then(|| self.player_ender_pearl_save_exclusions());
         for write in &request.entity_writes {
             let chunk = (write.chunk_x, write.chunk_z);
             let frozen_epoch = self

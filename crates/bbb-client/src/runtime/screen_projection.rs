@@ -656,7 +656,9 @@ pub(super) fn hud_jigsaw_block_editor_screen(
         cancel: localized_gui_text(item_runtime, "gui.cancel", "Cancel"),
         controls_enabled: state.controls_enabled,
         joint_hovered: state.joint_editable && (hovered(layout.joint) || state.is_joint_focused()),
-        levels_hovered: state.dragging_levels || hovered(layout.levels) || state.is_levels_focused(),
+        levels_hovered: state.dragging_levels
+            || hovered(layout.levels)
+            || state.is_levels_focused(),
         keep_jigsaws_hovered: hovered(layout.keep_jigsaws) || state.is_keep_jigsaws_focused(),
         generate_hovered: hovered(layout.generate)
             || (state.controls_enabled && state.is_generate_focused()),
@@ -1035,8 +1037,8 @@ pub(super) fn hud_server_reconfig_screen(
     } else {
         [160.0 / 255.0, 160.0 / 255.0, 160.0 / 255.0, 1.0]
     };
-    let plain_label = |x: i32, y: i32, width: u32, text: String, tint: [f32; 4]| {
-        HudInventoryTextLabel {
+    let plain_label =
+        |x: i32, y: i32, width: u32, text: String, tint: [f32; 4]| HudInventoryTextLabel {
             component_runs: Vec::new(),
             x,
             y,
@@ -1049,8 +1051,7 @@ pub(super) fn hud_server_reconfig_screen(
             shadow: true,
             font: None,
             runs: Vec::new(),
-        }
-    };
+        };
     HudInventoryScreen {
         width: surface_size.width.max(1),
         height: surface_size.height.max(1),
@@ -1083,9 +1084,8 @@ pub(super) fn hud_server_reconfig_screen(
                 [1.0, 1.0, 1.0, 1.0],
             ),
             plain_label(
-                button_x.saturating_add(
-                    (SERVER_RECONFIG_BUTTON_WIDTH as i32 - disconnect_width) / 2,
-                ),
+                button_x
+                    .saturating_add((SERVER_RECONFIG_BUTTON_WIDTH as i32 - disconnect_width) / 2),
                 button_y.saturating_add(6),
                 SERVER_RECONFIG_BUTTON_WIDTH,
                 disconnect,

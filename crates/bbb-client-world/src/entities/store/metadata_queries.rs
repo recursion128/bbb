@@ -522,12 +522,7 @@ impl EntityStore {
         )
     }
 
-    pub(crate) fn metadata_byte(
-        &self,
-        id: i32,
-        data_id: u8,
-        default: i8,
-    ) -> Option<i8> {
+    pub(crate) fn metadata_byte(&self, id: i32, data_id: u8, default: i8) -> Option<i8> {
         let entity = self.record(id)?;
         Some(entity_data_byte(
             &entity.metadata.data_values,

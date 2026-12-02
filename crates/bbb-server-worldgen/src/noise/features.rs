@@ -417,7 +417,8 @@ impl NoiseFeaturesPlan {
                 let key = &step_plan.features[global_index];
                 let holder = &step_plan.holders[global_index];
                 let mut random = WorldgenRandom::with_seed(feature_seed);
-                let _ = place_placed_feature_with_biome_check(holder, level, &mut random, origin, key);
+                let _ =
+                    place_placed_feature_with_biome_check(holder, level, &mut random, origin, key);
             },
         )
     }

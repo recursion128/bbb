@@ -31,7 +31,8 @@ use super::{
 use crate::connection::{ClientboundPlayPacket, ConnectionId};
 
 type ExplicitSaveHook = Box<dyn FnMut(&mut ServerWorld, bool) -> bool + Send>;
-type ReloadWhitelistHook = Box<dyn FnMut(&mut ServerWorld) -> Option<BTreeMap<Uuid, NameAndId>> + Send>;
+type ReloadWhitelistHook =
+    Box<dyn FnMut(&mut ServerWorld) -> Option<BTreeMap<Uuid, NameAndId>> + Send>;
 
 /// Synchronous runtime I/O hooks installed by `bbb-server` so `/save-all`,
 /// `server.save`, and `/whitelist reload` execute inline at the exact command
@@ -75,7 +76,11 @@ impl ServerWorld {
     /// Runs an explicit operator save (`/save-all [flush]` or MCP `server.save`)
     /// synchronously through the installed runtime hook, falling back to
     /// `WorldEvent::SaveRequested` in headless unit tests without a runtime.
-    pub(crate) fn perform_explicit_save(&mut self, flush: bool, events: &mut Vec<WorldEvent>) -> bool {
+    pub(crate) fn perform_explicit_save(
+        &mut self,
+        flush: bool,
+        events: &mut Vec<WorldEvent>,
+    ) -> bool {
         if let Some(mut hooks) = self.cold.runtime_hooks.take() {
             let saved = (hooks.save)(self, flush);
             self.cold.runtime_hooks = Some(hooks);

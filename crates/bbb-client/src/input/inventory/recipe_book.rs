@@ -8,9 +8,7 @@ use crate::recipe_book_ui::{
 use bbb_client_net::NetCommand;
 use bbb_client_render::item_model::NativeItemRuntime;
 use bbb_client_world::WorldStore;
-use bbb_protocol::packets::{
-    PlaceRecipeCommand, RecipeBookChangeSettingsCommand, RecipeBookType,
-};
+use bbb_protocol::packets::{PlaceRecipeCommand, RecipeBookChangeSettingsCommand, RecipeBookType};
 use tokio::sync::mpsc;
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
@@ -326,8 +324,8 @@ pub(super) fn maybe_open_recipe_book_overlay(
         return false;
     };
     let item_tag_entries = world.registry_tags("minecraft:item").map(|tags| &tags.tags);
-    let entries = collection
-        .overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0));
+    let entries =
+        collection.overlay_entries(item_tag_entries, recipe_book_slot_select_index(world, 0.0));
     let entry_count = entries.len();
     if entry_count <= 1 {
         return false;

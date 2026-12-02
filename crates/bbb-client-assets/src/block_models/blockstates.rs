@@ -44,9 +44,9 @@ impl RawBlockstate {
             return true;
         }
         self.multipart.iter().all(|part| {
-            part.when.as_ref().is_none_or(|when| {
-                validate_multipart_condition_for_block(block_id, when, 0)
-            })
+            part.when
+                .as_ref()
+                .is_none_or(|when| validate_multipart_condition_for_block(block_id, when, 0))
         })
     }
 

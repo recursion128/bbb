@@ -74,7 +74,12 @@ impl BehaviorHooks for LongJumpMidJump {
     }
 
     // `LongJumpMidJump.stop`.
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         if tick.world().body().on_ground {
             // `body.setDeltaMovement(body.getDeltaMovement().multiply(0.1F,
             // 1.0, 0.1F))` (`:35`), whose `0.1F` each axis is scaled by.
@@ -283,7 +288,12 @@ impl LongJumpToPreferredBlock {
     }
 
     /// `LongJumpToRandomPos.tick`.
-    fn step(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn step(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if let Some(chosen) = self.chosen_jump {
             if timestamp - self.prepare_jump_start < PREPARE_JUMP_DURATION {
                 return;
@@ -516,12 +526,22 @@ impl BehaviorHooks for LongJumpToPreferredBlock {
     }
 
     // `LongJumpToRandomPos.start` over `LongJumpToPreferredBlock.start`
-    fn start(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, _timestamp: i64) {
+    fn start(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         self.begin(tick, context);
     }
 
     // `LongJumpToRandomPos.tick`.
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         self.step(tick, context, timestamp);
     }
 

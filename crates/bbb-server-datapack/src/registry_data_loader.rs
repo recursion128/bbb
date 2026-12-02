@@ -322,9 +322,7 @@ fn load_registry(
                     },
                 );
             }
-            if let Some(typed) =
-                decode_worldgen_element(spec.registry_id, json, content_registry)
-            {
+            if let Some(typed) = decode_worldgen_element(spec.registry_id, json, content_registry) {
                 match typed {
                     Ok(element) => worldgen.insert(element_id.clone(), element),
                     Err(message) => {
@@ -1001,8 +999,8 @@ mod tests {
 
     #[test]
     fn typed_worldgen_decodes_registered_mod_blocks_and_states() {
-        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
         use crate::worldgen::{BlockPredicate, BlockStateProvider, ConfiguredFeature, HolderSet};
+        use bbb_protocol::content_registry::{ContentRegistryBuilder, ModBlockRegistration};
 
         let mut builder = ContentRegistryBuilder::new();
         builder.register_block(ModBlockRegistration {

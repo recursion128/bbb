@@ -1205,16 +1205,9 @@ pub fn set_generated_block(
     if column.set_block_state(local_x, y, local_z, state).is_none() {
         return;
     }
-    update_heightmap(
-        column,
-        ocean,
-        local_x,
-        y,
-        local_z,
-        state,
-        min_y,
-        |state| block_state_blocks_motion_with_registry(state, content_registry),
-    );
+    update_heightmap(column, ocean, local_x, y, local_z, state, min_y, |state| {
+        block_state_blocks_motion_with_registry(state, content_registry)
+    });
     update_heightmap(
         column,
         surface,

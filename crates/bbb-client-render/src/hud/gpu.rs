@@ -876,7 +876,15 @@ mod tests {
         };
         assert_eq!(pixel(1, 1), [10, 20, 30, 255], "static region copied");
         assert_eq!(pixel(1, 5), [40, 50, 60, 255], "old glyph copied");
-        assert_eq!(pixel(5, 5), [70, 80, 90, 255], "intra-frame pre-resize glyph preserved");
-        assert_eq!(pixel(9, 1), [100, 110, 120, 255], "post-resize glyph written");
+        assert_eq!(
+            pixel(5, 5),
+            [70, 80, 90, 255],
+            "intra-frame pre-resize glyph preserved"
+        );
+        assert_eq!(
+            pixel(9, 1),
+            [100, 110, 120, 255],
+            "post-resize glyph written"
+        );
     }
 }

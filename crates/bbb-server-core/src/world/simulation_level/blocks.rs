@@ -960,9 +960,9 @@ impl LevelCtx<'_, '_> {
                     }
                     self.structure_entities = Some(context);
                 }
-                let container_signal = self
-                    .occupancy_bodies()
-                    .and_then(|bodies| occupancy::container_minecart_signal_by_id(bodies, entity_id));
+                let container_signal = self.occupancy_bodies().and_then(|bodies| {
+                    occupancy::container_minecart_signal_by_id(bodies, entity_id)
+                });
                 return crate::block_behavior::level::DetectorRailMinecarts {
                     command_block_success_count: None,
                     container_signal,

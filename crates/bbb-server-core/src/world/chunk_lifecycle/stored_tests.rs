@@ -793,7 +793,8 @@ fn autosave_defers_finalization_until_moved_entity_destination_read_completes() 
             .iter()
             .find(|w| (w.chunk_x, w.chunk_z) == chunk)
             .unwrap_or_else(|| panic!("missing entity write for {chunk:?}"));
-        let parsed = Java26EntityChunkData::parse(write.document.clone(), chunk.0, chunk.1).unwrap();
+        let parsed =
+            Java26EntityChunkData::parse(write.document.clone(), chunk.0, chunk.1).unwrap();
         let mut uuids: Vec<_> = parsed.entities().map(|entity| entity.uuid()).collect();
         uuids.sort();
         uuids

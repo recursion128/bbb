@@ -195,7 +195,8 @@ impl PlacementModifier {
         content_registry: &ContentRegistry,
     ) -> Result<Self> {
         let obj = Obj::of(value)?;
-        let predicate = |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
+        let predicate =
+            |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
         Ok(match obj.type_id("type")?.as_str() {
             "minecraft:block_predicate_filter" => {
                 Self::BlockPredicateFilter(obj.req("predicate", predicate)?)

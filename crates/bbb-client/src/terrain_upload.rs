@@ -2320,11 +2320,8 @@ fn publish_terrain_frustum_visibility(
                 }
             }
             Entry::Vacant(entry) => {
-                let fade = section_fade_duration_with(
-                    visible.position,
-                    camera,
-                    configured_fade_duration,
-                );
+                let fade =
+                    section_fade_duration_with(visible.position, camera, configured_fade_duration);
                 let delay_ms =
                     (fade.as_millis() as f32 * VANILLA_SECTION_CONSUMER_VISIBILITY).round() as u64;
                 entry.insert(EntitySectionVisit::VisibleAt(

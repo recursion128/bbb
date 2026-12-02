@@ -5,8 +5,7 @@ use bbb_client_render::item_model::NativeItemRuntime;
 use bbb_client_render::{
     bake_display_text_surface, CameraPose, DisplayTextSurface, ItemModelAssetIdentity,
     ItemModelAssetSource, ItemModelAtlasKind, ItemModelDrawTarget, ItemModelFoil,
-    ItemModelGeometryClass, ItemModelQuad, ItemModelResidencyFrame,
-    ITEM_MODEL_NO_OVERLAY,
+    ItemModelGeometryClass, ItemModelQuad, ItemModelResidencyFrame, ITEM_MODEL_NO_OVERLAY,
 };
 use bbb_client_world::{
     DisplayBillboardConstraints, DisplayEntityRenderContent, DisplayEntityRenderSourceState,
@@ -93,7 +92,8 @@ pub(crate) fn display_entity_item_models(
                 };
                 // `DisplayRenderer.java:216`: resolve translatable text-display
                 // components against the active language before baking glyphs.
-                let runs = crate::component_text::localized_world_component_runs(text, item_runtime);
+                let runs =
+                    crate::component_text::localized_world_component_runs(text, item_runtime);
                 models.text_surfaces.extend(bake_display_text_surface(
                     source.entity_id,
                     submit_sequence as u64,

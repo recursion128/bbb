@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use bbb_protocol::block_state_types::{
     vanilla_block_default_state_id, vanilla_block_state_block_type_id,
-    vanilla_block_state_id_by_name_and_properties,
-    vanilla_block_state_support_facts, VanillaBlockSupportDirection, VanillaBlockSupportType,
+    vanilla_block_state_id_by_name_and_properties, vanilla_block_state_support_facts,
+    VanillaBlockSupportDirection, VanillaBlockSupportType,
 };
 use bbb_protocol::block_types::{
     vanilla_block_type, vanilla_block_type_for_resource_id, VanillaCanSurviveOverride,

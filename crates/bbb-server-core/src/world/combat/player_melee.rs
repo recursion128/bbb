@@ -254,8 +254,9 @@ impl ServerWorld {
                 MeleeTarget::Session(target_id) => Some(self.levels[target_id].delta_movement()),
                 MeleeTarget::Stored(_) => None,
             };
-            let target_body =
-                item_hurt_living.then(|| self.melee_target_body(&dimension, target)).flatten();
+            let target_body = item_hurt_living
+                .then(|| self.melee_target_body(&dimension, target))
+                .flatten();
             if let (Some((_, part, _)), MeleeTarget::Stored(dragon_id)) = (dragon_part, target) {
                 if let Some(dragon) = self.level_mut_by_id(&dimension).entities.get_mut(dragon_id) {
                     crate::entity::ender_dragon::set_hit_part(dragon, Some(part));

@@ -271,8 +271,12 @@ impl Chunk {
         &self,
         registry: &bbb_protocol::content_registry::ContentRegistry,
     ) -> &FeatureHeightmaps {
-        self.heightmaps
-            .get_or_init(|| Box::new(FeatureHeightmaps::prime_with_registry(&self.column, registry)))
+        self.heightmaps.get_or_init(|| {
+            Box::new(FeatureHeightmaps::prime_with_registry(
+                &self.column,
+                registry,
+            ))
+        })
     }
 
     /// The one cell write: keeps primed heightmaps current.

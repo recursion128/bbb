@@ -259,10 +259,9 @@ fn capture_entity_node(
         .and_then(|living| living::last_hurt_by_mob_uuid(living.last_hurt_by_mob(), Some(store)));
     let live_brain_pack = match entity.data() {
         EntityData::GeneralLiving(_) => store.live_brain_pack(entity.id()).or_else(|| {
-            store.mob_ai(entity.id())?.nautilus_brain_pack(
-                crate::entity::brain_packed(entity)?,
-                entity.tick_count(),
-            )
+            store
+                .mob_ai(entity.id())?
+                .nautilus_brain_pack(crate::entity::brain_packed(entity)?, entity.tick_count())
         }),
         _ => None,
     };
@@ -348,12 +347,16 @@ impl DeferredEntityChunkWrite {
         };
         let mut records = Vec::with_capacity(self.roots.len());
         for node in self.roots {
-            let record = materialize_entity_node(node, items, content_registry).map_err(|error| {
-                bbb_server_types::save::SaveError::InvalidNbt {
-                    path: None,
-                    detail: format!("entity chunk ({},{}): {error}", self.chunk.0, self.chunk.1),
-                }
-            })?;
+            let record =
+                materialize_entity_node(node, items, content_registry).map_err(|error| {
+                    bbb_server_types::save::SaveError::InvalidNbt {
+                        path: None,
+                        detail: format!(
+                            "entity chunk ({},{}): {error}",
+                            self.chunk.0, self.chunk.1
+                        ),
+                    }
+                })?;
             records.push(record.into_raw());
         }
         Ok(bbb_server_persistence::Java26EntityChunkWrite {
@@ -1142,10 +1145,9 @@ fn entity_record(
     let live_brain_pack = match entity.data() {
         EntityData::GeneralLiving(_) => store.and_then(|store| {
             store.live_brain_pack(entity.id()).or_else(|| {
-                store.mob_ai(entity.id())?.nautilus_brain_pack(
-                    crate::entity::brain_packed(entity)?,
-                    entity.tick_count(),
-                )
+                store
+                    .mob_ai(entity.id())?
+                    .nautilus_brain_pack(crate::entity::brain_packed(entity)?, entity.tick_count())
             })
         }),
         _ => None,

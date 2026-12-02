@@ -537,9 +537,7 @@ mod tests {
 
         // Saving after fallback recovery replaces the corrupt primary without
         // overwriting the known-good backup in `level.dat_old`.
-        store
-            .save_with_source(&document(3), loaded.source)
-            .unwrap();
+        store.save_with_source(&document(3), loaded.source).unwrap();
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.source, LevelDatSource::Primary);
         assert_eq!(reloaded.document, document(3));

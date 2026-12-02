@@ -11,9 +11,9 @@ use bbb_client_assets::{
     BlockModelDisplayTransform, BlockModelDisplayTransforms, ClientItemProperties,
     ContentRegistryAssetProjection, EquipmentAssetCatalog, FreezeImmuneWearableCatalog,
     FurnaceFuelCatalog, ItemCuboidModel, ItemCuboidModelCatalog, ItemModelCatalog,
-    ItemRegistryCatalog, ItemSpecialModel, ItemTintSource,
-    JukeboxSongRegistry, LanguageCatalog, ModItemAssetProjection, PackResourceStack, PackRoots,
-    ResourceLocation, SpriteImage, TagCatalog, TerrainColorMaps, DEFAULT_LANGUAGE_CODE,
+    ItemRegistryCatalog, ItemSpecialModel, ItemTintSource, JukeboxSongRegistry, LanguageCatalog,
+    ModItemAssetProjection, PackResourceStack, PackRoots, ResourceLocation, SpriteImage,
+    TagCatalog, TerrainColorMaps, DEFAULT_LANGUAGE_CODE,
 };
 use bbb_protocol::content_registry::ContentRegistry;
 use bbb_protocol::data_component_types::{

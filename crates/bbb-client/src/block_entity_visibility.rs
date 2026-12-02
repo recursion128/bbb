@@ -697,11 +697,13 @@ mod tests {
             &world,
             &upload,
         ));
-        assert!(visibility.block_position_is_visible_without_terrain_occlusion(
-            behind_pos,
-            END_GATEWAY_VIEW_DISTANCE,
-            &world,
-            &upload,
-        ));
+        assert!(
+            visibility.block_position_is_visible_without_terrain_occlusion(
+                behind_pos,
+                END_GATEWAY_VIEW_DISTANCE,
+                &world,
+                &upload,
+            )
+        );
     }
 }

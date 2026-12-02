@@ -639,7 +639,8 @@ pub fn parse_inline_processors_nbt(
     }
     let mut remaining_nodes = MAX_INLINE_NBT_TO_JSON_NODES;
     let json = nbt_to_json(value, 0, &mut remaining_nodes).ok()?;
-    let decoded = ProcessorList::decode_direct_with_content_registry(&json, content_registry).ok()?;
+    let decoded =
+        ProcessorList::decode_direct_with_content_registry(&json, content_registry).ok()?;
     Some(ProcessorListHolder::Inline {
         list: Arc::new(decoded),
         raw_nbt: canonical_inline_processors_nbt(value.clone()),
@@ -1122,9 +1123,11 @@ mod tests {
         };
         assert_eq!(
             list.0,
-            vec![crate::worldgen::processor::StructureProcessor::BlockIgnore {
-                blocks: vec![mod_state],
-            }]
+            vec![
+                crate::worldgen::processor::StructureProcessor::BlockIgnore {
+                    blocks: vec![mod_state],
+                }
+            ]
         );
     }
 

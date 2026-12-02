@@ -87,8 +87,10 @@ impl GenerationItemPublication {
             tracing::warn!(template = normalized, path = %path.display(), "generated structure template exceeds load limit");
             return None;
         }
-        match parse_structure_template_with_content_registry(&bytes, self.resolver.content_registry())
-        {
+        match parse_structure_template_with_content_registry(
+            &bytes,
+            self.resolver.content_registry(),
+        ) {
             Ok(template) => Some(template),
             Err(error) => {
                 tracing::warn!(template = normalized, path = %path.display(), %error, "could not load generated structure template");

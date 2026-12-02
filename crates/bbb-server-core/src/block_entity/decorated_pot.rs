@@ -175,7 +175,10 @@ impl DecoratedPotBlockEntity {
         {
             return Ok(false);
         }
-        let max = self.item.max_stack_size_with_registry(registry)?.min(CONTAINER_MAX);
+        let max = self
+            .item
+            .max_stack_size_with_registry(registry)?
+            .min(CONTAINER_MAX);
         Ok(self.item.count() < max)
     }
 

@@ -385,7 +385,9 @@ fn equal_placed_feature_values_keep_each_biomes_declared_key() {
         );
 
         let mut direct_level = ExecutorLevel::new();
-        direct_level.biome_answers.insert(declared.to_string(), true);
+        direct_level
+            .biome_answers
+            .insert(declared.to_string(), true);
         plan.place_step_for_chunk_direct(42, 0, 0, -64, 0, &[biome], &mut direct_level)
             .unwrap();
         assert_eq!(

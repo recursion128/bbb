@@ -21,7 +21,8 @@ impl WorldContainerAccess<'_> {
             let item = self.get_item(hopper, slot)?;
             if item.is_empty()
                 || item.count()
-                    != item.max_stack_size_with_registry(self.world.registries.content_registry())?
+                    != item
+                        .max_stack_size_with_registry(self.world.registries.content_registry())?
             {
                 full = false;
                 break;

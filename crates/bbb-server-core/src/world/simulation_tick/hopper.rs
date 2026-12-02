@@ -147,7 +147,8 @@ impl ServerWorld {
                             break;
                         }
                         let content_registry = resolver.as_dyn().content_registry();
-                        if current.count() <= current.max_stack_size_with_registry(content_registry)?
+                        if current.count()
+                            <= current.max_stack_size_with_registry(content_registry)?
                             && current.same_item_same_effective_components(&item, &resolver)?
                         {
                             let count = item.count().min(

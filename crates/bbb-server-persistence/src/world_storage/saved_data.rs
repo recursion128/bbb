@@ -281,19 +281,18 @@ pub fn load_java_26_1_player_stat_with_limits_and_registry(
     else {
         return Ok(None);
     };
-    let counter =
-        ServerStatsCounter::parse_bytes_with_registry(&bytes, registry).map_err(|error| {
-            match error {
-                StatsParseError::DataVersion(actual) => SaveError::UnsupportedDataVersion {
-                    expected: JAVA_26_1_DATA_VERSION,
-                    actual: actual.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-                },
-                other => SaveError::InvalidNbt {
-                    path: Some(path.clone()),
-                    detail: other.to_string(),
-                },
-            }
-        })?;
+    let counter = ServerStatsCounter::parse_bytes_with_registry(&bytes, registry).map_err(
+        |error| match error {
+            StatsParseError::DataVersion(actual) => SaveError::UnsupportedDataVersion {
+                expected: JAVA_26_1_DATA_VERSION,
+                actual: actual.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            },
+            other => SaveError::InvalidNbt {
+                path: Some(path.clone()),
+                detail: other.to_string(),
+            },
+        },
+    )?;
     Ok(Some(counter))
 }
 

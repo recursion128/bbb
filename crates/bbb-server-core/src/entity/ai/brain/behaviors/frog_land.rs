@@ -44,7 +44,11 @@ impl TryFindLand {
     ///
     /// `None` is a cell this world cannot answer, which refuses the whole
     /// trigger rather than walking the body at a position judged from a guess.
-    fn find_land(&self, tick: &BrainTick<'_, '_, '_>, body_pos: BlockPos) -> Option<Option<BlockPos>> {
+    fn find_land(
+        &self,
+        tick: &BrainTick<'_, '_, '_>,
+        body_pos: BlockPos,
+    ) -> Option<Option<BlockPos>> {
         for pos in within_manhattan(body_pos, self.range, self.range, self.range) {
             // `pos.getX() != bodyBlockPos.getX() || pos.getZ() !=
             // bodyBlockPos.getZ()` (`:39`), which every cell of the body's own

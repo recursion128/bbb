@@ -1156,7 +1156,8 @@ fn coral_feature_places_wall_coral_tag_member_without_facing_or_waterlogged() {
             if registry_id == "minecraft:block" && tag_id == "minecraft:wall_corals" {
                 return element_id == "minecraft:glowstone";
             }
-            self.inner.registry_tag_contains(registry_id, tag_id, element_id)
+            self.inner
+                .registry_tag_contains(registry_id, tag_id, element_id)
         }
         fn registry_tag_members(&self, registry_id: &str, tag_id: &str) -> Vec<&str> {
             if registry_id == "minecraft:block" && tag_id == "minecraft:wall_corals" {
@@ -1229,7 +1230,8 @@ fn block_fluid_is_water_reads_live_fluid_water_tag() {
                     false
                 };
             }
-            self.inner.registry_tag_contains(registry_id, tag_id, element_id)
+            self.inner
+                .registry_tag_contains(registry_id, tag_id, element_id)
         }
     }
 
@@ -1242,13 +1244,23 @@ fn block_fluid_is_water_reads_live_fluid_water_tag() {
         inner: RecordingLevel::admitting(),
         lava_is_water: false,
     };
-    assert!(!crate::place_terrain::block_fluid_is_water(&empty_tag, water));
-    assert!(!crate::place_terrain::block_fluid_is_water(&empty_tag, lava));
+    assert!(!crate::place_terrain::block_fluid_is_water(
+        &empty_tag, water
+    ));
+    assert!(!crate::place_terrain::block_fluid_is_water(
+        &empty_tag, lava
+    ));
 
     let lava_as_water = CustomFluidTagLevel {
         inner: RecordingLevel::admitting(),
         lava_is_water: true,
     };
-    assert!(!crate::place_terrain::block_fluid_is_water(&lava_as_water, water));
-    assert!(crate::place_terrain::block_fluid_is_water(&lava_as_water, lava));
+    assert!(!crate::place_terrain::block_fluid_is_water(
+        &lava_as_water,
+        water
+    ));
+    assert!(crate::place_terrain::block_fluid_is_water(
+        &lava_as_water,
+        lava
+    ));
 }

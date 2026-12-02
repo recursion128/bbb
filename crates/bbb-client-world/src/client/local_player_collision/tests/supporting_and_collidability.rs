@@ -714,15 +714,17 @@ fn living_pushability_uses_live_climbable_and_glide_through_tags() {
 
     // During fall-flying, `#minecraft:can_glide_through` overrides `#minecraft:climbable`.
     let accessors = vanilla_entity_metadata_entity_accessors().unwrap();
-    assert!(world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
-        id: cow_id,
-        values: vec![bbb_protocol::packets::EntityDataValue {
-            data_id: accessors.shared_flags_data_id,
-            serializer_id:
-                bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
-            value: bbb_protocol::packets::EntityDataValueKind::Byte(accessors.fall_flying_mask),
-        }],
-    }));
+    assert!(
+        world.apply_set_entity_data(bbb_protocol::packets::SetEntityData {
+            id: cow_id,
+            values: vec![bbb_protocol::packets::EntityDataValue {
+                data_id: accessors.shared_flags_data_id,
+                serializer_id:
+                    bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                value: bbb_protocol::packets::EntityDataValueKind::Byte(accessors.fall_flying_mask),
+            }],
+        })
+    );
     world.apply_update_tags(bbb_protocol::packets::UpdateTags {
         registries: vec![bbb_protocol::packets::RegistryTags {
             registry: "minecraft:block".to_string(),

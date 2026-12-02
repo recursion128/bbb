@@ -124,7 +124,9 @@ impl SpriteAnimationSchedule {
 
     pub fn cursor_at_tick(&self, tick: u64) -> SpriteAnimationCursor {
         let remaining = tick % self.total_duration();
-        let frame_pos = self.cumulative_ends.partition_point(|&end| end <= remaining);
+        let frame_pos = self
+            .cumulative_ends
+            .partition_point(|&end| end <= remaining);
         let start = frame_pos
             .checked_sub(1)
             .map_or(0, |prev| self.cumulative_ends[prev]);

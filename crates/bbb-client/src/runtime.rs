@@ -191,13 +191,13 @@ use hud_overlays::{
     DEBUG_GAME_MODE_SWITCHER_KEY_MAPPING, DEBUG_GAME_MODE_SWITCHER_MODES,
 };
 mod stats_screen;
+pub(crate) use stats_screen::StatsScreenModel;
 #[cfg(test)]
 use stats_screen::{
     format_vanilla_stat_value, hud_stats_screen, stats_screen_first_data_row,
     stats_screen_first_data_row_offset, stats_screen_projected_row_count,
     stats_screen_scroller_height, stats_screen_viewport_height,
 };
-pub(crate) use stats_screen::StatsScreenModel;
 use stats_screen::{hud_stats_screen_cached, stats_screen_narration_frame};
 mod screen_narration;
 #[cfg(test)]
@@ -379,7 +379,6 @@ mod weather;
 #[cfg(test)]
 pub(crate) use weather::clear_color_for_day_time;
 use weather::terrain_camera_position;
-pub(crate) use weather::{client_moon_phase_index, CameraEnvironmentColors};
 use weather::{
     apply_atmospheric_rain_fog_distance, apply_fog_brightening, apply_weather_cloud_color_layers,
     apply_weather_sky_color_layers, apply_weather_star_brightness_layers,
@@ -387,12 +386,12 @@ use weather::{
     atmospheric_fog_distance_for_dimension, atmospheric_rain_fog_target_multiplier,
     atmospheric_sky_fog_end, camera_environment_colors_from_cached_sample,
     clear_color_for_atmospheric_environment, clear_color_from_argb, clear_color_to_argb,
-    clear_color_with_sky_flash, dimension_fog_color_for_kind,
-    dimension_sky_color_for_kind, overworld_moon_angle, overworld_moon_phase, overworld_star_angle,
-    overworld_sun_angle, rain_weather_column, rgb_u8_to_argb,
-    sampled_camera_fog_and_sky_attributes_at_camera, sampled_full_environment_attributes_at_camera,
-    snow_weather_column, weather_motion_blocking_height, weather_precipitation_at,
-    world_can_have_weather, AtmosphericClearColorInputs, CameraFogType, WeatherPrecipitation,
+    clear_color_with_sky_flash, dimension_fog_color_for_kind, dimension_sky_color_for_kind,
+    overworld_moon_angle, overworld_moon_phase, overworld_star_angle, overworld_sun_angle,
+    rain_weather_column, rgb_u8_to_argb, sampled_camera_fog_and_sky_attributes_at_camera,
+    sampled_full_environment_attributes_at_camera, snow_weather_column,
+    weather_motion_blocking_height, weather_precipitation_at, world_can_have_weather,
+    AtmosphericClearColorInputs, CameraFogType, WeatherPrecipitation,
     VANILLA_DEFAULT_CLOUD_FOG_END_DISTANCE, VANILLA_DEFAULT_WATER_FOG_COLOR,
     VANILLA_DEFAULT_WATER_FOG_END_DISTANCE, VANILLA_DEFAULT_WATER_FOG_START_DISTANCE,
     VANILLA_LAVA_FOG_COLOR, VANILLA_NETHER_FOG_END_DISTANCE, VANILLA_NETHER_FOG_START_DISTANCE,
@@ -410,6 +409,7 @@ use weather::{
     VANILLA_END_FOG_COLOR, VANILLA_OVERWORLD_FOG_COLOR, VANILLA_OVERWORLD_SKY_COLOR,
     VANILLA_WEATHER_RENDER_RADIUS,
 };
+pub(crate) use weather::{client_moon_phase_index, CameraEnvironmentColors};
 mod frame_counters;
 pub(crate) use frame_counters::{control_renderer_counters, project_dynamic_texture_counters};
 

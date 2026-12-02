@@ -1,11 +1,8 @@
 //! `/setblock`, `/fill` and `/clone`: the block, predicate and box helpers they share.
 
 use bbb_protocol::{
-    block_state_types::vanilla_block_state_identity,
-    component_literal_nbt,
-    content_registry::ContentRegistry,
-    packets::BlockPos,
-    NbtSummaryValue,
+    block_state_types::vanilla_block_state_identity, component_literal_nbt,
+    content_registry::ContentRegistry, packets::BlockPos, NbtSummaryValue,
 };
 
 use bbb_registry_codec::PersistentItemStackHolderResolver;

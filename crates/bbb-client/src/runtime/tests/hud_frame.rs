@@ -132,7 +132,9 @@ fn disconnected_screen_localizes_translatable_reason_placeholders() {
         .collect();
     assert_eq!(rendered, "Kicked: Maintenance");
     let narration = disconnected_screen_narration_frame(&input, None).unwrap();
-    assert!(narration.all_text_for_test().contains("Kicked: Maintenance"));
+    assert!(narration
+        .all_text_for_test()
+        .contains("Kicked: Maintenance"));
 }
 
 #[test]

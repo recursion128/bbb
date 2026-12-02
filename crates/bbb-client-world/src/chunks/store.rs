@@ -510,8 +510,8 @@ impl WorldStore {
         }
         let type_id = match self.block_entity_type_id_at(pos) {
             Some(
-                id @ (VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID
-                | VANILLA_BLOCK_ENTITY_TYPE_HANGING_SIGN_ID),
+                id
+                @ (VANILLA_BLOCK_ENTITY_TYPE_SIGN_ID | VANILLA_BLOCK_ENTITY_TYPE_HANGING_SIGN_ID),
             ) => id,
             _ => {
                 let Some((_, form)) = self
@@ -571,9 +571,8 @@ impl WorldStore {
         if let Some(filtered_components) = &mut side.filtered_line_components {
             filtered_components[line_index] = bbb_protocol::RichTextComponent::plain(text);
         }
-        let updated = existing.with_payload(crate::BlockEntityPayload::SignText(Box::new(
-            sign_text,
-        )));
+        let updated =
+            existing.with_payload(crate::BlockEntityPayload::SignText(Box::new(sign_text)));
         self.chunks
             .replace_block_entity_in_place(chunk_pos, record_index, updated);
         self.advance_block_entity_render_revision();
@@ -830,7 +829,9 @@ impl WorldStore {
     pub fn sample_block_collision_shape_is_full_block(&self, pos: BlockPos) -> Option<bool> {
         let probe = self.block_view(pos)?;
         if probe.block_name.is_some() {
-            Some(crate::client::block_collision_shape_is_full_block(&probe, pos))
+            Some(crate::client::block_collision_shape_is_full_block(
+                &probe, pos,
+            ))
         } else {
             self.content_registry
                 .0
@@ -1822,7 +1823,8 @@ fn changed_state_keeps_block_entity(
                 registries.holder_is_in_tag("minecraft:block", tag, old_holder_id)
             })
     } else {
-        vanilla_block_type_for_resource_id(old_block_name).is_some_and(|block| stock_match(block.id))
+        vanilla_block_type_for_resource_id(old_block_name)
+            .is_some_and(|block| stock_match(block.id))
     }
 }
 

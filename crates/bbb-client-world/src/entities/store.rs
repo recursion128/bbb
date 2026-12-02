@@ -736,8 +736,7 @@ impl EntityStore {
 
     #[cfg(test)]
     pub(crate) fn protocol_id_by_uuid_ptr_eq(&self, other: &Self) -> bool {
-        self.protocol_id_by_uuid
-            .ptr_eq(&other.protocol_id_by_uuid)
+        self.protocol_id_by_uuid.ptr_eq(&other.protocol_id_by_uuid)
     }
 
     #[cfg(test)]

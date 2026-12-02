@@ -187,23 +187,24 @@ fn mod_default_block_updates_ocean_floor_heightmaps_and_compiles_carver_replacea
     assert_eq!(primed_world_surface_wg[0], 64);
 
     let program = Arc::new(program);
-    let store = super::super::features::tests::with_feature_region(&program, [0, 0], |region, _| {
-        use bbb_server_worldgen::WorldGenLevel;
-        // Untouched custom-block columns must already report `64` across every
-        // heightmap kind before any write runs during FEATURES.
-        assert_eq!(region.get_ocean_floor_wg_height(0, 0), 64);
-        assert_eq!(region.get_world_surface_wg_height(0, 0), 64);
-        assert_eq!(region.get_ocean_floor_height(0, 0), 64);
-        assert_eq!(region.get_world_surface_height(0, 0), 64);
-        assert_eq!(region.get_motion_blocking_height(0, 0), 64);
-        assert_eq!(region.get_motion_blocking_no_leaves_height(0, 0), 64);
-        assert!(region.set_block(BlockPos { x: 0, y: 70, z: 0 }, mod_state, 2));
-        assert_eq!(region.get_ocean_floor_height(0, 0), 71);
-        assert_eq!(region.get_world_surface_height(0, 0), 71);
-        assert_eq!(region.get_motion_blocking_height(0, 0), 71);
-        assert_eq!(region.get_motion_blocking_no_leaves_height(0, 0), 71);
-        Ok(())
-    });
+    let store =
+        super::super::features::tests::with_feature_region(&program, [0, 0], |region, _| {
+            use bbb_server_worldgen::WorldGenLevel;
+            // Untouched custom-block columns must already report `64` across every
+            // heightmap kind before any write runs during FEATURES.
+            assert_eq!(region.get_ocean_floor_wg_height(0, 0), 64);
+            assert_eq!(region.get_world_surface_wg_height(0, 0), 64);
+            assert_eq!(region.get_ocean_floor_height(0, 0), 64);
+            assert_eq!(region.get_world_surface_height(0, 0), 64);
+            assert_eq!(region.get_motion_blocking_height(0, 0), 64);
+            assert_eq!(region.get_motion_blocking_no_leaves_height(0, 0), 64);
+            assert!(region.set_block(BlockPos { x: 0, y: 70, z: 0 }, mod_state, 2));
+            assert_eq!(region.get_ocean_floor_height(0, 0), 71);
+            assert_eq!(region.get_world_surface_height(0, 0), 71);
+            assert_eq!(region.get_motion_blocking_height(0, 0), 71);
+            assert_eq!(region.get_motion_blocking_no_leaves_height(0, 0), 71);
+            Ok(())
+        });
     // Cached chunk heightmaps (used for clientbound packets) stay consistent
     // for both untouched and written custom-block columns.
     let cached = store
@@ -268,7 +269,11 @@ fn non_divisible_noise_height_uses_floor_division_and_leaves_top_remainder_untou
     let mut offset_custom = element;
     offset_custom.id = "example:offset_cell_height_12".to_string();
     offset_custom.source_json = serde_json::to_vec(&offset_settings).unwrap().into();
-    publish_worldgen_element(generation, "minecraft:worldgen/noise_settings", offset_custom);
+    publish_worldgen_element(
+        generation,
+        "minecraft:worldgen/noise_settings",
+        offset_custom,
+    );
 
     let startup = Arc::new(startup);
     let mut stem = overworld_noise_stem();

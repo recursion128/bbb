@@ -321,7 +321,13 @@ mod tests {
             ConfiguredCarver::decode_with_content_registry(&json, &content_registry).unwrap(),
         );
         let tags = TagLoadReport::default();
-        assert!(compile_carver(Arc::clone(&config), &tags, ContentRegistry::vanilla(), "test").is_err());
+        assert!(compile_carver(
+            Arc::clone(&config),
+            &tags,
+            ContentRegistry::vanilla(),
+            "test"
+        )
+        .is_err());
         let compiled = compile_carver(config, &tags, &content_registry, "test").unwrap();
         assert!(compiled.replaceable.contains(&mod_block_id));
     }

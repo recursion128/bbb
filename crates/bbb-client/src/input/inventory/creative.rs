@@ -28,8 +28,8 @@ use winit::{
 
 use super::super::{
     commands::{
-        hotbar_slot_for_key, hotbar_slot_for_mouse, queue_set_creative_mode_slot_commands_atomically,
-        QueueCreativeModeSlotBatchError,
+        hotbar_slot_for_key, hotbar_slot_for_mouse,
+        queue_set_creative_mode_slot_commands_atomically, QueueCreativeModeSlotBatchError,
     },
     text_field::{BoundedTextField, TextField, TextFieldModifiers},
     DebugClipboard,
@@ -423,8 +423,11 @@ impl CreativeInventoryInputState {
             } else {
                 hotbar_slot_for_mouse(bindings, button).map(|slot| slot as i8)
             };
-            if let (Some(swap_button_num), Some(selected), Some(CreativeInventoryHover::Slot(slot))) =
-                (swap_button_num, self.selected_tab(snapshot), self.hovered)
+            if let (
+                Some(swap_button_num),
+                Some(selected),
+                Some(CreativeInventoryHover::Slot(slot)),
+            ) = (swap_button_num, self.selected_tab(snapshot), self.hovered)
             {
                 if item_stack_is_empty(&world.inventory().cursor_item) {
                     if let Some(action) = self.action_for_slot(

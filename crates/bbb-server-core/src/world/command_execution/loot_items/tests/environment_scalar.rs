@@ -382,10 +382,7 @@ fn scalar_config() -> crate::world::ServerWorldConfig {
                     }
                     for (key, argument) in [
                         ("sky_color", if desert { "#203040" } else { "#102030" }),
-                        (
-                            "cloud_color",
-                            if desert { "#203040" } else { "#102030" },
-                        ),
+                        ("cloud_color", if desert { "#203040" } else { "#102030" }),
                         (
                             "water_fog_color",
                             if desert { "#203040" } else { "#010203" },

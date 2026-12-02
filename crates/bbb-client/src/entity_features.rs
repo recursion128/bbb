@@ -48,12 +48,12 @@ pub(crate) fn entity_shadow_surfaces(
     if sources.is_empty() || instances.is_empty() {
         return Vec::new();
     }
-    let mut first_instance_by_id = bbb_client_world::FxHashMap::with_capacity_and_hasher(
-        instances.len(),
-        Default::default(),
-    );
+    let mut first_instance_by_id =
+        bbb_client_world::FxHashMap::with_capacity_and_hasher(instances.len(), Default::default());
     for (index, instance) in instances.iter().enumerate() {
-        first_instance_by_id.entry(instance.entity_id).or_insert(index);
+        first_instance_by_id
+            .entry(instance.entity_id)
+            .or_insert(index);
     }
     sources
         .iter()

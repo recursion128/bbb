@@ -623,9 +623,7 @@ pub(super) fn stored_skin_parts(options: &ClientOptions) -> u8 {
     ];
     let mut mask = 0_u8;
     for (bit, key) in MODEL_PARTS {
-        let enabled = options
-            .dynamic_raw(key)
-            .is_none_or(|raw| raw == "true");
+        let enabled = options.dynamic_raw(key).is_none_or(|raw| raw == "true");
         if enabled {
             mask |= 1 << bit;
         }
@@ -792,7 +790,9 @@ pub(super) fn parse_client_sprint_window(value: &str) -> std::result::Result<u8,
     if ticks <= 10 {
         Ok(ticks)
     } else {
-        Err(format!("sprint window must be between 0 and 10, got {ticks}"))
+        Err(format!(
+            "sprint window must be between 0 and 10, got {ticks}"
+        ))
     }
 }
 

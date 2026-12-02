@@ -8,8 +8,8 @@ use bbb_server_types::geometry::{clip::clip_with, Aabb, Vec3Ops};
 use bbb_server_types::item_stack::RuntimeItemStack;
 
 use super::{set_animation_state, AnimationState};
-use crate::entity::ai::{MemoryGlobalPos, MemoryModuleType, MemoryValue, PackedMemory};
 use crate::entity::ai::mob::navigation::MobPathingSnapshot;
+use crate::entity::ai::{MemoryGlobalPos, MemoryModuleType, MemoryValue, PackedMemory};
 use crate::entity::store::PendingEntitySound;
 use crate::entity::{Entity, EntityData, EntityStore};
 use crate::world::simulation_level::container_access::BlockContainer;
@@ -316,10 +316,8 @@ impl TransportRuntime {
             visited.retain(|prior| {
                 !(prior.dimension == dimension && container.positions().contains(&prior.pos))
             });
-            let mut unreachable = read_transport_memory(
-                entity,
-                MemoryModuleType::UnreachableTransportBlockPositions,
-            );
+            let mut unreachable =
+                read_transport_memory(entity, MemoryModuleType::UnreachableTransportBlockPositions);
             for &at in container.positions() {
                 if !unreachable
                     .iter()

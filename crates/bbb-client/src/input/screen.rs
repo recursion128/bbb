@@ -56,9 +56,7 @@ impl ServerReconfigScreenState {
 
 /// Centered title + Disconnect button coordinates matching
 /// `ServerReconfigScreen.init` / `repositionElements` (`ServerReconfigScreen.java:31-45`).
-pub(crate) fn server_reconfig_layout(
-    surface_size: PhysicalSize<u32>,
-) -> (i32, i32, i32, i32) {
+pub(crate) fn server_reconfig_layout(surface_size: PhysicalSize<u32>) -> (i32, i32, i32, i32) {
     let width = i32::try_from(surface_size.width).unwrap_or(i32::MAX);
     let height = i32::try_from(surface_size.height).unwrap_or(i32::MAX);
     // Vertical LinearLayout with padding(10): StringWidget (9 + 20) + Button (20 + 20) = 69.

@@ -249,7 +249,9 @@ fn load_celestial_images(roots: &PackRoots) -> Result<Vec<CelestialTextureImage>
         .get_resource_stack(&definition)
         .is_empty()
     {
-        anyhow::bail!("missing celestials atlas definition minecraft:{CELESTIALS_ATLAS_DEFINITION}");
+        anyhow::bail!(
+            "missing celestials atlas definition minecraft:{CELESTIALS_ATLAS_DEFINITION}"
+        );
     }
     let mut sprites: HashMap<String, SpriteImage> = roots
         .load_atlas_texture_images(CELESTIALS_ATLAS_NAME)?

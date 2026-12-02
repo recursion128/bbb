@@ -196,11 +196,9 @@ pub(super) fn maybe_click_anvil_rename(
     if let Some(text_x) = text_x {
         let glyphs = container.text_glyphs.clone();
         if double_click {
-            container.anvil_rename.select_word_at(
-                text_x,
-                ANVIL_RENAME_BOX_WIDTH,
-                glyphs.glyphs(),
-            );
+            container
+                .anvil_rename
+                .select_word_at(text_x, ANVIL_RENAME_BOX_WIDTH, glyphs.glyphs());
             container.anvil_rename_dragging = false;
         } else {
             container.anvil_rename.click(

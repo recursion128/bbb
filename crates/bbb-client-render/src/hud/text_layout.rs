@@ -10,14 +10,14 @@ pub(super) use chat_geometry::{
 };
 pub use chat_geometry::{HudChatAppendedLines, HudChatOptions, HudChatScroll, HudChatScrollPage};
 mod formatted;
-pub(super) use formatted::{
-    hud_wrap_formatted_component_runs_with_interactions,
-    hud_wrap_formatted_component_runs_with_interactions_and_chat_colors,
-};
 pub use formatted::{
     hud_formatted_utf16_line_ranges, hud_formatted_utf16_width,
     hud_resolve_formatted_component_text, hud_resolve_formatted_utf16_text,
     hud_resolve_formatted_utf16_text_with_style, hud_wrap_formatted_component_text,
+};
+pub(super) use formatted::{
+    hud_wrap_formatted_component_runs_with_interactions,
+    hud_wrap_formatted_component_runs_with_interactions_and_chat_colors,
 };
 
 /// Test projection of [`hud_wrap_chat_runs`] over the raw runs: the line-range

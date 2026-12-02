@@ -1678,9 +1678,7 @@ fn container_and_beacon_locks_evaluate_partial_component_predicates() {
     use bbb_protocol::data_component_types::{
         VANILLA_DATA_COMPONENT_CUSTOM_DATA_TYPE_ID, VANILLA_DATA_COMPONENT_DAMAGE_TYPE_ID,
     };
-    use bbb_protocol::item_types::{
-        VANILLA_ITEM_IRON_PICKAXE_ID, VANILLA_ITEM_TRIPWIRE_HOOK_ID,
-    };
+    use bbb_protocol::item_types::{VANILLA_ITEM_IRON_PICKAXE_ID, VANILLA_ITEM_TRIPWIRE_HOOK_ID};
     use bbb_protocol::packets::{DataComponentPatchSummary, ItemStackSummary};
 
     let damage_lock = NbtSummaryValue::Compound(vec![entry(

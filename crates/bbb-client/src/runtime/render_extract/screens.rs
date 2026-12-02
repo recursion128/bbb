@@ -717,7 +717,9 @@ mod command_confirmation_tests {
                             value: bbb_protocol::NbtSummaryValue::Compound(vec![
                                 bbb_protocol::NbtSummaryEntry {
                                     name: "action".into(),
-                                    value: bbb_protocol::NbtSummaryValue::String("show_text".into()),
+                                    value: bbb_protocol::NbtSummaryValue::String(
+                                        "show_text".into(),
+                                    ),
                                 },
                                 bbb_protocol::NbtSummaryEntry {
                                     name: "value".into(),
@@ -737,14 +739,10 @@ mod command_confirmation_tests {
                 .expect("cause component"),
         });
         input.apply_screen_requests(&mut world, &mut counters, &None);
-        let HudDeathScreen::Main(main) = hud_death_screen_with_context(
-            &input,
-            Some(&world),
-            None,
-            Some((160, 86)),
-            false,
-        )
-        .expect("death screen HUD") else {
+        let HudDeathScreen::Main(main) =
+            hud_death_screen_with_context(&input, Some(&world), None, Some((160, 86)), false)
+                .expect("death screen HUD")
+        else {
             panic!("expected main death screen");
         };
         assert_eq!(main.cursor_position, Some((160, 86)));

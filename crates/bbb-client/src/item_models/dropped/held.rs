@@ -488,7 +488,10 @@ fn player_held_hand_fishing_rod_cast(
     stack: &ItemStackSummary,
 ) -> bool {
     if !matches!(instance.kind, EntityModelKind::Player { .. })
-        || env.world.player_fishing_bobber_id(instance.entity_id).is_none()
+        || env
+            .world
+            .player_fishing_bobber_id(instance.entity_id)
+            .is_none()
         || !held_stack_is_vanilla_item_type(
             env.item_runtime,
             stack,
@@ -497,13 +500,16 @@ fn player_held_hand_fishing_rod_cast(
     {
         return false;
     }
-    let main_hand_holds_rod = env.world.held_item(instance.entity_id, false).is_some_and(|s| {
-        held_stack_is_vanilla_item_type(
-            env.item_runtime,
-            s,
-            item_types::VANILLA_ITEM_FISHING_ROD_ID,
-        )
-    });
+    let main_hand_holds_rod = env
+        .world
+        .held_item(instance.entity_id, false)
+        .is_some_and(|s| {
+            held_stack_is_vanilla_item_type(
+                env.item_runtime,
+                s,
+                item_types::VANILLA_ITEM_FISHING_ROD_ID,
+            )
+        });
     if main_hand_holds_rod {
         !off_hand
     } else {

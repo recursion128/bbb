@@ -1069,11 +1069,7 @@ impl ServerWorld {
         }
         let mut encoded = Vec::new();
         for &(chunk_x, chunk_z) in resend {
-            let Some(column) = self
-                .level_by_id(&level_id)
-                .chunks
-                .column(chunk_x, chunk_z)
-            else {
+            let Some(column) = self.level_by_id(&level_id).chunks.column(chunk_x, chunk_z) else {
                 continue;
             };
             encoded.push((

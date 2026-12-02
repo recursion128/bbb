@@ -454,7 +454,9 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
         .iter()
         .copied()
         .map(|slot_layout| {
-            let inv_slot = world.inventory().container_slot(container, slot_layout.slot_id);
+            let inv_slot = world
+                .inventory()
+                .container_slot(container, slot_layout.slot_id);
             let item = inv_slot.map(|slot| slot.item.clone());
             if item.as_ref().is_some_and(item_needs_dynamic_world_context) {
                 needs_dynamic_world_context = true;
@@ -476,8 +478,13 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
         let pose = world.local_player_pose();
         DynamicItemWorldContext {
             day_time,
-            player_position_bits: pose
-                .map(|p| [p.position.x.to_bits(), p.position.y.to_bits(), p.position.z.to_bits()]),
+            player_position_bits: pose.map(|p| {
+                [
+                    p.position.x.to_bits(),
+                    p.position.y.to_bits(),
+                    p.position.z.to_bits(),
+                ]
+            }),
             player_y_rot_bits: pose.map(|p| p.y_rot.to_bits()),
         }
     });
@@ -534,7 +541,8 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
                 .iter()
                 .copied()
                 .map(|layout| {
-                    let inventory_slot = world.inventory().container_slot(container, layout.slot_id);
+                    let inventory_slot =
+                        world.inventory().container_slot(container, layout.slot_id);
                     let owner_team_color_rgb =
                         if inventory_screen_slot_uses_fake_item(background, layout.slot_id) {
                             None
@@ -548,47 +556,47 @@ pub(super) fn hud_inventory_screen_for_surface_cached(
                         local_state.quick_craft_button_num,
                         &local_state.quick_craft_slots,
                     );
-                    let (projection, capped_count) =
-                        if let Some((preview_item, capped)) = &quick_craft_preview {
-                            quick_craft_fill_layers.push(HudInventoryFillLayer {
-                                x: layout.x,
-                                y: layout.y,
-                                width: 16,
-                                height: 16,
-                                tint: QUICK_CRAFT_SLOT_FILL_COLOR,
-                                stage: HudInventoryFillStage::BeforeGhostItem,
-                            });
-                            let projection = item_models.project(
-                                preview_item,
+                    let (projection, capped_count) = if let Some((preview_item, capped)) =
+                        &quick_craft_preview
+                    {
+                        quick_craft_fill_layers.push(HudInventoryFillLayer {
+                            x: layout.x,
+                            y: layout.y,
+                            width: 16,
+                            height: 16,
+                            tint: QUICK_CRAFT_SLOT_FILL_COLOR,
+                            stage: HudInventoryFillStage::BeforeGhostItem,
+                        });
+                        let projection = item_models.project(
+                            preview_item,
+                            HudItemSlotState {
+                                selected_item: selected_hotbar_slot_id == Some(layout.slot_id),
+                                shift_down: local_state.shift_down,
+                                keybind: local_state.keybind_context,
+                                ..HudItemSlotState::default()
+                            },
+                            owner_team_color_rgb,
+                        );
+                        (projection, (*capped).then_some(preview_item.count))
+                    } else {
+                        let projection = inventory_slot.and_then(|slot| {
+                            item_models.project(
+                                slot.item,
                                 HudItemSlotState {
+                                    bundle_selected_item_index: (slot
+                                        .local_selected_bundle_item_index
+                                        >= 0)
+                                        .then_some(slot.local_selected_bundle_item_index),
                                     selected_item: selected_hotbar_slot_id == Some(layout.slot_id),
                                     shift_down: local_state.shift_down,
                                     keybind: local_state.keybind_context,
                                     ..HudItemSlotState::default()
                                 },
                                 owner_team_color_rgb,
-                            );
-                            (projection, (*capped).then_some(preview_item.count))
-                        } else {
-                            let projection = inventory_slot.and_then(|slot| {
-                                item_models.project(
-                                    slot.item,
-                                    HudItemSlotState {
-                                        bundle_selected_item_index: (slot
-                                            .local_selected_bundle_item_index
-                                            >= 0)
-                                            .then_some(slot.local_selected_bundle_item_index),
-                                        selected_item: selected_hotbar_slot_id
-                                            == Some(layout.slot_id),
-                                        shift_down: local_state.shift_down,
-                                        keybind: local_state.keybind_context,
-                                        ..HudItemSlotState::default()
-                                    },
-                                    owner_team_color_rgb,
-                                )
-                            });
-                            (projection, None)
-                        };
+                            )
+                        });
+                        (projection, None)
+                    };
                     let mut icon = projection
                         .as_ref()
                         .and_then(|projection| projection.icon(partial_tick));
@@ -1447,11 +1455,10 @@ mod tests {
     #[test]
     fn inventory_slot_cache_reuses_slots_across_hover_and_cooldown_updates() {
         let mut world = WorldStore::new();
-        let pearl_id = bbb_protocol::item_types::vanilla_item_type_for_resource_id(
-            "minecraft:ender_pearl",
-        )
-        .unwrap()
-        .id;
+        let pearl_id =
+            bbb_protocol::item_types::vanilla_item_type_for_resource_id("minecraft:ender_pearl")
+                .unwrap()
+                .id;
         world.apply_open_screen(OpenScreen {
             container_id: 9,
             menu_type_id: VANILLA_MENU_TYPE_GENERIC_9X1_ID,
@@ -1558,11 +1565,10 @@ mod tests {
         let mut world = WorldStore::new();
         let mut input = crate::input::ClientInputState::new(true);
         let mut counters = NetCounters::default();
-        let sword_id = bbb_protocol::item_types::vanilla_item_type_for_resource_id(
-            "minecraft:diamond_sword",
-        )
-        .unwrap()
-        .id;
+        let sword_id =
+            bbb_protocol::item_types::vanilla_item_type_for_resource_id("minecraft:diamond_sword")
+                .unwrap()
+                .id;
         world.apply_open_screen(OpenScreen {
             container_id: 4,
             menu_type_id: bbb_protocol::menu_types::VANILLA_MENU_TYPE_ENCHANTMENT_ID,
@@ -1678,10 +1684,7 @@ mod tests {
             assets.join("models").join("item").join("ender_pearl.json"),
             r#"{"parent":"minecraft:builtin/generated","textures":{"layer0":"minecraft:item/ender_pearl"}}"#,
         );
-        let tex_path = assets
-            .join("textures")
-            .join("item")
-            .join("ender_pearl.png");
+        let tex_path = assets.join("textures").join("item").join("ender_pearl.png");
         std::fs::create_dir_all(tex_path.parent().unwrap()).unwrap();
         image::save_buffer(
             &tex_path,
@@ -1754,11 +1757,7 @@ mod tests {
             .cooldown_progress;
         assert!(active_progress.is_some_and(|p| p > 0.0));
         assert_eq!(
-            slot_cache.slots[0]
-                .icon
-                .as_ref()
-                .unwrap()
-                .cooldown_progress,
+            slot_cache.slots[0].icon.as_ref().unwrap().cooldown_progress,
             None
         );
 

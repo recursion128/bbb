@@ -1232,15 +1232,14 @@ fn entity_model_instances_show_other_spectator_head_only_to_spectator_viewer() {
         world_revision: 2,
         ..visibility
     };
-    let instances =
-        visible_entity_model_instances_from_world_with_variant_textures_at_partial_tick(
-            &world,
-            None,
-            &textures,
-            1.0,
-            spectator_visibility,
-            &mut scratch,
-        );
+    let instances = visible_entity_model_instances_from_world_with_variant_textures_at_partial_tick(
+        &world,
+        None,
+        &textures,
+        1.0,
+        spectator_visibility,
+        &mut scratch,
+    );
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].entity_id, 114);
     assert!(instances[0].render_state.invisible);

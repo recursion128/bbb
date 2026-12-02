@@ -161,7 +161,8 @@ impl HopperBlockEntity {
         record: &[NbtSummaryEntry],
         load: &mut BlockEntityItemLoad<'_>,
     ) -> Result<()> {
-        self.base = ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
+        self.base =
+            ContainerNameAndLock::load_with_registry(record, load.resolver().content_registry());
         self.items = vec![RuntimeItemStack::empty(); HOPPER_CONTAINER_SIZE];
         self.loot_table = ContainerLootTable::try_load(record);
         if !self.loot_table.is_set() {

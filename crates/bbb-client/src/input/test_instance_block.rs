@@ -387,7 +387,8 @@ impl ClientInputState {
         } else {
             None
         };
-        if let Some(control) = control.filter(|control| editor.visible_focuses().contains(control)) {
+        if let Some(control) = control.filter(|control| editor.visible_focuses().contains(control))
+        {
             // Vanilla `ContainerEventHandler.mouseClicked` (`ContainerEventHandler.java:39-47`):
             // clicking an enabled widget transfers keyboard focus so subsequent
             // Space/Enter presses act on the clicked control rather than a stale

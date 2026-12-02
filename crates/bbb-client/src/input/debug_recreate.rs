@@ -9,10 +9,10 @@ use super::debug_keys::{push_debug_feedback_chat_message, DebugKeyContext};
 use super::*;
 use bbb_client_world::{EntityState, TagQueryResponseState};
 use bbb_protocol::entity_types::{
-    VANILLA_ENTITY_TYPE_ARMOR_STAND_ID,
-    VANILLA_ENTITY_TYPE_FALLING_BLOCK_ID, VANILLA_ENTITY_TYPE_GLOW_ITEM_FRAME_ID,
-    VANILLA_ENTITY_TYPE_ITEM_FRAME_ID, VANILLA_ENTITY_TYPE_LEASH_KNOT_ID,
-    VANILLA_ENTITY_TYPE_MANNEQUIN_ID, VANILLA_ENTITY_TYPE_PAINTING_ID,
+    VANILLA_ENTITY_TYPE_ARMOR_STAND_ID, VANILLA_ENTITY_TYPE_FALLING_BLOCK_ID,
+    VANILLA_ENTITY_TYPE_GLOW_ITEM_FRAME_ID, VANILLA_ENTITY_TYPE_ITEM_FRAME_ID,
+    VANILLA_ENTITY_TYPE_LEASH_KNOT_ID, VANILLA_ENTITY_TYPE_MANNEQUIN_ID,
+    VANILLA_ENTITY_TYPE_PAINTING_ID,
 };
 use bbb_protocol::packets::{
     BlockEntityTagQuery, EntityDataValueKind, EntityTagQuery, ItemStackSummary,
@@ -247,8 +247,10 @@ fn pending_server_query(
         },
         DebugRecreateTarget::Entity(entity_id) => {
             let entity = world.probe_entity(entity_id)?;
-            let entity_type =
-                world.registry_resource_id_by_holder_id("minecraft:entity_type", entity.entity_type_id)?;
+            let entity_type = world.registry_resource_id_by_holder_id(
+                "minecraft:entity_type",
+                entity.entity_type_id,
+            )?;
             PendingDebugRecreateServerQueryTarget::Entity {
                 entity_id,
                 entity_uuid: entity.uuid,

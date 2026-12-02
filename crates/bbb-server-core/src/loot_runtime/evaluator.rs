@@ -530,9 +530,9 @@ impl<'a> LootEvaluator<'a> {
         let limit = stack
             .max_stack_size_with_registry(self.eval.content_registry())
             .map_err(|error| {
-            self.eval
-                .err("modifier", LootRuntimeReason::Catalog(error.to_string()))
-        })?;
+                self.eval
+                    .err("modifier", LootRuntimeReason::Catalog(error.to_string()))
+            })?;
         stack.set_count(stack.count().min(limit));
         Ok(stack)
     }

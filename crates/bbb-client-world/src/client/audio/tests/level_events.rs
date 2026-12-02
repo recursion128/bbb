@@ -807,7 +807,10 @@ fn custom_registered_block_uses_default_sound_profile_for_hit_and_break() {
     let hit = store
         .local_block_hit_sound(crate::BlockPos { x: 2, y, z: 4 })
         .expect("custom block hit sound");
-    assert_eq!(hit.sound.location.as_deref(), Some("minecraft:block.stone.hit"));
+    assert_eq!(
+        hit.sound.location.as_deref(),
+        Some("minecraft:block.stone.hit")
+    );
     assert_close(hit.volume, 0.25);
     assert_close(hit.pitch, 0.5);
 

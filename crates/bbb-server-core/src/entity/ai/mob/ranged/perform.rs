@@ -216,9 +216,11 @@ pub(crate) fn apply_crossbow_charge(
             if !charged_projectiles(&stack).is_empty() {
                 return;
             }
-            let Some(mut held) =
-                held_projectile(entity, true, crate::registry_tags::RegistryTagSnapshot::builtin())
-            else {
+            let Some(mut held) = held_projectile(
+                entity,
+                true,
+                crate::registry_tags::RegistryTagSnapshot::builtin(),
+            ) else {
                 return;
             };
             let drawn = draw(
@@ -295,16 +297,14 @@ pub(crate) fn ranged_attack(
         | VANILLA_ENTITY_TYPE_BOGGED_ID
         | VANILLA_ENTITY_TYPE_PARCHED_ID
         | VANILLA_ENTITY_TYPE_WITHER_SKELETON_ID
-        | VANILLA_ENTITY_TYPE_ILLUSIONER_ID => {
-            bow_attack(
-                entity,
-                store,
-                target,
-                power,
-                level.tags(),
-                &level.value_effect_level(),
-            )
-        }
+        | VANILLA_ENTITY_TYPE_ILLUSIONER_ID => bow_attack(
+            entity,
+            store,
+            target,
+            power,
+            level.tags(),
+            &level.value_effect_level(),
+        ),
         VANILLA_ENTITY_TYPE_PILLAGER_ID | VANILLA_ENTITY_TYPE_PIGLIN_ID => {
             crossbow_attack(entity, store, level, target)
         }

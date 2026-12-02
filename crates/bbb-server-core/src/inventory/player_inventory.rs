@@ -556,7 +556,8 @@ impl PlayerInventoryMenu {
         Ok(slot_item.item_id().is_some()
             && slot_item.same_item_same_effective_components(new_item, resolver)?
             && is_stackable_with_registry(slot_item.summary(), registry)?
-            && slot_item.count() < self.container_max_stack_size_with_registry(slot_item, registry)?)
+            && slot_item.count()
+                < self.container_max_stack_size_with_registry(slot_item, registry)?)
     }
 
     /// `Container.getMaxStackSize(ItemStack)` (Container.java:38-40).
@@ -1347,9 +1348,9 @@ impl PlayerInventoryMenu {
         }
         let held = self.slot_item(slot).into_owned();
         let registry = self.effective_content_registry(resolver);
-        let transferable = amount
-            .min(input.count())
-            .min(self.slot_max_stack_size_for_with_registry(slot, &input, registry)? - held.count());
+        let transferable = amount.min(input.count()).min(
+            self.slot_max_stack_size_for_with_registry(slot, &input, registry)? - held.count(),
+        );
         if transferable <= 0 {
             return Ok(input);
         }

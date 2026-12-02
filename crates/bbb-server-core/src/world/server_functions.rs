@@ -370,11 +370,9 @@ impl ServerWorld {
         values: &[JavaString],
     ) -> Option<Arc<CommandFunctionDefinition>> {
         let entries = self.cold.functions.macro_cache.get_mut(id)?;
-        let pos = entries
-            .iter()
-            .position(|((entry_perm, entry_values), _)| {
-                *entry_perm == permission && entry_values.as_slice() == values
-            })?;
+        let pos = entries.iter().position(|((entry_perm, entry_values), _)| {
+            *entry_perm == permission && entry_values.as_slice() == values
+        })?;
         let last = entries.len() - 1;
         if pos != last {
             entries[pos..].rotate_left(1);
@@ -403,12 +401,9 @@ impl ServerWorld {
             functions.macro_cache_order.push_back(id.to_string());
         }
         let entries = functions.macro_cache.entry(id.to_string()).or_default();
-        if let Some(pos) = entries
-            .iter()
-            .position(|((entry_perm, entry_values), _)| {
-                *entry_perm == permission && entry_values == &values
-            })
-        {
+        if let Some(pos) = entries.iter().position(|((entry_perm, entry_values), _)| {
+            *entry_perm == permission && entry_values == &values
+        }) {
             entries.remove(pos);
         } else if entries.len() >= MAX_MACRO_CACHE_ENTRIES_PER_FUNCTION {
             entries.remove(0);

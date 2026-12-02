@@ -2004,7 +2004,10 @@ fn right_mouse_press_with_lead_on_cow_leashed_to_other_player_milks_with_offhand
     let (tx, mut rx) = mpsc::channel(8);
     let commands = Some(tx);
     let mut input = ClientInputState::new(true);
-    let mut world = world_with_crosshair_entity_type(123, bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID);
+    let mut world = world_with_crosshair_entity_type(
+        123,
+        bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_COW_ID,
+    );
     world.apply_login(&PlayLogin {
         player_id: 1,
         hardcore: false,
@@ -2060,10 +2063,12 @@ fn right_mouse_press_with_lead_on_cow_leashed_to_other_player_milks_with_offhand
         y_head_rot: 0.0,
         data: 0,
     });
-    assert!(world.apply_set_entity_link(bbb_protocol::packets::SetEntityLink {
-        source_id: 123,
-        dest_id: 200,
-    }));
+    assert!(
+        world.apply_set_entity_link(bbb_protocol::packets::SetEntityLink {
+            source_id: 123,
+            dest_id: 200,
+        })
+    );
     world.apply_update_tags(UpdateTags {
         registries: vec![RegistryTags {
             registry: "minecraft:item".to_string(),
@@ -2127,11 +2132,8 @@ fn spear_attack_range_does_not_extend_right_click_entity_interaction_reach() {
     let mut input = ClientInputState::new(true);
     // Entity at z = 4.2 is beyond default 3.0 entity interaction reach, yet within
     // a spear's 4.5-block custom attack range.
-    let mut world = world_with_crosshair_entity_type_at(
-        123,
-        VANILLA_ENTITY_TYPE_VILLAGER_ID,
-        [0.0, 0.0, 4.2],
-    );
+    let mut world =
+        world_with_crosshair_entity_type_at(123, VANILLA_ENTITY_TYPE_VILLAGER_ID, [0.0, 0.0, 4.2]);
     let mut spear = item_stack(42, 1);
     spear
         .component_patch

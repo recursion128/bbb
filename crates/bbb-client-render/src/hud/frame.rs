@@ -220,11 +220,13 @@ impl Renderer {
         // Vanilla `Gui.extractRenderState` (`Gui.java:219-222`) defers subtitles when no screen
         // is open or the active screen is an in-game UI (`Screen.isInGameUi()`), flushing them
         // after screens and toasts in `GameRenderer.render` (`GameRenderer.java:544`).
-        Some(if self.hud_has_any_screen() && !self.hud_has_ingame_ui_screen() {
-            HudSoundSubtitlePlacement::BeforeScreen
-        } else {
-            HudSoundSubtitlePlacement::Deferred
-        })
+        Some(
+            if self.hud_has_any_screen() && !self.hud_has_ingame_ui_screen() {
+                HudSoundSubtitlePlacement::BeforeScreen
+            } else {
+                HudSoundSubtitlePlacement::Deferred
+            },
+        )
     }
 
     /// Vanilla `Options.getBackgroundOpacity` (`Options.java:1429-1431`).
@@ -238,7 +240,12 @@ impl Renderer {
 
     /// Vanilla `Options.getBackgroundColor(float)` (`Options.java:1433-1435`).
     pub(super) fn hud_text_background_tint_from_opacity(&self, default_opacity: f32) -> [f32; 4] {
-        [0.0, 0.0, 0.0, self.hud_text_background_opacity_or(default_opacity)]
+        [
+            0.0,
+            0.0,
+            0.0,
+            self.hud_text_background_opacity_or(default_opacity),
+        ]
     }
 
     /// Vanilla `Options.getBackgroundColor(int)` (`Options.java:1437-1439`).

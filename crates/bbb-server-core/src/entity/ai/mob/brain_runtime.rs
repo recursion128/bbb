@@ -316,7 +316,10 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
             .contains(&entity_id)
     }
 
-    pub(crate) fn entity_breed_facts(&self, entity_id: i32) -> Option<crate::entity::ai::BrainBreedFacts> {
+    pub(crate) fn entity_breed_facts(
+        &self,
+        entity_id: i32,
+    ) -> Option<crate::entity::ai::BrainBreedFacts> {
         let entity = self.entities.get(entity_id)?;
         let crate::entity::EntityData::GeneralLiving(data) = entity.data() else {
             return None;
@@ -468,7 +471,11 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
         Some(path.distance_to_target())
     }
 
-    pub(crate) fn body_prepare_path(&mut self, pos: BlockPos, reach_range: i32) -> Option<MemoryPath> {
+    pub(crate) fn body_prepare_path(
+        &mut self,
+        pos: BlockPos,
+        reach_range: i32,
+    ) -> Option<MemoryPath> {
         let mob = self.pathing_snapshot();
         self.prepared_path = self.navigation.create_path(
             self.level,
@@ -1101,7 +1108,10 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
         )
     }
 
-    pub(crate) fn villager_job_facts(&self, entity_id: i32) -> Option<crate::entity::ai::VillagerJobFacts> {
+    pub(crate) fn villager_job_facts(
+        &self,
+        entity_id: i32,
+    ) -> Option<crate::entity::ai::VillagerJobFacts> {
         let entity = self
             .entities
             .get(entity_id)
@@ -1120,7 +1130,12 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
         })
     }
 
-    pub(crate) fn villager_can_reach_job_site(&self, entity_id: i32, pos: BlockPos, reach: i32) -> bool {
+    pub(crate) fn villager_can_reach_job_site(
+        &self,
+        entity_id: i32,
+        pos: BlockPos,
+        reach: i32,
+    ) -> bool {
         let Some(entity) = self.entities.get(entity_id) else {
             return false;
         };
@@ -1160,7 +1175,10 @@ impl<'l, 'w> MobBrainWorld<'_, 'l, 'w> {
         ) == Some(true)
     }
 
-    pub(crate) fn villager_play_facts(&self, entity_id: i32) -> Option<crate::entity::ai::VillagerPlayFacts> {
+    pub(crate) fn villager_play_facts(
+        &self,
+        entity_id: i32,
+    ) -> Option<crate::entity::ai::VillagerPlayFacts> {
         let entity = self
             .entities
             .get(entity_id)

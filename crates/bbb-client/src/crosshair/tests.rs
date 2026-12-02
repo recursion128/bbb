@@ -1454,10 +1454,12 @@ fn crosshair_target_misses_block_occluded_by_entity_beyond_melee_reach() {
         height: 16,
     });
     insert_air_chunk(&mut world);
-    assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-        pos: ProtocolBlockPos { x: 0, y: 1, z: 4 },
-        block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
-    }));
+    assert!(
+        world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+            pos: ProtocolBlockPos { x: 0, y: 1, z: 4 },
+            block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
+        })
+    );
     // Place a pickable entity around 3.5 blocks away, in front of the block at z = 4.0,
     // outside default survival entity interaction reach (3.0) but within block reach (4.5).
     world.apply_add_entity(protocol_add_entity(
@@ -1483,10 +1485,12 @@ fn block_selection_outline_is_suppressed_when_entity_is_targeted_in_front_of_blo
         height: 16,
     });
     insert_air_chunk(&mut world);
-    assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-        pos: ProtocolBlockPos { x: 0, y: 1, z: 3 },
-        block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
-    }));
+    assert!(
+        world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+            pos: ProtocolBlockPos { x: 0, y: 1, z: 3 },
+            block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
+        })
+    );
     world.apply_add_entity(protocol_add_entity(
         78,
         VANILLA_ENTITY_TYPE_ZOMBIE_ID,
@@ -1551,10 +1555,12 @@ fn crosshair_target_skips_players_own_boat_to_hit_block_underneath() {
         block_entities: std::sync::Arc::default(),
         light: LightData::default(),
     });
-    assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-        pos: ProtocolBlockPos { x: 0, y: 0, z: 0 },
-        block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
-    }));
+    assert!(
+        world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+            pos: ProtocolBlockPos { x: 0, y: 0, z: 0 },
+            block_state_id: VANILLA_GRASS_BLOCK_STATE_ID,
+        })
+    );
     world.apply_add_entity(protocol_add_entity(
         10,
         VANILLA_ENTITY_TYPE_OAK_BOAT_ID,

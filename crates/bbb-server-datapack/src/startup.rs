@@ -1738,8 +1738,14 @@ mod tests {
             Some(&["minecraft:vanilla".to_string()]),
         )
         .unwrap();
-        assert!(!restricted.selection.ordered_ids.iter().any(|id| id == "file/gated"));
-        assert!(!restricted.enabled_features.contains("minecraft:trade_rebalance"));
+        assert!(!restricted
+            .selection
+            .ordered_ids
+            .iter()
+            .any(|id| id == "file/gated"));
+        assert!(!restricted
+            .enabled_features
+            .contains("minecraft:trade_rebalance"));
 
         // Existing world that saved `minecraft:trade_rebalance` keeps the pack enabled.
         let allowed = DatapackStartup::load_with_saved_features(
@@ -1750,8 +1756,14 @@ mod tests {
             ]),
         )
         .unwrap();
-        assert!(allowed.selection.ordered_ids.iter().any(|id| id == "file/gated"));
-        assert!(allowed.enabled_features.contains("minecraft:trade_rebalance"));
+        assert!(allowed
+            .selection
+            .ordered_ids
+            .iter()
+            .any(|id| id == "file/gated"));
+        assert!(allowed
+            .enabled_features
+            .contains("minecraft:trade_rebalance"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

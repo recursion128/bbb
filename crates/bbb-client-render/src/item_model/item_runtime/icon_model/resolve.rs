@@ -785,14 +785,9 @@ pub(super) fn item_icon_model_for_definition_with_state(
         ItemModelDefinition::BundleSelectedItem => ItemIconModel::BundleSelectedItem,
         // Vanilla `CuboidItemModelWrapper` (`CuboidItemModelWrapper.java:85,127`) keeps each
         // leaf's own tint list while sharing baked geometry by model ID.
-        ItemModelDefinition::Model { model, tints, .. } => item_icon_model_for_model_id(
-            model,
-            tints,
-            cuboid_models,
-            colormaps,
-            textures,
-            cache,
-        )?,
+        ItemModelDefinition::Model { model, tints, .. } => {
+            item_icon_model_for_model_id(model, tints, cuboid_models, colormaps, textures, cache)?
+        }
         ItemModelDefinition::Special { base, special, .. } => ItemIconModel::Special {
             base: Box::new(item_icon_model_for_model_id(
                 base,

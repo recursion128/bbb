@@ -64,8 +64,12 @@ impl ContainerLock {
             stack: key.clone(),
             enchantments: std::collections::BTreeMap::new(),
         };
-        crate::loot_runtime::item_predicate::item_predicate_matches(&self.predicate, &tool, resolver)
-            .unwrap_or(false)
+        crate::loot_runtime::item_predicate::item_predicate_matches(
+            &self.predicate,
+            &tool,
+            resolver,
+        )
+        .unwrap_or(false)
     }
 }
 

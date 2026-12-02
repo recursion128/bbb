@@ -42,7 +42,12 @@ impl BehaviorHooks for VillagerPanicTrigger {
         scared(tick)
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        timestamp: i64,
+    ) {
         if timestamp % 100 == 0 {
             tick.world_mut()
                 .apply_effect(BrainWorldEffect::VillagerSpawnGolem { needed: 3 });
@@ -223,7 +228,12 @@ impl BehaviorHooks for LocateHidingPlace {
     }
 }
 
-fn hide_at(tick: &mut BrainTick<'_, '_, '_>, pos: BlockPos, speed_modifier: f32, close_enough: i32) {
+fn hide_at(
+    tick: &mut BrainTick<'_, '_, '_>,
+    pos: BlockPos,
+    speed_modifier: f32,
+    close_enough: i32,
+) {
     for memory in [
         MemoryModuleType::Path,
         MemoryModuleType::LookTarget,

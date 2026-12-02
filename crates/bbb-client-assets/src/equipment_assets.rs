@@ -56,15 +56,15 @@ impl EquipmentAssetCatalog {
             let asset_id = equipment_asset_id_from_resource(&resource.location)?;
             // Vanilla `EquipmentAssetManager` (`SimpleJsonResourceReloadListener.java:68-76`)
             // skips individual malformed equipment definitions instead of aborting the catalog.
-            let raw: RawEquipmentAsset = match stack.read_json_resource(&resource, "equipment asset")
-            {
-                Ok(raw) => raw,
-                Err(err) => {
-                    // Propagate budget exhaustion errors instead of treating them as malformed JSON.
-                    stack.ensure_resource_data_admitted().map_err(|_| err)?;
-                    continue;
-                }
-            };
+            let raw: RawEquipmentAsset =
+                match stack.read_json_resource(&resource, "equipment asset") {
+                    Ok(raw) => raw,
+                    Err(err) => {
+                        // Propagate budget exhaustion errors instead of treating them as malformed JSON.
+                        stack.ensure_resource_data_admitted().map_err(|_| err)?;
+                        continue;
+                    }
+                };
             let Ok(asset) = raw.into_asset() else {
                 continue;
             };
@@ -288,8 +288,7 @@ impl RawRgbColor {
                     return Err("RGB color array components must be finite floats");
                 }
                 let channel = |value: f32| (((value * 255.0).floor() as i32) & 0xFF) as u32;
-                let argb =
-                    (0xFF_u32 << 24) | (channel(r) << 16) | (channel(g) << 8) | channel(b);
+                let argb = (0xFF_u32 << 24) | (channel(r) << 16) | (channel(g) << 8) | channel(b);
                 Ok(argb as i32)
             }
         }
@@ -685,8 +684,14 @@ mod tests {
               }
             }"#,
         );
-        write_json(&equipment_dir(&root).join("broken.json"), r#"{ "layers": {} }"#);
-        write_json(&equipment_dir(&root).join("corrupt.json"), r#"{ not valid json"#);
+        write_json(
+            &equipment_dir(&root).join("broken.json"),
+            r#"{ "layers": {} }"#,
+        );
+        write_json(
+            &equipment_dir(&root).join("corrupt.json"),
+            r#"{ not valid json"#,
+        );
 
         let catalog = PackRoots::from_root(&root)
             .unwrap()

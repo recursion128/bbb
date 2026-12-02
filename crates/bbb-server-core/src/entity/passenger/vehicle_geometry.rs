@@ -11,11 +11,10 @@ use bbb_protocol::entity_types::{
     VANILLA_ENTITY_TYPE_BREEZE_ID, VANILLA_ENTITY_TYPE_CAMEL_HUSK_ID, VANILLA_ENTITY_TYPE_CAMEL_ID,
     VANILLA_ENTITY_TYPE_CAT_ID, VANILLA_ENTITY_TYPE_CAVE_SPIDER_ID, VANILLA_ENTITY_TYPE_DONKEY_ID,
     VANILLA_ENTITY_TYPE_FROG_ID, VANILLA_ENTITY_TYPE_GOAT_ID, VANILLA_ENTITY_TYPE_HAPPY_GHAST_ID,
-    VANILLA_ENTITY_TYPE_HORSE_ID,
-    VANILLA_ENTITY_TYPE_LLAMA_ID, VANILLA_ENTITY_TYPE_MAGMA_CUBE_ID, VANILLA_ENTITY_TYPE_MULE_ID,
-    VANILLA_ENTITY_TYPE_NAUTILUS_ID, VANILLA_ENTITY_TYPE_OCELOT_ID, VANILLA_ENTITY_TYPE_PLAYER_ID,
-    VANILLA_ENTITY_TYPE_SKELETON_HORSE_ID, VANILLA_ENTITY_TYPE_SLIME_ID,
-    VANILLA_ENTITY_TYPE_SPIDER_ID, VANILLA_ENTITY_TYPE_STRIDER_ID,
+    VANILLA_ENTITY_TYPE_HORSE_ID, VANILLA_ENTITY_TYPE_LLAMA_ID, VANILLA_ENTITY_TYPE_MAGMA_CUBE_ID,
+    VANILLA_ENTITY_TYPE_MULE_ID, VANILLA_ENTITY_TYPE_NAUTILUS_ID, VANILLA_ENTITY_TYPE_OCELOT_ID,
+    VANILLA_ENTITY_TYPE_PLAYER_ID, VANILLA_ENTITY_TYPE_SKELETON_HORSE_ID,
+    VANILLA_ENTITY_TYPE_SLIME_ID, VANILLA_ENTITY_TYPE_SPIDER_ID, VANILLA_ENTITY_TYPE_STRIDER_ID,
     VANILLA_ENTITY_TYPE_TRADER_LLAMA_ID, VANILLA_ENTITY_TYPE_VILLAGER_ID,
     VANILLA_ENTITY_TYPE_WANDERING_TRADER_ID, VANILLA_ENTITY_TYPE_WARDEN_ID,
     VANILLA_ENTITY_TYPE_ZOMBIE_HORSE_ID, VANILLA_ENTITY_TYPE_ZOMBIE_NAUTILUS_ID,
@@ -758,9 +757,7 @@ mod tests {
     use super::*;
     use crate::entity::{EntityIdCounter, EntityStore};
     use crate::registry_tags::RegistryTagSnapshot;
-    use bbb_protocol::entity_types::{
-        VANILLA_ENTITY_TYPE_OAK_BOAT_ID, VANILLA_ENTITY_TYPE_PIG_ID,
-    };
+    use bbb_protocol::entity_types::{VANILLA_ENTITY_TYPE_OAK_BOAT_ID, VANILLA_ENTITY_TYPE_PIG_ID};
     use std::sync::Arc;
 
     #[test]
@@ -800,14 +797,18 @@ mod tests {
         )
         .unwrap();
         assert!((default_player.y_rot - 105.0).abs() < 1.0e-4);
-        assert!(placement(boat, breeze, 0, 1, 0, &EntityRegistryTagView::Builtin26_1)
-            .unwrap()
-            .boat_rotation
-            .is_none());
-        assert!(placement(boat, pig, 0, 1, 0, &EntityRegistryTagView::Builtin26_1)
-            .unwrap()
-            .boat_rotation
-            .is_some());
+        assert!(
+            placement(boat, breeze, 0, 1, 0, &EntityRegistryTagView::Builtin26_1)
+                .unwrap()
+                .boat_rotation
+                .is_none()
+        );
+        assert!(
+            placement(boat, pig, 0, 1, 0, &EntityRegistryTagView::Builtin26_1)
+                .unwrap()
+                .boat_rotation
+                .is_some()
+        );
 
         // Custom datapack tag: player and pig can turn freely, breeze is clamped.
         let custom_tags = EntityRegistryTagView::Frozen(Arc::new(RegistryTagSnapshot::new([(

@@ -620,7 +620,9 @@ mod tests {
         assert!(
             err.errors.iter().any(|entry| {
                 entry.pack == "file/broken"
-                    && entry.message.contains("data/minecraft/damage_type/custom.json")
+                    && entry
+                        .message
+                        .contains("data/minecraft/damage_type/custom.json")
             }),
             "expected read failure error with pack and path, got: {:?}",
             err.errors

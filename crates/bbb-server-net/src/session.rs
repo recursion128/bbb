@@ -518,8 +518,11 @@ impl ServerConnectionConfig {
             None => None,
         };
         let threshold = self.compression_threshold;
-        let status_response =
-            preframe_packet(&mut encoder, encode_status_response_json(&self.status)?, None)?;
+        let status_response = preframe_packet(
+            &mut encoder,
+            encode_status_response_json(&self.status)?,
+            None,
+        )?;
         let brand = preframe_packet(
             &mut encoder,
             encode_configuration_brand(&self.brand)?,
@@ -535,11 +538,8 @@ impl ServerConnectionConfig {
             encode_configuration_select_known_packs(&self.known_packs)?,
             threshold,
         )?;
-        let registries = prepare_registries(
-            &self.registries,
-            self.core_registries.as_ref(),
-            threshold,
-        )?;
+        let registries =
+            prepare_registries(&self.registries, self.core_registries.as_ref(), threshold)?;
         let update_tags = prepare_tags(&self.tags, threshold)?;
         let server_links = self
             .server_links()

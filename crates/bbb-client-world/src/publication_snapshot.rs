@@ -1070,7 +1070,12 @@ mod tests {
         assert!(!snap_a.entities.slot_page_ptr_eq(&snap_b.entities, 0));
         assert!(snap_a.entities.slot_page_ptr_eq(&snap_b.entities, 1));
         assert!(snap_a.entities.slot_page_ptr_eq(&snap_b.entities, 2));
-        assert_eq!(snap_b.entity_publication_snapshot_observation().rebuilt_entities, 64);
+        assert_eq!(
+            snap_b
+                .entity_publication_snapshot_observation()
+                .rebuilt_entities,
+            64
+        );
 
         // Editing 1 block in chunk 0 (page 0) shares EntityStore completely, shares ChunkMap index,
         // and copies only chunk page 0 while sharing chunk pages 1..=2.
@@ -1082,7 +1087,12 @@ mod tests {
         assert!(snap_b.entities.slot_pages_ptr_eq(&snap_c.entities));
         assert!(snap_b.entities.slot_by_id_ptr_eq(&snap_c.entities));
         assert!(snap_b.entities.protocol_id_by_uuid_ptr_eq(&snap_c.entities));
-        assert_eq!(snap_c.entity_publication_snapshot_observation().rebuilt_entities, 0);
+        assert_eq!(
+            snap_c
+                .entity_publication_snapshot_observation()
+                .rebuilt_entities,
+            0
+        );
         assert!(snap_b.chunks.index_ptr_eq(&snap_c.chunks));
         assert!(!snap_b.chunks.page_ptr_eq(&snap_c.chunks, 0));
         assert!(snap_b.chunks.page_ptr_eq(&snap_c.chunks, 1));

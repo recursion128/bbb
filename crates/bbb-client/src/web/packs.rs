@@ -350,8 +350,8 @@ impl WebUserPackRegistry {
                     }
                     SelectedBrowserPack::Candidate(idx) => {
                         selected_candidate_indices.push(*idx);
-                        stack =
-                            stack.with_startup_pack(staged_candidates[*idx].mounted.path.clone())?;
+                        stack = stack
+                            .with_startup_pack(staged_candidates[*idx].mounted.path.clone())?;
                     }
                 }
             }
@@ -371,7 +371,10 @@ impl WebUserPackRegistry {
         drop(staged_slots);
 
         self.clear_roots = clear_roots;
-        self.base_roots = self.vanilla_roots.clone().with_selected_client_packs(stack)?;
+        self.base_roots = self
+            .vanilla_roots
+            .clone()
+            .with_selected_client_packs(stack)?;
         self.mounted = mounted;
         self.mounted_bytes = mounted_bytes;
 
@@ -970,7 +973,9 @@ mod tests {
 
     fn language_pack_with_format(translation: &str, format: u32) -> Vec<u8> {
         let mcmeta = if format > 64 {
-            format!(r#"{{"pack":{{"description":"pack","min_format":[{format},0],"max_format":[{format},0]}}}}"#)
+            format!(
+                r#"{{"pack":{{"description":"pack","min_format":[{format},0],"max_format":[{format},0]}}}}"#
+            )
         } else {
             format!(r#"{{"pack":{{"description":"pack","pack_format":{format}}}}}"#)
         };
@@ -995,7 +1000,10 @@ mod tests {
                 "assets/minecraft/lang/en_us.json",
                 br#"{"menu.singleplayer":"Vanilla"}"#,
             ),
-            ("assets/minecraft/resourcepacks/high_contrast.zip", &builtin_hc),
+            (
+                "assets/minecraft/resourcepacks/high_contrast.zip",
+                &builtin_hc,
+            ),
         ]);
         let vanilla_roots =
             PackRoots::from_web_bundle(Arc::from(vanilla_bundle), None, None).unwrap();
@@ -1068,7 +1076,10 @@ mod tests {
             .expect("approved incompatible reconciliation");
         assert_eq!(label(approved_registry.base_roots()), "Legacy");
         assert_eq!(approved.resource_packs, vec!["vanilla", "file/legacy.zip"]);
-        assert_eq!(approved.incompatible_resource_packs, vec!["file/legacy.zip"]);
+        assert_eq!(
+            approved.incompatible_resource_packs,
+            vec!["file/legacy.zip"]
+        );
         assert!(approved.removed_incompatible.is_empty());
     }
 

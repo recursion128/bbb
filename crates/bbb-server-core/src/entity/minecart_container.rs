@@ -219,9 +219,8 @@ impl MinecartContainerData {
         for original in cargo.items.iter().flatten().filter(|item| !item.is_empty()) {
             let stack = original;
             let count = crate::entity::item::stack_count(stack) as f32;
-            let max =
-                crate::entity::item::stack_max_size_with_registry(stack, registry).unwrap_or(1)
-                    as f32;
+            let max = crate::entity::item::stack_max_size_with_registry(stack, registry)
+                .unwrap_or(1) as f32;
             total_percent += count / max;
         }
         total_percent /= self.container_size() as f32;

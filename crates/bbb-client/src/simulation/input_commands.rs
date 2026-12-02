@@ -642,9 +642,7 @@ impl SimulationInputRuntime {
                 collect_dialog_open_uri_effects(context.input, &queued_effects);
                 flush_platform_effects(&queued_effects, context.platform);
             }
-            context
-                .input
-                .sync_sign_editor_edits_to_world(context.world);
+            context.input.sync_sign_editor_edits_to_world(context.world);
             flush_local_interaction_sound_actions(
                 context.world,
                 context.level_random,

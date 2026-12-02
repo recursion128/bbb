@@ -916,12 +916,16 @@ fn block_predicates_distinguish_custom_blocks_and_match_custom_state_offsets() {
         .iter_mut()
         .find(|registry| registry.registry_id == "minecraft:block")
     {
-        block_tags
-            .tags
-            .insert("modtest:dials".to_string(), vec!["modtest:dial".to_string()]);
+        block_tags.tags.insert(
+            "modtest:dials".to_string(),
+            vec!["modtest:dial".to_string()],
+        );
     } else {
         let mut tags = std::collections::BTreeMap::new();
-        tags.insert("modtest:dials".to_string(), vec!["modtest:dial".to_string()]);
+        tags.insert(
+            "modtest:dials".to_string(),
+            vec!["modtest:dial".to_string()],
+        );
         startup.tags.registries.push(LoadedRegistryTags {
             registry_id: "minecraft:block".to_string(),
             tags,

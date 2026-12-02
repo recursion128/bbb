@@ -627,8 +627,7 @@ async fn a_full_server_refuses_the_next_login_in_the_login_phase() {
 #[tokio::test]
 async fn explicit_saves_and_shutdown_propagate_persistence_results() {
     // 1. Ephemeral world: skips disk writes and reports failure to both callers.
-    let ephemeral =
-        RunningServer::start(options_with(&["--mcp-loopback-scope", "command"])).await;
+    let ephemeral = RunningServer::start(options_with(&["--mcp-loopback-scope", "command"])).await;
     let management = ephemeral.management_addr();
     let session = management_session(management).await;
     let save_resp = management_tool(
@@ -640,7 +639,10 @@ async fn explicit_saves_and_shutdown_propagate_persistence_results() {
     )
     .await;
     assert_eq!(save_resp["isError"], false, "{save_resp}");
-    assert_eq!(save_resp["structuredContent"]["saving"], false, "{save_resp}");
+    assert_eq!(
+        save_resp["structuredContent"]["saving"], false,
+        "{save_resp}"
+    );
 
     let cmd_resp = management_tool(
         management,
@@ -723,7 +725,10 @@ async fn explicit_saves_and_shutdown_propagate_persistence_results() {
     )
     .await;
     assert_eq!(save_resp["isError"], false, "{save_resp}");
-    assert_eq!(save_resp["structuredContent"]["saving"], true, "{save_resp}");
+    assert_eq!(
+        save_resp["structuredContent"]["saving"], true,
+        "{save_resp}"
+    );
     assert!(world_dir.join("level.dat").is_file());
 
     let cmd_resp = management_tool(
@@ -849,7 +854,13 @@ async fn whitelist_reload_reads_disk_updates_admission_and_kicks_unlisted() {
 
     // Admission and MCP allowlist now allow `bob` and no longer list `alice`.
     let list = management_tool(management, &session, 3, "allowlist", serde_json::json!({})).await;
-    assert_eq!(list["structuredContent"]["allowlist"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["structuredContent"]["allowlist"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(list["structuredContent"]["allowlist"][0]["name"], "bob");
     let bob = join_play_client(server.address, "bob").await;
     drop(bob);

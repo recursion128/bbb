@@ -116,7 +116,16 @@ struct ChunkTickHead<T: LevelTickType> {
 }
 
 impl<T: LevelTickType> ChunkTickHead<T> {
-    fn sort_key(&self) -> (i64, bbb_server_types::chunk_ticks::TickPriority, i64, i32, i32, i32) {
+    fn sort_key(
+        &self,
+    ) -> (
+        i64,
+        bbb_server_types::chunk_ticks::TickPriority,
+        i64,
+        i32,
+        i32,
+        i32,
+    ) {
         (
             self.tick.trigger_tick,
             self.tick.priority,

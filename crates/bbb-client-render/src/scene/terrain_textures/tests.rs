@@ -91,7 +91,14 @@ fn fluid_render_data_uses_still_top_and_flowing_sides() {
     let water_fluid = fluid_state(&textures, TerrainFluidKind::Water);
     assert_eq!(
         water_fluid.texture_indices,
-        [water_still, water_still, water_flow, water_flow, water_flow, water_flow]
+        [
+            water_still,
+            water_still,
+            water_flow,
+            water_flow,
+            water_flow,
+            water_flow
+        ]
     );
     assert_eq!(water_fluid.overlay_texture_index, Some(water_overlay));
     assert_eq!(
@@ -696,7 +703,10 @@ fn standalone_fluid_routes_only_through_structured_fluid_overlay() {
     let block_state = table.state(water_id as u32);
     let model = table.model(block_state, BlockRenderPosition { x: 0, y: 0, z: 0 });
     assert_eq!(model.route, MESH_ROUTE_FLUID_OVERLAY);
-    assert_eq!(model.route & (MESH_ROUTE_OPAQUE | MESH_ROUTE_TRANSLUCENT), 0);
+    assert_eq!(
+        model.route & (MESH_ROUTE_OPAQUE | MESH_ROUTE_TRANSLUCENT),
+        0
+    );
 }
 
 #[test]

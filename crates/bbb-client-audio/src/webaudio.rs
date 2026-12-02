@@ -25,6 +25,7 @@ use web_sys::{
 };
 
 use crate::{
+    is_sound_device_default,
     scheduler::{
         channel_playback_rate, effective_channel_gain, listener_vectors, normalized_gain,
         AudioChannelLimits, ScheduledVoice, VoiceHandle, VoiceScheduler, MIN_SPATIAL_DISTANCE,
@@ -34,11 +35,10 @@ use crate::{
         IncrementalOggDecoder, MAX_AUDIO_COMPRESSED_BYTES, MAX_AUDIO_DURATION_SECONDS,
         MAX_AUDIO_SAMPLE_RATE, MAX_STATIC_SOUND_DECODED_BYTES, SOFTWARE_DECODE_SLICE_FRAMES,
     },
-    is_sound_device_default, AmbientLoopSoundCommand, AudioCategory, AudioChannelObservation,
-    AudioCommand, AudioDeviceObservation, AudioDevicePoll, AudioPlaybackEvent,
-    AudioPreloadObservation, AudioPreloadRequest, AudioResidencyObservation,
-    PlayPositionedSoundCommand, ResolvedSound, StopJukeboxSongCommand, StopSoundCommand,
-    TickEntitySoundPositionsCommand,
+    AmbientLoopSoundCommand, AudioCategory, AudioChannelObservation, AudioCommand,
+    AudioDeviceObservation, AudioDevicePoll, AudioPlaybackEvent, AudioPreloadObservation,
+    AudioPreloadRequest, AudioResidencyObservation, PlayPositionedSoundCommand, ResolvedSound,
+    StopJukeboxSongCommand, StopSoundCommand, TickEntitySoundPositionsCommand,
 };
 
 type WebAudioWorkDispatcher = fn(Box<dyn FnOnce() + Send + 'static>);
@@ -1027,8 +1027,9 @@ impl WebAudioRuntime {
             // for an entire inter-song delay.
             return Ok(WebSoundHandle::Stopped);
         }
-        let pending_deadline = (!defer_while_suspended)
-            .then(|| PendingOneShotDeadline::for_now(self.scheduler.tick_count, bbb_client_clock::now()));
+        let pending_deadline = (!defer_while_suspended).then(|| {
+            PendingOneShotDeadline::for_now(self.scheduler.tick_count, bbb_client_clock::now())
+        });
         let key = AudioBufferKey {
             generation: sound.resource_generation,
             path: sound.ogg_path.clone(),
@@ -2562,7 +2563,10 @@ mod tests {
         });
 
         assert_eq!(runtime.scheduler.channel_counts(), (1, 1));
-        assert_eq!(runtime.active_music_event_id(), Some("minecraft:music.game"));
+        assert_eq!(
+            runtime.active_music_event_id(),
+            Some("minecraft:music.game")
+        );
         assert_eq!(runtime.active_music_sound_name(), None);
 
         runtime.scheduler.tick_count = PENDING_ONE_SHOT_TIMEOUT_TICKS;
@@ -2571,7 +2575,10 @@ mod tests {
         assert!(!runtime.scheduler.playing[0].handle.holds_channel());
         assert!(runtime.scheduler.playing[1].handle.is_active());
         assert_eq!(runtime.scheduler.channel_counts(), (0, 1));
-        assert_eq!(runtime.active_music_event_id(), Some("minecraft:music.game"));
+        assert_eq!(
+            runtime.active_music_event_id(),
+            Some("minecraft:music.game")
+        );
         assert_eq!(runtime.active_music_sound_name(), None);
     }
 
@@ -2776,7 +2783,9 @@ mod tests {
         assert_eq!(runtime.scheduler.channel_admission_rejections, 1);
         // Joining an already in-flight decode does not spawn extra work.
         assert_eq!(
-            runtime.queue_ogg_decode(key_a.clone(), false, false).unwrap(),
+            runtime
+                .queue_ogg_decode(key_a.clone(), false, false)
+                .unwrap(),
             QueueDecodeStatus::Queued
         );
 

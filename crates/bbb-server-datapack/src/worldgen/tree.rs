@@ -40,9 +40,7 @@ impl TreeConfiguration {
             |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
         Ok(Self {
             trunk_provider: c.req("trunk_provider", provider)?,
-            trunk_placer: c.req("trunk_placer", |v| {
-                TrunkPlacer::decode(v, content_registry)
-            })?,
+            trunk_placer: c.req("trunk_placer", |v| TrunkPlacer::decode(v, content_registry))?,
             foliage_provider: c.req("foliage_provider", provider)?,
             foliage_placer: c.req("foliage_placer", FoliagePlacer::decode)?,
             root_placer: c.opt("root_placer", |v| RootPlacer::decode(v, content_registry))?,

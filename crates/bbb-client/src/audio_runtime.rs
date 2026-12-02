@@ -564,12 +564,14 @@ impl AudioEventSink for NativeAudioRuntime {
                 &self.jukebox_registry,
                 self.volume_settings,
             );
-            resolver.play_local_sound(state).map(|command| match command {
-                AudioCommand::PlayLocalSound(local) => {
-                    AudioCommand::PlayUnderwaterAmbientAddition(local)
-                }
-                other => other,
-            })
+            resolver
+                .play_local_sound(state)
+                .map(|command| match command {
+                    AudioCommand::PlayLocalSound(local) => {
+                        AudioCommand::PlayUnderwaterAmbientAddition(local)
+                    }
+                    other => other,
+                })
         };
         self.handle_resolved_command(command);
     }

@@ -703,7 +703,11 @@ fn shulker_progress_delta_aabb(
     WorldCollisionBox { min, max }
 }
 
-fn entity_ignores_shulker_box_push(world: &WorldStore, entity_id: i32, entity_type_id: i32) -> bool {
+fn entity_ignores_shulker_box_push(
+    world: &WorldStore,
+    entity_id: i32,
+    entity_type_id: i32,
+) -> bool {
     if piston_entity_ignores_movement(entity_type_id) {
         return true;
     }

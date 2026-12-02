@@ -612,24 +612,25 @@ pub(in crate::world) fn vehicle_slots_with_environment(
         actual,
         content_registry,
         |position, request, available| {
-        fill_unpacked_container_with_environment(
-            registries,
-            environment,
-            dimension,
-            level,
-            block_entity_data,
-            weather,
-            level_random,
-            LootOrigin {
-                x: position.x,
-                y: position.y,
-                z: position.z,
-            },
-            request,
-            None,
-            available,
-        )
-    })
+            fill_unpacked_container_with_environment(
+                registries,
+                environment,
+                dimension,
+                level,
+                block_entity_data,
+                weather,
+                level_random,
+                LootOrigin {
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                },
+                request,
+                None,
+                available,
+            )
+        },
+    )
     .map_err(LootRuntimeReason::Catalog)?;
     selected.iter().try_fold(Vec::new(), |mut output, slot| {
         if let Some(stack) =

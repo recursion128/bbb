@@ -177,8 +177,8 @@ impl StructureGenerationContext<'_> {
                         |position| self.biome_name_at(position),
                     )
                 }
-                NoiseStructurePlacement::RandomSpread { .. } => {
-                    plan.generate_missing_random_spread_stronghold_starts(
+                NoiseStructurePlacement::RandomSpread { .. } => plan
+                    .generate_missing_random_spread_stronghold_starts(
                         &set.id,
                         self.world_seed,
                         chunk_x,
@@ -187,8 +187,7 @@ impl StructureGenerationContext<'_> {
                         self.sea_level,
                         self.generator_min_y(),
                         |position| self.biome_name_at(position),
-                    )
-                }
+                    ),
             };
             current.extend(generated);
         }

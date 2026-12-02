@@ -322,9 +322,9 @@ impl BlockStateProvider {
         let nested = |v: &Json| Self::decode_with_content_registry(v, content_registry);
         Ok(match obj.type_id("type")?.as_str() {
             "minecraft:simple_state_provider" => Self::Simple(obj.req("state", block_state)?),
-            "minecraft:weighted_state_provider" => Self::Weighted(obj.req("entries", |value| {
-                WeightedList::decode(value, block_state)
-            })?),
+            "minecraft:weighted_state_provider" => Self::Weighted(
+                obj.req("entries", |value| WeightedList::decode(value, block_state))?,
+            ),
             "minecraft:noise_threshold_provider" => Self::NoiseThreshold {
                 noise: NoiseParams::decode(&obj)?,
                 threshold: obj.req("threshold", |value| json::float_in(value, -1.0, 1.0))?,
@@ -464,7 +464,9 @@ impl RuleTest {
         Ok(match obj.type_id("predicate_type")?.as_str() {
             "minecraft:always_true" => Self::AlwaysTrue,
             "minecraft:block_match" => Self::BlockMatch(obj.req("block", block)?),
-            "minecraft:blockstate_match" => Self::BlockStateMatch(obj.req("block_state", block_state)?),
+            "minecraft:blockstate_match" => {
+                Self::BlockStateMatch(obj.req("block_state", block_state)?)
+            }
             "minecraft:tag_match" => Self::TagMatch(obj.req("tag", json::id)?),
             "minecraft:random_block_match" => Self::RandomBlockMatch {
                 block: obj.req("block", block)?,

@@ -49,25 +49,26 @@ impl ServerWorld {
             entity,
             &content_registry,
             |position, request, available| {
-            crate::world::simulation_level::block_entity_loot::fill_unpacked_container(
-                chunks,
-                &mut tables,
-                &facts,
-                Some(crate::entity::store::EntityBodyReadView::new(
-                    entities, None, None,
-                )),
-                weather,
-                random,
-                crate::loot_runtime::LootOrigin {
-                    x: position.x,
-                    y: position.y,
-                    z: position.z,
-                },
-                request,
-                opener,
-                available,
-            )
-        })
+                crate::world::simulation_level::block_entity_loot::fill_unpacked_container(
+                    chunks,
+                    &mut tables,
+                    &facts,
+                    Some(crate::entity::store::EntityBodyReadView::new(
+                        entities, None, None,
+                    )),
+                    weather,
+                    random,
+                    crate::loot_runtime::LootOrigin {
+                        x: position.x,
+                        y: position.y,
+                        z: position.z,
+                    },
+                    request,
+                    opener,
+                    available,
+                )
+            },
+        )
     }
 
     pub(in crate::world) fn open_vehicle_container(

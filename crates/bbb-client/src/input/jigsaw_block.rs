@@ -232,8 +232,7 @@ impl JigsawBlockEditorInputState {
 
     fn update_slider_from_mouse(&mut self, mouse_x: i32, rect: HudCommandBlockEditorRect) {
         let usable = rect.width.saturating_sub(8).max(1);
-        let value =
-            f64::from(mouse_x.saturating_sub(rect.x.saturating_add(4))) / f64::from(usable);
+        let value = f64::from(mouse_x.saturating_sub(rect.x.saturating_add(4))) / f64::from(usable);
         self.set_slider_value(value);
     }
 }
@@ -387,9 +386,8 @@ impl ClientInputState {
                         1.0
                     };
                     let current = f64::from_bits(editor.slider_value_bits);
-                    editor.set_slider_value(
-                        current + direction / JIGSAW_LEVELS_SLIDER_USABLE_WIDTH,
-                    );
+                    editor
+                        .set_slider_value(current + direction / JIGSAW_LEVELS_SLIDER_USABLE_WIDTH);
                 } else if matches!(code, KeyCode::ArrowDown | KeyCode::ArrowRight) {
                     editor.step_focus(true, false);
                 } else if matches!(code, KeyCode::ArrowUp | KeyCode::ArrowLeft) {

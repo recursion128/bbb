@@ -382,8 +382,10 @@ impl<'a> AtlasTextureLoader<'a> {
             suffix: String,
         }
         let mut resolved: Vec<Option<AtlasTextureEntry>> = vec![None; entries.len()];
-        let mut paletted_groups: IndexMap<(usize, ResourceLocation), Vec<PlannedPermutationTarget>> =
-            IndexMap::new();
+        let mut paletted_groups: IndexMap<
+            (usize, ResourceLocation),
+            Vec<PlannedPermutationTarget>,
+        > = IndexMap::new();
         let mut unstitch_groups: IndexMap<usize, Vec<(usize, UnstitchRegion)>> = IndexMap::new();
 
         for (slot, entry) in entries.into_values().enumerate() {
@@ -442,13 +444,8 @@ impl<'a> AtlasTextureLoader<'a> {
                 .iter()
                 .map(|(item, image)| (item.suffix.as_str(), image.as_ref()))
                 .collect();
-            let outputs = apply_palette_permutations(
-                &base,
-                &key,
-                key_indices,
-                &palette_refs,
-                self.budget,
-            )?;
+            let outputs =
+                apply_palette_permutations(&base, &key, key_indices, &palette_refs, self.budget)?;
             for ((item, _), rgba) in surviving.into_iter().zip(outputs) {
                 let image = SpriteImage::new(item.id, base.width, base.height, rgba)?;
                 resolved[item.slot] = Some(AtlasTextureEntry::Image(image));
@@ -2384,11 +2381,36 @@ mod tests {
         std::fs::create_dir_all(base_assets.join("textures/palettes")).unwrap();
         std::fs::create_dir_all(base_assets.join("textures/custom")).unwrap();
         // Base trim + palette are 4x4 (64 bytes each); surviving replacement is 1x1 (4 bytes).
-        write_rgba_png(&base_assets.join("textures/trims/base.png"), 4, 4, &[10, 20, 30, 255].repeat(16));
-        write_rgba_png(&base_assets.join("textures/palettes/key.png"), 4, 4, &[10, 20, 30, 255].repeat(16));
-        write_rgba_png(&base_assets.join("textures/palettes/gold.png"), 4, 4, &[250, 210, 40, 255].repeat(16));
-        write_rgba_png(&base_assets.join("textures/palettes/iron.png"), 4, 4, &[200, 200, 200, 255].repeat(16));
-        write_rgba_png(&base_assets.join("textures/custom/gold.png"), 1, 1, &[1, 2, 3, 255]);
+        write_rgba_png(
+            &base_assets.join("textures/trims/base.png"),
+            4,
+            4,
+            &[10, 20, 30, 255].repeat(16),
+        );
+        write_rgba_png(
+            &base_assets.join("textures/palettes/key.png"),
+            4,
+            4,
+            &[10, 20, 30, 255].repeat(16),
+        );
+        write_rgba_png(
+            &base_assets.join("textures/palettes/gold.png"),
+            4,
+            4,
+            &[250, 210, 40, 255].repeat(16),
+        );
+        write_rgba_png(
+            &base_assets.join("textures/palettes/iron.png"),
+            4,
+            4,
+            &[200, 200, 200, 255].repeat(16),
+        );
+        write_rgba_png(
+            &base_assets.join("textures/custom/gold.png"),
+            1,
+            1,
+            &[1, 2, 3, 255],
+        );
         write_json(
             &base_assets.join("atlases/items.json"),
             r#"{
@@ -2430,7 +2452,8 @@ mod tests {
         let roots = PackRoots::from_root(&root)
             .unwrap()
             .with_resource_pack_dirs([overlay.clone()]);
-        let selected = crate::SelectedClientPackStack::from_startup_dirs(&roots, [overlay]).unwrap();
+        let selected =
+            crate::SelectedClientPackStack::from_startup_dirs(&roots, [overlay]).unwrap();
         // A 16-byte image budget cannot fit any 4x4 palette or base PNG (64B each), so reload
         // succeeds only if all discarded paletted permutations are skipped before decoding.
         let tight = roots
@@ -2438,9 +2461,15 @@ mod tests {
             .unwrap();
         let images = tight.load_atlas_texture_images("items").unwrap();
         let ids: Vec<&str> = images.iter().map(|img| img.id.as_str()).collect();
-        assert_eq!(ids, vec!["minecraft:missingno", "minecraft:trims/base_gold"]);
+        assert_eq!(
+            ids,
+            vec!["minecraft:missingno", "minecraft:trims/base_gold"]
+        );
         assert_eq!(images[1].rgba, vec![1, 2, 3, 255]);
-        assert_eq!(tight.resource_image_memory_observation().charged_rgba_bytes, 4);
+        assert_eq!(
+            tight.resource_image_memory_observation().charged_rgba_bytes,
+            4
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }

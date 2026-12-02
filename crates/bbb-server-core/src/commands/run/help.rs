@@ -44,11 +44,7 @@ pub(super) fn help(
     Ok(i32::try_from(usage.len()).expect("the command tree fits in i32"))
 }
 
-fn smart_usage(
-    node: u16,
-    permission: CommandPermission,
-    enabled_features: &[&str],
-) -> Vec<String> {
+fn smart_usage(node: u16, permission: CommandPermission, enabled_features: &[&str]) -> Vec<String> {
     let optional = catalog::node(node).executable;
     catalog::usable_children_with_features(node, permission, enabled_features)
         .map(|child| usage(child, permission, enabled_features, optional, false))
@@ -84,8 +80,8 @@ fn usage(
     }
 
     let child_optional = current.executable;
-    let children =
-        catalog::usable_children_with_features(node, permission, enabled_features).collect::<Vec<_>>();
+    let children = catalog::usable_children_with_features(node, permission, enabled_features)
+        .collect::<Vec<_>>();
     if children.len() == 1 {
         let child = usage(
             children[0],

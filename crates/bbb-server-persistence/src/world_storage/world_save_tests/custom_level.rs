@@ -210,7 +210,10 @@ fn nested_dimension_ids_open_and_save_independently() {
         .value = NbtSummaryValue::Long(44);
 
     write_region_document(&paths.dimension_dir(&sky).join("region"), &sky_chunk);
-    write_region_document(&paths.dimension_dir(&islands).join("region"), &islands_chunk);
+    write_region_document(
+        &paths.dimension_dir(&islands).join("region"),
+        &islands_chunk,
+    );
     write_region_document(
         &paths.dimension_dir(&region_islands).join("region"),
         &region_islands_chunk,

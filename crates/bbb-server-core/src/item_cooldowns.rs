@@ -85,10 +85,7 @@ impl ItemCooldowns {
         ticks: i32,
         content_registry: &ContentRegistry,
     ) -> Result<Cooldown> {
-        Ok(self.add_group_cooldown(
-            cooldown_group(item, content_registry)?.to_owned(),
-            ticks,
-        ))
+        Ok(self.add_group_cooldown(cooldown_group(item, content_registry)?.to_owned(), ticks))
     }
 
     /// `ItemCooldowns.addCooldown(Identifier, int)` (`ItemCooldowns.java:58-61`).

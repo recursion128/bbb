@@ -7,9 +7,9 @@ use bbb_server_datapack::loot::LootCondition;
 #[cfg(test)]
 use bbb_server_datapack::startup::DatapackStartup;
 
-pub use crate::enchantment_entity_effects::EnchantmentEntityEffect;
 #[cfg(test)]
 use crate::enchantment_entity_effects::enchantment_document;
+pub use crate::enchantment_entity_effects::EnchantmentEntityEffect;
 use crate::enchantment_entity_effects::{component, parse_entity_effect};
 
 pub const HIT_BLOCK_EFFECT: &str = "minecraft:hit_block";

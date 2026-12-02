@@ -625,14 +625,16 @@ mod tests {
                 });
                 for lx in 0..16 {
                     for lz in 0..16 {
-                        assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-                            pos: bbb_protocol::packets::BlockPos {
-                                x: cx * 16 + lx,
-                                y: 0,
-                                z: cz * 16 + lz,
-                            },
-                            block_state_id: stone_state_id,
-                        }));
+                        assert!(
+                            world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                                pos: bbb_protocol::packets::BlockPos {
+                                    x: cx * 16 + lx,
+                                    y: 0,
+                                    z: cz * 16 + lz,
+                                },
+                                block_state_id: stone_state_id,
+                            })
+                        );
                     }
                 }
             }

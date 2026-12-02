@@ -10,7 +10,9 @@ use bbb_protocol::packets::{
     ResourcePackResponseAction, ServerLinks, ShowDialog, Transfer, UpdateEnabledFeatures,
     UpdateTags,
 };
-use bbb_protocol::{ComponentStyle, NbtSummaryEntry, NbtSummaryValue, RichTextComponent, StyledTextRun};
+use bbb_protocol::{
+    ComponentStyle, NbtSummaryEntry, NbtSummaryValue, RichTextComponent, StyledTextRun,
+};
 use serde::{Deserialize, Serialize};
 
 use super::ConnectionState;
@@ -194,11 +196,8 @@ fn strip_presentational_component(
                     return None;
                 }
                 *remaining_bytes -= name_cost;
-                let stripped = strip_presentational_component(
-                    &entry.value,
-                    remaining_bytes,
-                    remaining_nodes,
-                )?;
+                let stripped =
+                    strip_presentational_component(&entry.value, remaining_bytes, remaining_nodes)?;
                 out.push(NbtSummaryEntry {
                     name: entry.name.clone(),
                     value: stripped,

@@ -324,10 +324,12 @@ mod tests {
             light: bbb_client_world::LightData::default(),
         });
         for y in 0..=1 {
-            assert!(world.apply_block_update(bbb_protocol::packets::BlockUpdate {
-                pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 0 },
-                block_state_id: stone,
-            }));
+            assert!(
+                world.apply_block_update(bbb_protocol::packets::BlockUpdate {
+                    pos: bbb_protocol::packets::BlockPos { x: 0, y, z: 0 },
+                    block_state_id: stone,
+                })
+            );
         }
         let pos = BlockPos { x: 0, y: 2, z: 0 };
         assert!(!supports_ambient_desert_dry_vegetation_sound(&world, pos));

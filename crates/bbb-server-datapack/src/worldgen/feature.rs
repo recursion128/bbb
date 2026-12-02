@@ -131,9 +131,11 @@ impl ConfiguredFeature {
         let block_state = |v: &Json| value::block_state_with_content_registry(v, content_registry);
         let provider =
             |v: &Json| BlockStateProvider::decode_with_content_registry(v, content_registry);
-        let predicate = |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
-        let placed =
-            |v: &Json| PlacedFeatureHolder::decode_placed_with_content_registry(v, content_registry);
+        let predicate =
+            |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
+        let placed = |v: &Json| {
+            PlacedFeatureHolder::decode_placed_with_content_registry(v, content_registry)
+        };
         Ok(match type_id {
             "minecraft:no_op" => Self::NoOp,
             "minecraft:tree" => Self::Tree(Box::new(
@@ -321,11 +323,11 @@ impl ConfiguredFeature {
                     default: c.req("default", placed)?,
                 })
             }
-            "minecraft:simple_random_selector" => Self::SimpleRandomSelector(
-                c()?.req("features", |v| {
+            "minecraft:simple_random_selector" => {
+                Self::SimpleRandomSelector(c()?.req("features", |v| {
                     PlacedFeatureSet::decode(v, content_registry)
-                })?,
-            ),
+                })?)
+            }
             "minecraft:random_boolean_selector" => {
                 let c = c()?;
                 Self::RandomBooleanSelector {
@@ -333,7 +335,9 @@ impl ConfiguredFeature {
                     feature_false: c.req("feature_false", placed)?,
                 }
             }
-            "minecraft:geode" => Self::Geode(Box::new(GeodeConfig::decode(&c()?, content_registry)?)),
+            "minecraft:geode" => {
+                Self::Geode(Box::new(GeodeConfig::decode(&c()?, content_registry)?))
+            }
             "minecraft:dripstone_cluster" => {
                 Self::DripstoneCluster(DripstoneClusterConfig::decode(&c()?)?)
             }
@@ -642,7 +646,8 @@ pub struct SpikeConfig {
 
 impl SpikeConfig {
     fn decode(c: &Obj<'_>, content_registry: &ContentRegistry) -> Result<Self> {
-        let predicate = |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
+        let predicate =
+            |v: &Json| BlockPredicate::decode_with_content_registry(v, content_registry);
         Ok(Self {
             state: c.req("state", |v| {
                 value::block_state_with_content_registry(v, content_registry)

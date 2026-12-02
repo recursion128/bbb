@@ -63,16 +63,16 @@ mod recipe_book;
 mod recipe_book_lifecycle;
 mod screen;
 use anvil::*;
+pub(crate) use anvil::{anvil_rename_entry_consumes_key, anvil_screen_is_open};
 use menu_widgets::*;
 use recipe_book::*;
-use screen::{
-    sync_beacon_effect_selection, sync_loom_pattern_scroll, sync_loom_pattern_state,
-    sync_stonecutter_recipe_scroll,
-};
-pub(crate) use anvil::{anvil_rename_entry_consumes_key, anvil_screen_is_open};
 pub(crate) use recipe_book::{
     maybe_close_narrow_recipe_book, recipe_book_search_entry_consumes_key,
     recipe_book_search_is_active, recipe_book_visible_tab_indices,
+};
+use screen::{
+    sync_beacon_effect_selection, sync_loom_pattern_scroll, sync_loom_pattern_state,
+    sync_stonecutter_recipe_scroll,
 };
 pub(crate) use screen::{
     sync_beacon_effect_selection_state, sync_loom_pattern_state_for_hud,

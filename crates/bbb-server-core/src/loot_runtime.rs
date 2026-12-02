@@ -1407,9 +1407,11 @@ impl Eval<'_> {
     /// `LootTable.createStackSplitter`. `isItemEnabled` is constantly true
     /// here: no 26.1 item or block declares `requiredFeatures`.
     fn split_stack(&self, stack: LootStack, path: &str, out: &mut Vec<LootStack>) -> Result<()> {
-        let limit =
-            crate::inventory::item_rules::max_stack_size_with_registry(&stack, self.content_registry())
-                .map_err(|error| self.catalog(path, error))?;
+        let limit = crate::inventory::item_rules::max_stack_size_with_registry(
+            &stack,
+            self.content_registry(),
+        )
+        .map_err(|error| self.catalog(path, error))?;
         if stack_count(&stack) <= limit {
             out.push(stack);
             return Ok(());

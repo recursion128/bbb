@@ -349,7 +349,11 @@ impl TestWorld {
         self.path_distance
     }
 
-    pub(crate) fn body_prepare_path(&mut self, pos: BlockPos, reach_range: i32) -> Option<MemoryPath> {
+    pub(crate) fn body_prepare_path(
+        &mut self,
+        pos: BlockPos,
+        reach_range: i32,
+    ) -> Option<MemoryPath> {
         self.prepare_path_calls.push((pos, reach_range));
         self.prepared_target = Some((pos, reach_range));
         self.prepared_path = self

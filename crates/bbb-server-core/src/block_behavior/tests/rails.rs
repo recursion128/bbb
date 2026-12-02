@@ -268,7 +268,12 @@ fn a_custom_block_beside_a_plain_rail_does_not_panic_on_neighbor_update() {
     let east_pos = at(5, RAIL_Y, 4);
     let west_pos = at(3, RAIL_Y, 4);
     world.set_block(overworld, at(4, FLOOR_Y, 4), stone(), SET_BLOCK_UPDATE_ALL);
-    world.set_block(overworld, rail_pos, rail("north_south"), SET_BLOCK_UPDATE_ALL);
+    world.set_block(
+        overworld,
+        rail_pos,
+        rail("north_south"),
+        SET_BLOCK_UPDATE_ALL,
+    );
 
     // `/setblock` path (`update_neighbours_on_block_set` -> `rail::neighbor_changed`).
     world

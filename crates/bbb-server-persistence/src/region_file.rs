@@ -1276,12 +1276,7 @@ impl RegionFileStore {
             .join(format!("c.{global_x}.{global_z}.mcc"))
     }
 
-    fn staged_external_path(
-        &self,
-        global_x: i32,
-        global_z: i32,
-        sector_offset: u32,
-    ) -> PathBuf {
+    fn staged_external_path(&self, global_x: i32, global_z: i32, sector_offset: u32) -> PathBuf {
         self.external_dir
             .join(format!(".c.{global_x}.{global_z}.s{sector_offset}.mcc"))
     }
@@ -1389,7 +1384,10 @@ impl RegionFileStore {
     }
 
     fn remove_external_if_exists(&self, global_x: i32, global_z: i32) -> SaveResult<()> {
-        remove_file_if_exists(&self.external_path(global_x, global_z), "removing external chunk")
+        remove_file_if_exists(
+            &self.external_path(global_x, global_z),
+            "removing external chunk",
+        )
     }
 
     fn remove_staged_external_if_exists(
@@ -2893,9 +2891,15 @@ mod tests {
 
         let unpadded_verified =
             RegionFileStore::new(&unpadded_path, &external, WorldSaveLimits::default()).unwrap();
-        assert_eq!(unpadded_verified.read_chunk(32, 0).unwrap(), Some(document(70)));
+        assert_eq!(
+            unpadded_verified.read_chunk(32, 0).unwrap(),
+            Some(document(70))
+        );
         assert_eq!(unpadded_verified.read_chunk(33, 0).unwrap(), None);
-        assert_eq!(unpadded_verified.read_chunk(34, 0).unwrap(), Some(document(72)));
+        assert_eq!(
+            unpadded_verified.read_chunk(34, 0).unwrap(),
+            Some(document(72))
+        );
         drop(unpadded_verified);
 
         fs::remove_dir_all(root).unwrap();

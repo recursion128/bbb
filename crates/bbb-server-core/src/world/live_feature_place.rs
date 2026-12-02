@@ -1017,7 +1017,16 @@ mod tests {
                     );
                 }
             }
-            let _ = WorldGenLevel::set_block(level, BlockPos { x: 10, y: 80, z: 10 }, stone, 2);
+            let _ = WorldGenLevel::set_block(
+                level,
+                BlockPos {
+                    x: 10,
+                    y: 80,
+                    z: 10,
+                },
+                stone,
+                2,
+            );
         });
         assert!(world.place_live_configured_feature(
             dimension,
@@ -1034,7 +1043,11 @@ mod tests {
         assert_eq!(
             stored_block_state(
                 &world.level_by_id(&dimension).chunks,
-                BlockPos { x: 10, y: 81, z: 10 },
+                BlockPos {
+                    x: 10,
+                    y: 81,
+                    z: 10
+                },
             ),
             snow
         );
@@ -1089,9 +1102,7 @@ mod tests {
             .ids()
             .into_iter()
             .filter_map(|id| entities.get(id))
-            .find(|entity| {
-                matches!(entity.data(), crate::entity::EntityData::EndCrystal(_))
-            })
+            .find(|entity| matches!(entity.data(), crate::entity::EntityData::EndCrystal(_)))
             .expect("live end_spike must spawn an EndCrystal entity");
         assert!(crystal.invulnerable());
         let crate::entity::EntityData::EndCrystal(crystal_data) = crystal.data() else {

@@ -1525,7 +1525,9 @@ fn structure_block_editor_mode_visibility_and_controls_are_exact() {
         layout.option,
     ));
     assert!(!input.structure_block_editor_hud_state().unwrap().show_air);
-    let preview = input.structure_block_preview().expect("live preview active");
+    let preview = input
+        .structure_block_preview()
+        .expect("live preview active");
     assert_eq!(preview.pos, pos);
     assert_eq!(preview.mode, StructureBlockMode::Save);
     assert_eq!(preview.rotation, StructureBlockRotation::Clockwise180);
@@ -1675,14 +1677,12 @@ fn structure_block_and_test_instance_actions_work_with_keyboard_only() {
             .unwrap()
             .save_enabled
     );
-    assert!(
-        !input
-            .screen
-            .test_instance_block()
-            .unwrap()
-            .visible_focuses()
-            .contains(&TestFocus::Save)
-    );
+    assert!(!input
+        .screen
+        .test_instance_block()
+        .unwrap()
+        .visible_focuses()
+        .contains(&TestFocus::Save));
     while input.screen.test_instance_block().unwrap().focus != TestFocus::Run {
         input.handle_test_instance_block_editor_key(
             &mut counters,
@@ -1936,7 +1936,10 @@ fn structure_block_editor_filters_names_cycles_modes_and_cancels_without_packet(
         );
     }
     assert_eq!(
-        input.structure_block_editor_hud_state().unwrap().focus_index,
+        input
+            .structure_block_editor_hud_state()
+            .unwrap()
+            .focus_index,
         9
     );
 

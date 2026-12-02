@@ -766,14 +766,24 @@ fn restoring_dummy_block_entities_promotes_live_objects_and_drops_stale_markers(
         level.chunks.try_load_column(0, 0).unwrap();
         level.saved_chunks.insert((0, 0));
     }
-    assert!(world.set_block(overworld, chest_pos, chest_state, crate::fluid::SET_BLOCK_UPDATE_ALL));
+    assert!(world.set_block(
+        overworld,
+        chest_pos,
+        chest_state,
+        crate::fluid::SET_BLOCK_UPDATE_ALL
+    ));
     assert!(world.set_block(
         overworld,
         furnace_pos,
         furnace_state,
         crate::fluid::SET_BLOCK_UPDATE_ALL
     ));
-    assert!(world.set_block(overworld, stone_pos, stone_state, crate::fluid::SET_BLOCK_UPDATE_ALL));
+    assert!(world.set_block(
+        overworld,
+        stone_pos,
+        stone_state,
+        crate::fluid::SET_BLOCK_UPDATE_ALL
+    ));
 
     let request = world
         .save_request(1_786_000_000_100, 10, RegionCompression::Zlib)
@@ -862,10 +872,12 @@ fn restoring_dummy_block_entities_promotes_live_objects_and_drops_stale_markers(
         .block_entities()
         .iter()
         .filter_map(|record| {
-            record.iter().find_map(|entry| match (&entry.name, &entry.value) {
-                (name, NbtSummaryValue::String(id)) if name == "id" => id.try_to_string().ok(),
-                _ => None,
-            })
+            record
+                .iter()
+                .find_map(|entry| match (&entry.name, &entry.value) {
+                    (name, NbtSummaryValue::String(id)) if name == "id" => id.try_to_string().ok(),
+                    _ => None,
+                })
         })
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
@@ -1085,12 +1097,9 @@ fn amortized_autosave_reconciles_cross_chunk_move_and_rider_dismount_before_fina
         .entity_writes
         .iter()
         .map(|write| {
-            let parsed = Java26EntityChunkData::parse(
-                write.document.clone(),
-                write.chunk_x,
-                write.chunk_z,
-            )
-            .unwrap();
+            let parsed =
+                Java26EntityChunkData::parse(write.document.clone(), write.chunk_x, write.chunk_z)
+                    .unwrap();
             let mut uuids: Vec<_> = parsed.entities().map(|entity| entity.uuid()).collect();
             uuids.sort();
             ((write.chunk_x, write.chunk_z), uuids)

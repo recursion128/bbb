@@ -473,10 +473,7 @@ impl RailShape {
     const fn is_slope(self) -> bool {
         matches!(
             self,
-            Self::AscendingEast
-                | Self::AscendingWest
-                | Self::AscendingNorth
-                | Self::AscendingSouth
+            Self::AscendingEast | Self::AscendingWest | Self::AscendingNorth | Self::AscendingSouth
         )
     }
 
@@ -1327,8 +1324,8 @@ fn adjust_to_rails_experimental(
     }
 
     let flipped = data_of(entity).flipped;
-    let mut y_rot =
-        180.0 - (horizontal_out_dir.z.atan2(horizontal_out_dir.x) * 180.0 / std::f64::consts::PI) as f32;
+    let mut y_rot = 180.0
+        - (horizontal_out_dir.z.atan2(horizontal_out_dir.x) * 180.0 / std::f64::consts::PI) as f32;
     if flipped {
         y_rot += 180.0;
     }
@@ -1600,7 +1597,11 @@ fn step_along_track_experimental(
             y: EXPERIMENTAL_ON_RAIL_Y_OFFSET,
             z: 0.0,
         })
-        .plus(horizontal_out_dir.normalize().scale(EXPERIMENTAL_STEP_EPSILON));
+        .plus(
+            horizontal_out_dir
+                .normalize()
+                .scale(EXPERIMENTAL_STEP_EPSILON),
+        );
     if in_hill && !shape.is_descending(movement) {
         out_position.y += 1.0;
     }
@@ -1615,7 +1616,8 @@ fn step_along_track_experimental(
     } else {
         1.0
     };
-    let mut new_position = old_position.plus(movement.normalize().scale(movement_left * hill_scale));
+    let mut new_position =
+        old_position.plus(movement.normalize().scale(movement_left * hill_scale));
     if old_position.distance_to_sqr(out_position) <= old_position.distance_to_sqr(new_position) {
         movement_left = vec_horiz_dist(vec_sub(out_position, new_position));
         new_position = out_position;

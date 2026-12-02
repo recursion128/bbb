@@ -607,7 +607,9 @@ impl AtlasAnimationMipCache {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("animated sprite {} has no frames", cached.id))?;
             let current = schedule.frame_at_tick(tick);
-            if !schedule.interpolate && schedule.frame_index_at_tick(previous_tick) == current.frame_index {
+            if !schedule.interpolate
+                && schedule.frame_index_at_tick(previous_tick) == current.frame_index
+            {
                 continue;
             }
             let current_mips = cached.frame_mips(current.frame_index)?;
@@ -1076,7 +1078,8 @@ impl AtlasPacker {
         }
 
         let sprite_mips = {
-            let build_mips = |image: &SpriteImage| build_sprite_mips_for_tick(image, tick, mip_level);
+            let build_mips =
+                |image: &SpriteImage| build_sprite_mips_for_tick(image, tick, mip_level);
             if crate::can_use_rayon() {
                 use rayon::prelude::*;
                 images
@@ -2549,7 +2552,9 @@ mod tests {
             .layout
             .prepare_animation_mip_cache(&images, 1)
             .unwrap();
-        let frame0_mip1 = &cache.sprites[0].as_ref().unwrap().frames[0].as_ref().unwrap()[1];
+        let frame0_mip1 = &cache.sprites[0].as_ref().unwrap().frames[0]
+            .as_ref()
+            .unwrap()[1];
         let alphas: std::collections::BTreeSet<u8> = frame0_mip1
             .rgba
             .as_chunks::<4>()
@@ -2565,7 +2570,12 @@ mod tests {
         let content_y = sprite.content.y >> 1;
         for y in 0..8 {
             for x in 0..8 {
-                let atlas_px = pixel(&atlas.levels[1].rgba, atlas.levels[1].width, content_x + x, content_y + y);
+                let atlas_px = pixel(
+                    &atlas.levels[1].rgba,
+                    atlas.levels[1].width,
+                    content_x + x,
+                    content_y + y,
+                );
                 let cache_px = pixel(&frame0_mip1.rgba, 8, x, y);
                 assert_eq!(atlas_px, cache_px);
             }

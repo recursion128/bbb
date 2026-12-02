@@ -59,9 +59,7 @@ fn write_options_storage(_path: &Path, rendered: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("browser localStorage is unavailable for options.txt"))?;
     storage
         .set_item("bbb.options.txt", rendered)
-        .map_err(|err| {
-            anyhow::anyhow!("unable to persist options.txt in localStorage: {err:?}")
-        })?;
+        .map_err(|err| anyhow::anyhow!("unable to persist options.txt in localStorage: {err:?}"))?;
     Ok(())
 }
 
@@ -1183,8 +1181,7 @@ mod tests {
     #[test]
     fn unrelated_web_save_preserves_saved_and_concurrently_updated_resource_pack_lists() {
         let path = unique_options_path("web-preserve-packs");
-        let mut tab_a =
-            ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
+        let mut tab_a = ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
         tab_a
             .save_web_raw_overrides(&[
                 ("resourcePacks", r#"["vanilla","file/example.zip"]"#),
@@ -1192,8 +1189,7 @@ mod tests {
             ])
             .unwrap();
 
-        let mut tab_b =
-            ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
+        let mut tab_b = ClientOptionsFile::load(path.clone(), ClientOptionHost::default()).unwrap();
         tab_b
             .save_web_raw_overrides(&[("resourcePacks", r#"["vanilla","file/tab-b.zip"]"#)])
             .unwrap();

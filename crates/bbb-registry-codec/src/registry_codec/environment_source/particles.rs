@@ -310,10 +310,7 @@ fn parse_particle_block_state(
                 return Some(spec.first_state_id);
             }
             if properties.len() == 1 {
-                let offset = properties
-                    .get("bbb_state_offset")?
-                    .parse::<u16>()
-                    .ok()?;
+                let offset = properties.get("bbb_state_offset")?.parse::<u16>().ok()?;
                 return (offset < spec.state_count)
                     .then(|| spec.first_state_id.saturating_add(i32::from(offset)));
             }

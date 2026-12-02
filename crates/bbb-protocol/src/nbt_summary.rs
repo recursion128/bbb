@@ -611,7 +611,10 @@ impl JsonToNbtInput for serde_json::Value {
     ) -> Result<()> {
         if let serde_json::Value::Object(entries) = self {
             for (name, value) in entries {
-                visit(std::borrow::Cow::Owned(JavaString::from(name.as_str())), value)?;
+                visit(
+                    std::borrow::Cow::Owned(JavaString::from(name.as_str())),
+                    value,
+                )?;
             }
         }
         Ok(())

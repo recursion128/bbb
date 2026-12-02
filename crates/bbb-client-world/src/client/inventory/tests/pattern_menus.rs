@@ -1116,7 +1116,8 @@ fn apply_local_cartography_table_result_quick_move_predicts_single_input_consump
 }
 
 #[test]
-fn apply_local_cartography_table_result_pickup_consumes_stacked_inputs_and_quick_move_keeps_server_authority() {
+fn apply_local_cartography_table_result_pickup_consumes_stacked_inputs_and_quick_move_keeps_server_authority(
+) {
     let mut store = WorldStore::new();
     store.apply_open_screen(ProtocolOpenScreen {
         container_id: 7,
@@ -1157,7 +1158,10 @@ fn apply_local_cartography_table_result_pickup_consumes_stacked_inputs_and_quick
         pickup.changed_slots,
         BTreeMap::from([
             (CARTOGRAPHY_TABLE_MAP_SLOT, hashed_item_stack(42, 1)),
-            (CARTOGRAPHY_TABLE_ADDITIONAL_SLOT, ProtocolHashedStack::Empty),
+            (
+                CARTOGRAPHY_TABLE_ADDITIONAL_SLOT,
+                ProtocolHashedStack::Empty
+            ),
             (CARTOGRAPHY_TABLE_RESULT_SLOT, ProtocolHashedStack::Empty),
         ])
     );

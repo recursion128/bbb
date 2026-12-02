@@ -36,9 +36,7 @@ fn raw_parts(
             // `ComponentRenderUtils.stripColor` (`ComponentRenderUtils.java:20-29`):
             // when `chatColors` is false, strip legacy `§` formatting codes per fragment
             // while preserving the component's structured style and interaction spans.
-            if !chat_colors
-                && ch == '§'
-                && chars.peek().copied().is_some_and(is_legacy_strip_code)
+            if !chat_colors && ch == '§' && chars.peek().copied().is_some_and(is_legacy_strip_code)
             {
                 chars.next();
                 offset += 2;

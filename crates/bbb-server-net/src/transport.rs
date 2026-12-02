@@ -70,9 +70,9 @@ impl RawTransport {
         self.flush_writes().await?;
         match packet.payload {
             OutboundPacketPayload::Raw { packet_id, payload } => {
-                let frame =
-                    self.encoder
-                        .encode(packet_id, &payload, self.compression_threshold)?;
+                let frame = self
+                    .encoder
+                    .encode(packet_id, &payload, self.compression_threshold)?;
                 Self::write_frame(&mut self.stream, frame).await?;
             }
             OutboundPacketPayload::PreFramed(prepared) => {

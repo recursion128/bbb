@@ -1605,7 +1605,8 @@ fn glowing_item_frame_submits_outline_for_visible_border_and_non_map_item() {
         values: vec![
             EntityDataValue {
                 data_id: accessors.shared_flags_data_id,
-                serializer_id: bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+                serializer_id:
+                    bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
                 value: EntityDataValueKind::Byte(accessors.glowing_mask),
             },
             EntityDataValue {
@@ -1649,7 +1650,8 @@ fn glowing_item_frame_submits_outline_for_visible_border_and_non_map_item() {
         id: 701,
         values: vec![EntityDataValue {
             data_id: accessors.shared_flags_data_id,
-            serializer_id: bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
+            serializer_id:
+                bbb_protocol::entity_data_serializers::VANILLA_ENTITY_DATA_SERIALIZER_BYTE_ID,
             value: EntityDataValueKind::Byte(accessors.glowing_mask | accessors.invisible_mask),
         }],
     }));
@@ -1768,11 +1770,7 @@ fn held_and_shelf_clocks_compasses_and_fishing_rods_use_owner_context() {
     });
     world.apply_default_spawn_position(bbb_protocol::packets::SetDefaultSpawnPosition {
         dimension: "minecraft:overworld".to_string(),
-        pos: ProtocolBlockPos {
-            x: 10,
-            y: 64,
-            z: 0,
-        },
+        pos: ProtocolBlockPos { x: 10, y: 64, z: 0 },
         yaw: 0.0,
         pitch: 0.0,
     });

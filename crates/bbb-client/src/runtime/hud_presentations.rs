@@ -640,14 +640,16 @@ impl HudRenderRuntime {
                     self.container_fast_patches += 1;
                 }
                 return (
-                    RendererFrameUpdate::Replace(Box::new(super::render_extract::HudScreensFrame {
-                        hud_inventory_screen: Some(screen),
-                        hud_inventory_bundle_tooltip: bundle_tooltip,
-                        hud_screen_present: true,
-                        hud_ingame_ui_present: true,
-                        hud_screen_blur: false,
-                        ..Default::default()
-                    })),
+                    RendererFrameUpdate::Replace(Box::new(
+                        super::render_extract::HudScreensFrame {
+                            hud_inventory_screen: Some(screen),
+                            hud_inventory_bundle_tooltip: bundle_tooltip,
+                            hud_screen_present: true,
+                            hud_ingame_ui_present: true,
+                            hud_screen_blur: false,
+                            ..Default::default()
+                        },
+                    )),
                     None,
                 );
             }

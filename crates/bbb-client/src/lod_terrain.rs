@@ -542,7 +542,10 @@ mod tests {
             upserts,
             vec![ChunkPos { x: 9, z: 0 }, ChunkPos { x: 17, z: 0 }]
         );
-        assert_eq!(chunks[&ChunkPos { x: 10, z: 0 }].vertices.as_ptr(), cached_ptr);
+        assert_eq!(
+            chunks[&ChunkPos { x: 10, z: 0 }].vertices.as_ptr(),
+            cached_ptr
+        );
         assert_eq!(resident.len(), 3);
     }
 

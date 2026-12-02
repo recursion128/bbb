@@ -290,13 +290,16 @@ fn block_state_matches_heightmap(
             | HeightmapPredicate::MotionBlockingNoLeaves => spec.full_cube_collision,
         };
     }
-    let Some(block_name) = bbb_protocol::block_state_types::vanilla_block_state_name(block_state_id)
+    let Some(block_name) =
+        bbb_protocol::block_state_types::vanilla_block_state_name(block_state_id)
     else {
         return true;
     };
     match predicate {
         HeightmapPredicate::WorldSurface => !block_name_is_air(block_name),
-        HeightmapPredicate::OceanFloor => vanilla_block_state_blocks_motion(block_state_id, block_name),
+        HeightmapPredicate::OceanFloor => {
+            vanilla_block_state_blocks_motion(block_state_id, block_name)
+        }
         HeightmapPredicate::MotionBlocking => {
             vanilla_block_state_blocks_motion(block_state_id, block_name)
                 || vanilla_block_state_has_fluid(block_state_id)

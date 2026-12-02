@@ -90,9 +90,10 @@ fn insert_plain(
         let Some(current) = inventory.item(slot) else {
             continue;
         };
-        let current_facts = item::merge_facts_with_registry(current, registry).ok_or_else(|| {
-            field_error("Inventory", "stored stack merge facts cannot be resolved")
-        })?;
+        let current_facts =
+            item::merge_facts_with_registry(current, registry).ok_or_else(|| {
+                field_error("Inventory", "stored stack merge facts cannot be resolved")
+            })?;
         if current
             .same_item_same_effective_components(&incoming, items)
             .map_err(|error| field_error("Inventory", error.to_string()))?

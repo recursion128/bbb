@@ -357,7 +357,19 @@ fn upgrade_data_schedules_neighbor_ticks_into_already_registered_neighbor_chunk(
     let neighbor = (1, 0);
     let mut neighbor_column = store.generated_column();
     neighbor_column
-        .set_block_state(0, 0, 1, state("minecraft:oak_leaves", &[("distance", "7"), ("persistent", "false"), ("waterlogged", "true")]))
+        .set_block_state(
+            0,
+            0,
+            1,
+            state(
+                "minecraft:oak_leaves",
+                &[
+                    ("distance", "7"),
+                    ("persistent", "false"),
+                    ("waterlogged", "true"),
+                ],
+            ),
+        )
         .unwrap();
     store.insert_column(neighbor.0, neighbor.1, neighbor_column);
     store.loaded_mut(neighbor).storage_backed_generation = true;
@@ -419,8 +431,8 @@ fn upgrade_data_schedules_neighbor_ticks_into_already_registered_neighbor_chunk(
 
 #[test]
 fn upgrade_data_fence_shape_repair_uses_active_registry_tags() {
-    use std::sync::Arc;
     use crate::registry_tags::RegistryTagSnapshot;
+    use std::sync::Arc;
 
     let mut store = ChunkStore::new(
         crate::world_creation::default_overworld_level_source().unwrap(),

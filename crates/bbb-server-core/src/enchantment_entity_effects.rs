@@ -17,9 +17,9 @@ use bbb_server_datapack::startup::DatapackStartup;
 use bbb_server_datapack::worldgen::{BlockPredicate, BlockStateProvider};
 use rustc_hash::FxHashMap;
 
+use crate::enchantment_facts::ENCHANTMENT_REGISTRY;
 #[cfg(test)]
 use crate::enchantment_facts::{builtin_enchantment_documents, builtin_enchantment_registry};
-use crate::enchantment_facts::ENCHANTMENT_REGISTRY;
 use bbb_registry_codec::level_based_value::LevelBasedValue;
 
 pub const POST_ATTACK_EFFECT: &str = "minecraft:post_attack";

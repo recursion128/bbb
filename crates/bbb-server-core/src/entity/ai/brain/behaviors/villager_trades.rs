@@ -156,7 +156,12 @@ impl BehaviorHooks for ShowTradesToPlayer {
         };
     }
 
-    fn tick(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn tick(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         let Some(target) = tick.memory_entity(MemoryModuleType::InteractionTarget) else {
             return;
         };
@@ -200,7 +205,12 @@ impl BehaviorHooks for ShowTradesToPlayer {
         self.look_time -= 1;
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_, '_, '_>, _context: &mut BrainTickContext, _timestamp: i64) {
+    fn stop(
+        &mut self,
+        tick: &mut BrainTick<'_, '_, '_>,
+        _context: &mut BrainTickContext,
+        _timestamp: i64,
+    ) {
         tick.erase_memory(MemoryModuleType::InteractionTarget);
         Self::hold(tick, VillagerHeldItem::Clear);
         self.player_item = None;

@@ -277,7 +277,8 @@ pub(crate) fn entity_within_interaction_range(
     let Some(player_pose) = player_pose else {
         return false;
     };
-    let eye = eye_position_from_player_pose(player_pose, world.local_player_eye_height(player_pose));
+    let eye =
+        eye_position_from_player_pose(player_pose, world.local_player_eye_height(player_pose));
     let max_range = entity_interaction_range(world);
     let max_range_sq = max_range * max_range;
     if let Some(target) = world

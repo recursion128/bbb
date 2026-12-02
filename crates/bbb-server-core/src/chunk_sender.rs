@@ -158,9 +158,7 @@ impl PlayerChunkSender {
                 std::collections::BinaryHeap::with_capacity(max_batch_size);
             for &chunk in &self.pending_chunks {
                 let key = (distance_squared(player_chunk, chunk), chunk);
-                if heap.len() == max_batch_size
-                    && heap.peek().is_some_and(|&worst| key >= worst)
-                {
+                if heap.len() == max_batch_size && heap.peek().is_some_and(|&worst| key >= worst) {
                     continue;
                 }
                 if !ready(chunk) {

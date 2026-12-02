@@ -985,9 +985,7 @@ void main() {
 }
 "#;
     let packed_terrain = adapt_terrain_stage(terrain_vertex, true, false, Some(4)).unwrap();
-    assert!(
-        packed_terrain.contains("BbbSectionOrigin - bbbCamera.BbbCameraWorldBlock.xyz")
-    );
+    assert!(packed_terrain.contains("BbbSectionOrigin - bbbCamera.BbbCameraWorldBlock.xyz"));
     assert!(packed_terrain.contains("#define ProjMat bbbCamera.BbbProjection"));
     assert!(packed_terrain.contains("#define ModelViewMat bbbCamera.BbbSkyModelView"));
     assert!(packed_terrain.contains("#define ChunkPosition BbbSectionOrigin"));

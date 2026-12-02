@@ -273,15 +273,7 @@ fn biome_fiddle(rval: i64) -> f64 {
 
 // Vanilla `BiomeManager.getFiddledDistance` (`BiomeManager.java:85-101`).
 #[inline]
-fn fiddled_distance(
-    seed: i64,
-    qx: i32,
-    qy: i32,
-    qz: i32,
-    dx: f64,
-    dy: f64,
-    dz: f64,
-) -> f64 {
+fn fiddled_distance(seed: i64, qx: i32, qy: i32, qz: i32, dx: f64, dy: f64, dz: f64) -> f64 {
     let mut rval = seed;
     rval = lcg_next(rval, i64::from(qx));
     rval = lcg_next(rval, i64::from(qy));
@@ -637,12 +629,9 @@ impl SectionBiomeTintCache {
                             } else {
                                 let [cx, cy, cz] =
                                     fuzzy_biome_quart(seed, world_x, world_y, world_z);
-                                let qx_idx =
-                                    (cx.wrapping_sub(base_qx) + QUART_XZ_OFFSET) as usize;
-                                let qy_idx =
-                                    (cy.wrapping_sub(base_qy) + QUART_Y_OFFSET) as usize;
-                                let qz_idx =
-                                    (cz.wrapping_sub(base_qz) + QUART_XZ_OFFSET) as usize;
+                                let qx_idx = (cx.wrapping_sub(base_qx) + QUART_XZ_OFFSET) as usize;
+                                let qy_idx = (cy.wrapping_sub(base_qy) + QUART_Y_OFFSET) as usize;
+                                let qz_idx = (cz.wrapping_sub(base_qz) + QUART_XZ_OFFSET) as usize;
                                 quart_biomes[qy_idx][qz_idx * QUART_XZ_SIZE + qx_idx]
                             }
                         };

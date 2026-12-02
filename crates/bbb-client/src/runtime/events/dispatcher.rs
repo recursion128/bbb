@@ -418,9 +418,9 @@ fn dispatch_single_net_event(
                             x_rot: pose.x_rot,
                         },
                     ),
-                    None => tracing::error!(
-                        "canonical player pose missing after rotation correction"
-                    ),
+                    None => {
+                        tracing::error!("canonical player pose missing after rotation correction")
+                    }
                 }
             }
             if transferring {

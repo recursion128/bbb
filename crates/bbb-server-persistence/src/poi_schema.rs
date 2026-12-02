@@ -83,7 +83,8 @@ impl Java26PoiChunkData {
             let Some(NbtSummaryValue::List(record_values)) = field(compound, "Records") else {
                 continue;
             };
-            let mut records: Vec<Java26PoiRecord> = Vec::with_capacity(record_values.len().min(4096));
+            let mut records: Vec<Java26PoiRecord> =
+                Vec::with_capacity(record_values.len().min(4096));
             let mut record_indices: HashMap<[i32; 3], usize> =
                 HashMap::with_capacity(record_values.len().min(4096));
             for value in record_values {
@@ -560,7 +561,10 @@ mod tests {
             entry("free_tickets", NbtSummaryValue::Int(1)),
             entry("future_index", NbtSummaryValue::Int(9999)),
         ]));
-        let raw = document("0", vec![entry("Records", NbtSummaryValue::List(raw_records))]);
+        let raw = document(
+            "0",
+            vec![entry("Records", NbtSummaryValue::List(raw_records))],
+        );
         let parsed = Java26PoiChunkData::parse(raw, 0, 0, -4, 24).unwrap();
         let section = &parsed.sections()[0];
         assert_eq!(section.records().len(), 4096);

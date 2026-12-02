@@ -579,7 +579,12 @@ fn hopper_and_cauldron_outline_clip_apply_interaction_face_override() {
         has_animate_tick: false,
     };
     let cauldron_rim_hit = BlockOutlineTarget::from_world_view(&world, &cauldron_block)
-        .clip([0.876, 1.0003, 0.873], [-0.6, -0.3, 0.55_f64.sqrt()], 4.5, pos)
+        .clip(
+            [0.876, 1.0003, 0.873],
+            [-0.6, -0.3, 0.55_f64.sqrt()],
+            4.5,
+            pos,
+        )
         .unwrap();
     assert_eq!(cauldron_rim_hit.face, ProtocolDirection::East);
     assert!(cauldron_rim_hit.inside);

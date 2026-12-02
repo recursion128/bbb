@@ -26,8 +26,11 @@ impl ServerWorld {
         dimension: &LevelId,
         uuid: Uuid,
     ) -> Option<ConnectionId> {
-        self.connection_of(uuid)
-            .filter(|&id| self.levels.player(id).is_some_and(|player| &player.dimension == dimension))
+        self.connection_of(uuid).filter(|&id| {
+            self.levels
+                .player(id)
+                .is_some_and(|player| &player.dimension == dimension)
+        })
     }
 
     /// The other arm, over `ServerLevel.getEntityInAnyDimension`

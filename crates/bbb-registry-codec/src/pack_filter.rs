@@ -38,7 +38,10 @@ enum Pattern {
 impl Pattern {
     #[cfg(test)]
     fn is_linear(&self) -> bool {
-        matches!(self, Self::LinearRegex(_) | Self::LinearAsciiPatternRegex(_))
+        matches!(
+            self,
+            Self::LinearRegex(_) | Self::LinearAsciiPatternRegex(_)
+        )
     }
 }
 
@@ -253,7 +256,10 @@ mod tests {
         }
         .compile()
         .unwrap();
-        assert!(ascii_hex_escape.path.as_ref().is_some_and(Pattern::is_linear));
+        assert!(ascii_hex_escape
+            .path
+            .as_ref()
+            .is_some_and(Pattern::is_linear));
         assert!(ascii_hex_escape.matches("minecraft", "Textures/stone.png"));
         assert!(!ascii_hex_escape.matches("minecraft", "Textures/stonexpng"));
 
@@ -264,7 +270,10 @@ mod tests {
         }
         .compile()
         .unwrap();
-        assert!(ascii_case_fold.path.as_ref().is_some_and(Pattern::is_linear));
+        assert!(ascii_case_fold
+            .path
+            .as_ref()
+            .is_some_and(Pattern::is_linear));
         assert!(ascii_case_fold.matches("minecraft", "\u{212a}"));
         assert!(ascii_case_fold.matches("minecraft", "X"));
         assert!(!ascii_case_fold.matches("minecraft", "k"));

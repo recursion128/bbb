@@ -60,7 +60,11 @@ impl VignetteRuntime {
     }
 }
 
-fn vignette_target_brightness(world: &WorldStore, camera_entity_eye: [f64; 3], sky_darken: u8) -> f32 {
+fn vignette_target_brightness(
+    world: &WorldStore,
+    camera_entity_eye: [f64; 3],
+    sky_darken: u8,
+) -> f32 {
     let pos = BlockPos {
         x: camera_entity_eye[0].floor() as i32,
         y: camera_entity_eye[1].floor() as i32,

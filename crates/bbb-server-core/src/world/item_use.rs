@@ -424,14 +424,15 @@ impl ServerWorld {
             .levels
             .player_mut(connection_id)
             .expect("connection presence was checked");
-        let packet = match player
-            .cold
-            .cooldowns
-            .add_cooldown(stack_before_use, ticks, content_registry)
-        {
-            Ok(packet) => packet,
-            Err(_) => return,
-        };
+        let packet =
+            match player
+                .cold
+                .cooldowns
+                .add_cooldown(stack_before_use, ticks, content_registry)
+            {
+                Ok(packet) => packet,
+                Err(_) => return,
+            };
         events.push(super::send(
             connection_id,
             ClientboundPlayPacket::Cooldown(packet),

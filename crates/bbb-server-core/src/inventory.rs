@@ -241,8 +241,8 @@ pub fn redstone_signal_from_container_access_with_registry<S: ContainerStack, E>
             continue;
         }
         total_percent += item.stack_count() as f32
-            / container_max_stack_size_with_registry(&item, registry)
-                .map_err(&mut ceiling_error)? as f32;
+            / container_max_stack_size_with_registry(&item, registry).map_err(&mut ceiling_error)?
+                as f32;
     }
     total_percent /= size as f32;
     // `Mth.lerpDiscrete(totalPercent, 0, 15)` (`Mth.java:527-530`).

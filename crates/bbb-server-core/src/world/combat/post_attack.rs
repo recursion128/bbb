@@ -591,14 +591,15 @@ impl ServerWorld {
             let Some(target) = target else {
                 continue;
             };
-            let Some(target_position) = self.entity_position(dimension, target).or_else(|| {
-                match target {
-                    SourceEntity::Stored(id) => captured_victim
-                        .filter(|entity| entity.id() == id)
-                        .map(crate::entity::Entity::position),
-                    SourceEntity::Session(_) => None,
-                }
-            }) else {
+            let Some(target_position) =
+                self.entity_position(dimension, target)
+                    .or_else(|| match target {
+                        SourceEntity::Stored(id) => captured_victim
+                            .filter(|entity| entity.id() == id)
+                            .map(crate::entity::Entity::position),
+                        SourceEntity::Session(_) => None,
+                    })
+            else {
                 continue;
             };
             // An effect that removes the target still lets later effects read it.

@@ -190,9 +190,11 @@ impl WorldStore {
                             && other_block.block_properties.get("half").map(String::as_str)
                                 == Some(other_half)
                         {
-                            let Some(other_state_id) =
-                                vanilla_block_state_with_property(next_state_id, "half", other_half)
-                            else {
+                            let Some(other_state_id) = vanilla_block_state_with_property(
+                                next_state_id,
+                                "half",
+                                other_half,
+                            ) else {
                                 return unsupported();
                             };
                             updates.push((other_pos, other_state_id));

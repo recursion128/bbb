@@ -140,8 +140,11 @@ impl TerrainColorMaps {
     }
 
     pub fn sample_foliage(&self, temperature: f32, downfall: f32) -> [u8; 3] {
-        self.foliage
-            .sample_temperature_downfall(temperature, downfall, FOLIAGE_COLORMAP_DEFAULT_RGB)
+        self.foliage.sample_temperature_downfall(
+            temperature,
+            downfall,
+            FOLIAGE_COLORMAP_DEFAULT_RGB,
+        )
     }
 
     pub fn sample_dry_foliage(&self, temperature: f32, downfall: f32) -> [u8; 3] {

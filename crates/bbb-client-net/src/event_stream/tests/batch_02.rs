@@ -2695,7 +2695,10 @@ async fn completed_play_bundle_emits_one_atomic_event_and_syncs_server_held_slot
     let mut held_slot_enc = Encoder::new();
     held_slot_enc.write_var_i32(5);
     server
-        .send_packet(ids::play::CLIENTBOUND_SET_HELD_SLOT, &held_slot_enc.into_inner())
+        .send_packet(
+            ids::play::CLIENTBOUND_SET_HELD_SLOT,
+            &held_slot_enc.into_inner(),
+        )
         .await
         .unwrap();
     let mut health_enc = Encoder::new();
@@ -2722,7 +2725,9 @@ async fn completed_play_bundle_emits_one_atomic_event_and_syncs_server_held_slot
             assert_eq!(events.len(), 2);
             assert!(matches!(
                 events[0],
-                NetEvent::Play(PlayClientbound::SetHeldSlot(packets::SetHeldSlot { slot: 5 }))
+                NetEvent::Play(PlayClientbound::SetHeldSlot(packets::SetHeldSlot {
+                    slot: 5
+                }))
             ));
             assert!(matches!(
                 events[1],

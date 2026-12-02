@@ -538,7 +538,10 @@ mod tests {
             .read_packet_or_eof()
             .await
             .expect_err("truncated length prefix must fail");
-        assert!(err.to_string().contains("truncated packet frame"), "{err:#}");
+        assert!(
+            err.to_string().contains("truncated packet frame"),
+            "{err:#}"
+        );
 
         // Truncated packet body (declares 5 bytes, sends only 2) via untimed reader.
         let client_stream = TcpStream::connect(address).await.unwrap();
@@ -551,7 +554,10 @@ mod tests {
             .read_packet_id_or_eof_untimed()
             .await
             .expect_err("truncated frame body must fail");
-        assert!(err.to_string().contains("truncated packet frame"), "{err:#}");
+        assert!(
+            err.to_string().contains("truncated packet frame"),
+            "{err:#}"
+        );
     }
 
     #[tokio::test]

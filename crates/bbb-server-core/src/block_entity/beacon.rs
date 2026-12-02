@@ -194,9 +194,10 @@ impl BeaconBlockEntity {
         resolver: &dyn bbb_registry_codec::PersistentItemStackHolderResolver,
     ) -> bool {
         is_spectator
-            || self.lock.as_ref().is_none_or(|raw| {
-                super::container_fields::raw_lock_can_unlock(raw, key, resolver)
-            })
+            || self
+                .lock
+                .as_ref()
+                .is_none_or(|raw| super::container_fields::raw_lock_can_unlock(raw, key, resolver))
     }
 
     /// `BeaconBlockEntity.collectImplicitComponents` (`:345-351`).

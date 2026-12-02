@@ -653,10 +653,8 @@ mod tests {
 
     #[test]
     fn web_url_resource_pack_overrides_do_not_persist_on_unrelated_save() {
-        let dir = std::env::temp_dir().join(format!(
-            "bbb-web-url-pack-overrides-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("bbb-web-url-pack-overrides-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let options_path = dir.join("options.txt");
         let _ = std::fs::remove_file(&options_path);

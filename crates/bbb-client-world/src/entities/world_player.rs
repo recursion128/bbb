@@ -47,10 +47,8 @@ impl WorldStore {
     /// `ClientboundAddEntityPacket.data`, and `FishingHook.setOwner` writes it
     /// back to `Player.fishing` on the client.
     pub fn player_fishing_bobber_id(&self, entity_id: i32) -> Option<i32> {
-        self.entities.first_entity_id_with_type_and_data(
-            VANILLA_ENTITY_TYPE_FISHING_BOBBER_ID,
-            entity_id,
-        )
+        self.entities
+            .first_entity_id_with_type_and_data(VANILLA_ENTITY_TYPE_FISHING_BOBBER_ID, entity_id)
     }
 
     /// The fishing bobber currently owned by the local player, if any.

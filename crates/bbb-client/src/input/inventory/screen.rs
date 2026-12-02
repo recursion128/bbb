@@ -295,7 +295,13 @@ impl ClientInputState {
         net_commands: &Option<mpsc::Sender<NetCommand>>,
         item_runtime: Option<&NativeItemRuntime>,
     ) {
-        super::anvil::sync_anvil_rename_and_queue(self, world, counters, net_commands, item_runtime);
+        super::anvil::sync_anvil_rename_and_queue(
+            self,
+            world,
+            counters,
+            net_commands,
+            item_runtime,
+        );
     }
     pub(crate) fn inventory_hovered_slot(&self) -> Option<i16> {
         self.screen

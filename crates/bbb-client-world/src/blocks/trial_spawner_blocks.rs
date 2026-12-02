@@ -454,11 +454,9 @@ impl WorldStore {
                 value: EntityDataValueKind::Byte(wool),
             });
         }
-        if let Some((data_id, _)) =
-            vanilla_entity_metadata_bogged_sheared_accessor_for_entity_type(
-                projection.entity_type_id,
-            )
-        {
+        if let Some((data_id, _)) = vanilla_entity_metadata_bogged_sheared_accessor_for_entity_type(
+            projection.entity_type_id,
+        ) {
             values.push(EntityDataValue {
                 data_id,
                 serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_BOOLEAN_ID,
@@ -546,11 +544,9 @@ impl WorldStore {
             }
         }
         if let Some(rabbit_type) = projection.rabbit_type {
-            if let Some((data_id, _)) =
-                vanilla_entity_metadata_rabbit_type_accessor_for_entity_type(
-                    projection.entity_type_id,
-                )
-            {
+            if let Some((data_id, _)) = vanilla_entity_metadata_rabbit_type_accessor_for_entity_type(
+                projection.entity_type_id,
+            ) {
                 values.push(EntityDataValue {
                     data_id,
                     serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,

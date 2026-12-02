@@ -184,24 +184,22 @@ impl PlayerInventoryMenu {
             _ => None,
         };
         let crafting = recipe.is_crafting();
-        let (width, inputs, clear, accounted): (i32, Vec<i16>, Vec<i16>, Vec<i16>) = match self
-            .menu
-            .layout
-        {
-            MenuLayout::PlayerInventory if crafting => {
-                (2, (1..5).collect(), (1..5).collect(), (1..5).collect())
-            }
-            MenuLayout::CraftingTable if crafting => {
-                (3, (1..10).collect(), (1..10).collect(), (1..10).collect())
-            }
-            // `AbstractFurnaceBlockEntity.fillStackedContents` (`AbstractFurnaceBlockEntity.java:369-372`)
-            // accounts for all three furnace slots while `AbstractFurnaceMenu` (`:76-79,173-193`)
-            // clears only input and result (`[0, 2]`).
-            MenuLayout::Furnace { .. } if cooking.is_some() => {
-                (1, vec![0], vec![0, 2], vec![0, 1, 2])
-            }
-            _ => return nothing,
-        };
+        let (width, inputs, clear, accounted): (i32, Vec<i16>, Vec<i16>, Vec<i16>) =
+            match self.menu.layout {
+                MenuLayout::PlayerInventory if crafting => {
+                    (2, (1..5).collect(), (1..5).collect(), (1..5).collect())
+                }
+                MenuLayout::CraftingTable if crafting => {
+                    (3, (1..10).collect(), (1..10).collect(), (1..10).collect())
+                }
+                // `AbstractFurnaceBlockEntity.fillStackedContents` (`AbstractFurnaceBlockEntity.java:369-372`)
+                // accounts for all three furnace slots while `AbstractFurnaceMenu` (`:76-79,173-193`)
+                // clears only input and result (`[0, 2]`).
+                MenuLayout::Furnace { .. } if cooking.is_some() => {
+                    (1, vec![0], vec![0, 2], vec![0, 1, 2])
+                }
+                _ => return nothing,
+            };
         let tags = &self.crafting.tags;
         let Ok(placement) = recipe.grid_placement(width, width, tags) else {
             return nothing;
@@ -219,7 +217,9 @@ impl PlayerInventoryMenu {
             if !item.is_empty() && usable_for_crafting(item)? {
                 *available
                     .entry(item.item_id().expect("non-empty"))
-                    .or_insert(0) += item.count().min(item.max_stack_size_with_registry(registry)?);
+                    .or_insert(0) += item
+                    .count()
+                    .min(item.max_stack_size_with_registry(registry)?);
             }
         }
         for &slot in &accounted {
@@ -229,7 +229,9 @@ impl PlayerInventoryMenu {
             }
             *available
                 .entry(item.item_id().expect("non-empty"))
-                .or_insert(0) += item.count().min(item.max_stack_size_with_registry(registry)?);
+                .or_insert(0) += item
+                .count()
+                .min(item.max_stack_size_with_registry(registry)?);
         }
         let stacked = StackedItems::new(&available, placement.ingredients(), tags);
         if stacked.pick(1).is_none() {
