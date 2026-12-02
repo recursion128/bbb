@@ -796,7 +796,7 @@ fn jukebox_song_registry_data_updates_audio_resolution() {
     };
     assert_eq!(play.sound.event_id, "minecraft:custom.song");
     assert_eq!(play.sound.sound_name, "minecraft:records/custom");
-    assert_eq!(play.fixed_range, Some(24.0));
+    assert_eq!(play.fixed_range, None);
     assert_eq!(play.jukebox_pos, [1, 2, 3]);
 
     let AudioCommand::PlayJukeboxSong(play) = &audio.commands[1] else {

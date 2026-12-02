@@ -29,7 +29,7 @@ fn install_inline_noise_settings(
 ) -> SaveResult<(Arc<DatapackStartup>, String)> {
     // `RegistryFileCodec.java:49-72`; `NoiseGeneratorSettings.java:32-48`.
     let mut node_budget = MAX_INLINE_NBT_JSON_NODES;
-    let source = inline_codec_nbt_to_json(value, path, 0, &mut node_budget)?;
+    let source = inline_codec_nbt_to_json(value, path, 0, false, false, &mut node_budget)?;
     let typed =
         NoiseGeneratorSettings::decode_with_content_registry(&source, &startup.content_registry)
             .map_err(|error| invalid_schema(path, error.to_string()))?;
@@ -83,10 +83,27 @@ fn consume_nodes(budget: &mut usize, count: usize, path: &str) -> SaveResult<()>
     }
 }
 
+/// Boolean fields in `NoiseGeneratorSettings` (`NoiseGeneratorSettings.java:32-48`)
+/// and `SurfaceRules` (`SurfaceRules.java`) encoded as `TAG_Byte` in NBT.
+fn is_inline_noise_bool_field(
+    depth: usize,
+    in_surface_rule: bool,
+    name: &bbb_protocol::JavaString,
+) -> bool {
+    (depth == 0
+        && (name == "disable_mob_generation"
+            || name == "aquifers_enabled"
+            || name == "ore_veins_enabled"
+            || name == "legacy_random_source"))
+        || (in_surface_rule && (name == "add_surface_depth" || name == "add_stone_depth"))
+}
+
 fn inline_codec_nbt_to_json(
     value: &NbtSummaryValue,
     path: &str,
     depth: usize,
+    in_surface_rule: bool,
+    expect_bool: bool,
     budget: &mut usize,
 ) -> SaveResult<Json> {
     if depth > 64 {
@@ -102,12 +119,10 @@ fn inline_codec_nbt_to_json(
             .ok_or_else(|| invalid_schema(path, "inline settings contain a non-finite number"))
     };
     match value {
-        NbtSummaryValue::Byte(0) => Ok(Json::Bool(false)),
-        NbtSummaryValue::Byte(1) => Ok(Json::Bool(true)),
-        NbtSummaryValue::Byte(value) => Err(invalid_schema(
-            path,
-            format!("non-canonical inline boolean byte {value}"),
-        )),
+        // Vanilla `NbtOps` (`NbtOps.java:49,65-67,97-99`) encodes both booleans
+        // and small signed integers (`-128..=127`) as `TAG_Byte`.
+        NbtSummaryValue::Byte(value) if expect_bool => Ok(Json::Bool(*value != 0)),
+        NbtSummaryValue::Byte(value) => Ok(Json::Number(value.to_string())),
         NbtSummaryValue::Short(value) => Ok(Json::Number(value.to_string())),
         NbtSummaryValue::Int(value) => Ok(Json::Number(value.to_string())),
         NbtSummaryValue::Long(value) => Ok(Json::Number(value.to_string())),
@@ -136,6 +151,8 @@ fn inline_codec_nbt_to_json(
                     value,
                     &format!("{path}[{index}]"),
                     depth + 1,
+                    in_surface_rule,
+                    false,
                     budget,
                 )?);
             }
@@ -158,9 +175,20 @@ fn inline_codec_nbt_to_json(
                         "duplicate inline settings field",
                     ));
                 }
+                let child_in_surface_rule =
+                    in_surface_rule || (depth == 0 && entry.name == "surface_rule");
+                let child_expect_bool =
+                    is_inline_noise_bool_field(depth, in_surface_rule, &entry.name);
                 result.push((
                     entry.name.clone(),
-                    inline_codec_nbt_to_json(&entry.value, &entry_path, depth + 1, budget)?,
+                    inline_codec_nbt_to_json(
+                        &entry.value,
+                        &entry_path,
+                        depth + 1,
+                        child_in_surface_rule,
+                        child_expect_bool,
+                        budget,
+                    )?,
                 ));
             }
             Ok(Json::Object(result))

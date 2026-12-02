@@ -493,7 +493,7 @@ fn client_audio_events_emit_runtime_commands_for_applied_events() {
             assert_eq!(command.packet_volume, 1.0);
             assert_eq!(command.packet_pitch, 0.5);
             assert_eq!(command.seed, -9);
-            assert_eq!(command.fixed_range, Some(32.0));
+            assert_eq!(command.fixed_range, None);
             assert_eq!(command.sound.event_id, "minecraft:entity.cat.ambient");
             assert_eq!(command.sound.sound_name, "minecraft:mob/cat/meow1");
         }

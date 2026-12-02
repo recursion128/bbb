@@ -562,6 +562,7 @@ fn experimental_minecart_eases_local_rider_yaw_only_when_rotate_with_minecart_is
             },
             enforces_secure_chat: false,
         });
+        store.insert_decoded_chunk(empty_test_chunk());
         store.set_local_player_pose(crate::LocalPlayerPoseState {
             position: ProtocolVec3d {
                 x: 0.0,

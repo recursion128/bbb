@@ -1085,7 +1085,8 @@ fn rabbit_jump_event_forwards_sprint_block_particle_before_animation() {
     assert!(store
         .apply_play_packet(
             PlayClientbound::BlockUpdate(BlockUpdate {
-                pos: ProtocolBlockPos { x: 3, y: 1, z: 4 },
+                // `Entity.getOnPosLegacy()` uses `0.2F`: `floor(1.2 - 0.2_f32 as f64) == 0`.
+                pos: ProtocolBlockPos { x: 3, y: 0, z: 4 },
                 block_state_id: air_state_id,
             }),
             &mut random,
