@@ -1760,7 +1760,7 @@ fn bench_mutation_then_publication(c: &mut Criterion) {
 
     let mut block_world = build_chunk_world(625);
     let mut held = Arc::new(block_world.publication_snapshot());
-    let mut block_state_id = 1;
+    let mut block_state_id = 0;
     group.bench_function("single_block/625_chunks", |b| {
         b.iter(|| {
             block_state_id = if block_state_id == 0 { 1 } else { 0 };
