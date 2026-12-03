@@ -70,40 +70,51 @@ impl WorldStore {
     pub fn apply_entity_move(&mut self, packet: ProtocolEntityMove) -> bool {
         self.counters.entity_moves_received += 1;
         let locally_authoritative = self.entity_is_locally_authoritative(packet.id);
-        let interpolation_steps = self.entity_interpolation_steps(packet.id);
-        let Some(old_position) = self.entities.with_transform_mut(packet.id, |transform| {
-            let old_position = transform.position;
-            let position = if packet.has_position {
-                let position = decode_entity_delta_position(
-                    transform.position_base,
-                    packet.delta_x,
-                    packet.delta_y,
-                    packet.delta_z,
-                );
-                transform.position_base = position;
-                Some(position)
-            } else {
-                None
-            };
-            if locally_authoritative {
-                return old_position;
-            }
-            if position.is_some() || packet.y_rot.is_some() || packet.x_rot.is_some() {
-                transform.move_or_interpolate_to(
-                    interpolation_steps,
-                    position,
-                    packet.y_rot,
-                    packet.x_rot,
-                );
-            }
-            transform.on_ground = Some(packet.on_ground);
-            old_position
-        }) else {
+        let minecart_improvements_enabled =
+            self.is_feature_enabled("minecraft:minecart_improvements");
+        let Some((entity_type_id, old_position)) = self.entities.with_type_and_transform_mut(
+            packet.id,
+            |entity_type_id, transform, content_registry| {
+                let old_position = transform.position;
+                let position = if packet.has_position {
+                    let position = decode_entity_delta_position(
+                        transform.position_base,
+                        packet.delta_x,
+                        packet.delta_y,
+                        packet.delta_z,
+                    );
+                    transform.position_base = position;
+                    Some(position)
+                } else {
+                    None
+                };
+                if locally_authoritative {
+                    return (entity_type_id, old_position);
+                }
+                if position.is_some() || packet.y_rot.is_some() || packet.x_rot.is_some() {
+                    let interpolation_steps = entity_interpolation_steps(
+                        entity_type_id,
+                        minecart_improvements_enabled,
+                        content_registry,
+                    );
+                    transform.move_or_interpolate_to(
+                        interpolation_steps,
+                        position,
+                        packet.y_rot,
+                        packet.x_rot,
+                    );
+                }
+                transform.on_ground = Some(packet.on_ground);
+                (entity_type_id, old_position)
+            },
+        ) else {
             self.counters.entity_moves_ignored += 1;
             return false;
         };
-        self.entities
-            .finish_shulker_position_change(packet.id, old_position);
+        if entity_type_id == bbb_protocol::entity_types::VANILLA_ENTITY_TYPE_SHULKER_ID {
+            self.entities
+                .finish_shulker_position_change(packet.id, old_position);
+        }
         if !locally_authoritative {
             self.update_entity_supporting_block_from_packet(packet.id, packet.on_ground);
         }

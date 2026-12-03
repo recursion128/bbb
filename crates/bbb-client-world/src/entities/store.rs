@@ -288,8 +288,14 @@ pub(super) struct EntitySlotTable {
 }
 
 impl EntitySlotTable {
+    pub(super) const PAGE_SIZE: usize = ENTITY_SLOT_PAGE_SIZE;
+
     pub(super) fn len(&self) -> usize {
         self.len
+    }
+
+    pub(super) fn page_mut(&mut self, page_index: usize) -> &mut [Option<EntityRecord>] {
+        &mut self.pages[page_index]
     }
 
     pub(super) fn push(&mut self, value: Option<EntityRecord>) {
@@ -398,6 +404,9 @@ pub(crate) struct EntityStore {
 struct EntityClientTickScratch {
     scheduled_set: FxHashSet<i32>,
     scheduled_ids: Vec<i32>,
+    has_scheduled_passengers: bool,
+    has_scheduled_projectiles: bool,
+    has_scheduled_direct_movement: bool,
     passenger_dfs_stack: Vec<i32>,
     player_passenger_ancestors: FxHashSet<i32>,
     guardian_dry_jump_entities: Vec<i32>,
@@ -452,6 +461,9 @@ impl EntityClientTickScratch {
     fn clear(&mut self) {
         self.scheduled_set.clear();
         self.scheduled_ids.clear();
+        self.has_scheduled_passengers = false;
+        self.has_scheduled_projectiles = false;
+        self.has_scheduled_direct_movement = false;
         self.player_passenger_ancestors.clear();
         self.guardian_dry_jump_entities.clear();
         self.camel_clear_dash_entities.clear();
@@ -606,6 +618,50 @@ impl EntityStore {
     pub(super) fn records_mut(&mut self) -> impl Iterator<Item = &mut EntityRecord> + '_ {
         self.spatial_index.take();
         self.slots.iter_mut().flatten()
+    }
+
+    /// Mutably visits consecutive scheduled entity IDs starting at
+    /// `scheduled[start_index]` that belong to the same 64-slot page through a
+    /// single mutable page borrow, stopping before the first entity where
+    /// `visit` returns `false`.
+    pub(super) fn visit_scheduled_page_mut(
+        &mut self,
+        scheduled: &[i32],
+        start_index: usize,
+        mut visit: impl FnMut(i32, &mut EntityRecord) -> bool,
+    ) -> usize {
+        let Some(&first_slot) = scheduled
+            .get(start_index)
+            .and_then(|id| self.slot_by_id.get(id))
+        else {
+            return 0;
+        };
+        self.invalidate_spatial_index();
+        let page_index = first_slot / EntitySlotTable::PAGE_SIZE;
+        let page_start = page_index * EntitySlotTable::PAGE_SIZE;
+        let page_end = page_start + EntitySlotTable::PAGE_SIZE;
+        let slot_by_id = &*self.slot_by_id;
+        let page = self.slots.page_mut(page_index);
+        let mut idx = start_index;
+        while idx < scheduled.len() {
+            let id = scheduled[idx];
+            let Some(&slot) = slot_by_id.get(&id) else {
+                idx += 1;
+                continue;
+            };
+            if slot < page_start || slot >= page_end {
+                break;
+            }
+            let Some(entity) = page[slot - page_start].as_mut() else {
+                idx += 1;
+                continue;
+            };
+            if !visit(id, entity) {
+                break;
+            }
+            idx += 1;
+        }
+        idx - start_index
     }
 
     /// Ids in insertion order.

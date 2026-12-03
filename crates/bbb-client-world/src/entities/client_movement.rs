@@ -1368,14 +1368,69 @@ impl EntityStore {
         let record_block_effect_movements = block_effect_world.has_loaded_chunks();
         let mut block_effect_work = super::store::EntityBlockEffectWork::default();
         let mut effects = Vec::new();
-        for &entity_id in scheduled {
+        let mut schedule_index = 0usize;
+        while schedule_index < scheduled.len() {
+            let entity_id = scheduled[schedule_index];
             let Some(entity_type_id) = self.entity_type_id(entity_id) else {
+                schedule_index += 1;
                 continue;
             };
             let Some(policy) = vanilla_entity_metadata_type_client_movement_policy(entity_type_id)
             else {
+                schedule_index += 1;
                 continue;
             };
+            if policy == VanillaEntityClientMovementPolicy::FireworkRocket {
+                if let Some(accessors) =
+                    vanilla_entity_metadata_firework_rocket_accessors_for_entity_type(
+                        entity_type_id,
+                    )
+                {
+                    let is_free_flying = self.record(entity_id).is_some_and(|entity| {
+                        entity_data_optional_unsigned_int(
+                            &entity.metadata.data_values,
+                            accessors.attached_to_target_data_id,
+                            accessors.attached_to_target_default,
+                        )
+                        .is_none()
+                    });
+                    if is_free_flying {
+                        let advanced = self.visit_scheduled_page_mut(
+                            scheduled,
+                            schedule_index,
+                            |next_id, entity| {
+                                if entity.identity.entity_type_id != entity_type_id
+                                    || entity_data_optional_unsigned_int(
+                                        &entity.metadata.data_values,
+                                        accessors.attached_to_target_data_id,
+                                        accessors.attached_to_target_default,
+                                    )
+                                    .is_some()
+                                {
+                                    return false;
+                                }
+                                let shot_at_angle = entity_data_bool(
+                                    &entity.metadata.data_values,
+                                    accessors.shot_at_angle_data_id,
+                                    accessors.shot_at_angle_default,
+                                );
+                                advance_free_flying_firework_transform(
+                                    next_id,
+                                    shot_at_angle,
+                                    &mut entity.transform,
+                                    &mut effects,
+                                );
+                                true
+                            },
+                        );
+                        if advanced > 0 {
+                            schedule_index += advanced;
+                            continue;
+                        }
+                    }
+                }
+            }
+            schedule_index += 1;
             match policy {
                 VanillaEntityClientMovementPolicy::ThrowableProjectile
                 | VanillaEntityClientMovementPolicy::ThrownExperienceBottle
@@ -1993,7 +2048,7 @@ impl EntityStore {
         else {
             return;
         };
-        let Some(entity) = self.record_mut(entity_id) else {
+        let Some(entity) = self.record(entity_id) else {
             return;
         };
         let (attached_to_target, shot_at_angle) = {
@@ -2025,26 +2080,30 @@ impl EntityStore {
         if let Some((position, delta_movement)) = attachment {
             transform.position = position;
             transform.delta_movement = delta_movement;
+            update_projectile_rotation(transform);
+            effects.push(EntityClientMovementEffectState::Particle(
+                EntityClientMovementParticleState::FireworkRocket(
+                    FireworkRocketTrailParticleState {
+                        entity_id,
+                        position: transform.position,
+                        delta_movement: transform.delta_movement,
+                    },
+                ),
+            ));
         } else if attached_to_target.is_none() {
-            if !shot_at_angle {
-                // The exact `horizontalCollision ? 1.0 : 1.15` branch remains
-                // false in this free-flight owner; collision facts belong to
-                // the dedicated movement/collision stage.
-                transform.delta_movement.x *= 1.15;
-                transform.delta_movement.y += 0.04;
-                transform.delta_movement.z *= 1.15;
-            }
-            advance_position(transform);
+            advance_free_flying_firework_transform(entity_id, shot_at_angle, transform, effects);
+        } else {
+            update_projectile_rotation(transform);
+            effects.push(EntityClientMovementEffectState::Particle(
+                EntityClientMovementParticleState::FireworkRocket(
+                    FireworkRocketTrailParticleState {
+                        entity_id,
+                        position: transform.position,
+                        delta_movement: transform.delta_movement,
+                    },
+                ),
+            ));
         }
-        update_projectile_rotation(transform);
-
-        effects.push(EntityClientMovementEffectState::Particle(
-            EntityClientMovementParticleState::FireworkRocket(FireworkRocketTrailParticleState {
-                entity_id,
-                position: transform.position,
-                delta_movement: transform.delta_movement,
-            }),
-        ));
     }
 
     fn firework_attachment_target(
@@ -2147,6 +2206,32 @@ impl EntityStore {
             target_transform.delta_movement,
         ))
     }
+}
+
+#[inline]
+fn advance_free_flying_firework_transform(
+    entity_id: i32,
+    shot_at_angle: bool,
+    transform: &mut super::record::EntityTransform,
+    effects: &mut Vec<EntityClientMovementEffectState>,
+) {
+    if !shot_at_angle {
+        // The exact `horizontalCollision ? 1.0 : 1.15` branch remains false in
+        // this free-flight owner; collision facts belong to the dedicated
+        // movement/collision stage.
+        transform.delta_movement.x *= 1.15;
+        transform.delta_movement.y += 0.04;
+        transform.delta_movement.z *= 1.15;
+    }
+    advance_position(transform);
+    update_projectile_rotation(transform);
+    effects.push(EntityClientMovementEffectState::Particle(
+        EntityClientMovementParticleState::FireworkRocket(FireworkRocketTrailParticleState {
+            entity_id,
+            position: transform.position,
+            delta_movement: transform.delta_movement,
+        }),
+    ));
 }
 
 fn entity_type_is_in_tag(

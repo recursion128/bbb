@@ -258,11 +258,13 @@ impl WorldStore {
             return;
         };
         if !on_ground {
-            let _ = self
-                .entities
-                .with_supporting_block_mut(entity_id, |support| {
-                    support.clear_physical();
-                });
+            if previous.main.is_some() || previous.on_ground_no_blocks {
+                let _ = self
+                    .entities
+                    .with_supporting_block_mut(entity_id, |support| {
+                        support.clear_physical();
+                    });
+            }
             return;
         }
         let Some(transform) = self.entities.transform(entity_id) else {
@@ -306,12 +308,15 @@ impl WorldStore {
         } else {
             previous.main
         };
-        let _ = self
-            .entities
-            .with_supporting_block_mut(entity_id, |support| {
-                support.main = main;
-                support.on_ground_no_blocks = current.is_none();
-            });
+        let on_ground_no_blocks = current.is_none();
+        if previous.main != main || previous.on_ground_no_blocks != on_ground_no_blocks {
+            let _ = self
+                .entities
+                .with_supporting_block_mut(entity_id, |support| {
+                    support.main = main;
+                    support.on_ground_no_blocks = on_ground_no_blocks;
+                });
+        }
     }
 
     /// Checks synchronized `#minecraft:<tag>` entity-type membership, falling

@@ -51,6 +51,21 @@ impl EntityStore {
             .map(|entity| update(&mut entity.transform))
     }
 
+    pub(crate) fn with_type_and_transform_mut<R>(
+        &mut self,
+        id: i32,
+        update: impl FnOnce(i32, &mut EntityTransform, &ContentRegistry) -> R,
+    ) -> Option<R> {
+        let &slot = self.slot_by_id.get(&id)?;
+        self.invalidate_spatial_index();
+        let entity = self.slots[slot].as_mut()?;
+        Some(update(
+            entity.identity.entity_type_id,
+            &mut entity.transform,
+            &self.content_registry,
+        ))
+    }
+
     pub(crate) fn boat_movement(&self, id: i32) -> Option<EntityBoatMovement> {
         self.record(id)?.family.boat().copied()
     }

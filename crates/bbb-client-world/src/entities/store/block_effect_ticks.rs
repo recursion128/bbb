@@ -23,203 +23,20 @@ impl EntityStore {
         local_movement: Option<EntityBlockEffectMovement>,
         base_tick_reset: EntityBlockEffectBaseTickReset,
     ) -> (usize, usize, usize) {
-        // `LocalAuthoritativeLiving` never runs from the ordered remote pass;
-        // it is reachable only through the local-vehicle entry point, which
-        // supplies the exact travel movement recorded by `Entity.move`.
-        // `AbstractArrowSegments` likewise arrives only from the arrow
-        // movement slot with its explicit per-tick flight segment.
-        debug_assert!(
-            policy != VanillaEntityBlockEffectTickPolicy::None
-                && (!matches!(
-                    policy,
-                    VanillaEntityBlockEffectTickPolicy::LocalAuthoritativeLiving
-                        | VanillaEntityBlockEffectTickPolicy::AbstractArrowSegments
-                ) || local_movement.is_some())
-        );
-        debug_assert!(block_effect_world.has_loaded_chunks());
-
         let content_registry = Arc::clone(&self.content_registry);
         let Some((entity, pending_effects)) = self.record_and_movement_effects_mut(id) else {
             return (0, 0, 0);
         };
-        let identity = &entity.identity;
-        let transform = &mut entity.transform;
-        let metadata = &mut entity.metadata;
-        let attributes = &entity.attributes;
-        let mob_effects = &entity.effects;
-        let supporting_block = &mut entity.supporting_block;
-        let mut collision_facts = entity.family.collision_facts_mut();
-        let animations = &entity.animations;
-        if policy == VanillaEntityBlockEffectTickPolicy::DetachedFirework {
-            let detached = vanilla_entity_metadata_firework_rocket_accessors_for_entity_type(
-                identity.entity_type_id,
-            )
-            .is_some_and(|accessors| {
-                metadata
-                    .data_values
-                    .iter()
-                    .find(|value| value.data_id == accessors.attached_to_target_data_id)
-                    .and_then(|value| match value.value {
-                        EntityDataValueKind::OptionalUnsignedInt(value) => Some(value),
-                        _ => None,
-                    })
-                    .unwrap_or(accessors.attached_to_target_default)
-                    .is_none()
-            });
-            if !detached {
-                return (0, 0, 0);
-            }
-        }
-
-        let supporting_block_position = supporting_block.main;
-        let block_effects = &mut supporting_block.block_effects;
-
-        let apply_count = usize::from(policy == VanillaEntityBlockEffectTickPolicy::BoatTwice) + 1;
-        // Client-side `Entity.baseTick` clears a private positive fire timer
-        // and resets the powder-snow marker. Most policies run it before any
-        // subclass callback (a boat's two callback passes still share the
-        // resulting same-tick state); a flying arrow runs `super.tick()` after
-        // its effects, and an in-ground arrow never reaches it.
-        if base_tick_reset == EntityBlockEffectBaseTickReset::BeforeCallbacks {
-            block_effects.remaining_fire_ticks = block_effects.remaining_fire_ticks.min(0);
-            block_effects.in_powder_snow = false;
-        }
-        let mut entities = 0usize;
-        let mut blocks = 0usize;
-        let mut callbacks = 0usize;
-        for pass in 0..apply_count {
-            let Some(bounds) = vanilla_bounds_for_entity_data(
-                identity.entity_type_id,
-                identity.data,
-                &metadata.data_values,
-                &attributes.attributes,
-                Some(*animations),
-                metadata.painting_variant_projection.as_ref(),
-            ) else {
-                break;
-            };
-            let entity_accessors = vanilla_entity_metadata_entity_accessors();
-            let ticks_frozen = entity_accessors.map_or(0, |accessors| {
-                entity_data_int(
-                    &metadata.data_values,
-                    accessors.ticks_frozen_data_id,
-                    accessors.ticks_frozen_default,
-                )
-            });
-            let state = (
-                block_effects.stuck_speed_multiplier,
-                block_effects.remaining_fire_ticks,
-                block_effects.fall_distance,
-            );
-            let use_last_movements = policy
-                == VanillaEntityBlockEffectTickPolicy::ItemWithLastMovements
-                && client_movement_collisions_by_id
-                    .get(&identity.id)
-                    .is_some_and(|collision| collision.movement_skipped);
-            let movements = if let Some(segment) = local_movement {
-                // Vanilla's first call consumes the recorded travel move with
-                // its axis-order original; a boat's second call sees an empty
-                // recorder and falls back to the plain old-to-current segment.
-                if pass == 0 {
-                    EntityBlockEffectMovementIter::OneOwned(Some(segment))
-                } else {
-                    EntityBlockEffectMovementIter::direct(segment.from, transform.position)
-                }
-            } else if let Some(collision_facts) = collision_facts.as_deref_mut() {
-                let movements = &mut collision_facts.block_effect_movements;
-                if use_last_movements {
-                    movements.last_movements()
-                } else {
-                    movements.prepare_current(transform.old_position, transform.position)
-                }
-            } else {
-                if use_last_movements {
-                    EntityBlockEffectMovementIter::Empty
-                } else {
-                    EntityBlockEffectMovementIter::direct(
-                        transform.old_position,
-                        transform.position,
-                    )
-                }
-            };
-            let evaluation = block_effect_world.evaluate_with_boat(
-                EntityBlockEffectQuery {
-                    position: transform.position,
-                    bounds,
-                    movements,
-                    supporting_block: supporting_block_position,
-                    on_ground: transform.on_ground.unwrap_or(false),
-                    stepping_carefully: entity_data_pose(&metadata.data_values)
-                        == VANILLA_ENTITY_POSE_CROUCHING_ID,
-                    is_living: super::super::content_facts::entity_metadata_is_living(
-                        identity.entity_type_id,
-                        &content_registry,
-                    ),
-                    is_fox_or_bee: matches!(
-                        identity.entity_type_id,
-                        VANILLA_ENTITY_TYPE_FOX_ID | VANILLA_ENTITY_TYPE_BEE_ID
-                    ),
-                    has_weaving: mob_effects.effects.contains_key(
-                        &bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_WEAVING_ID,
-                    ),
-                    fire_immune: super::super::content_facts::entity_is_fire_immune(
-                        identity.entity_type_id,
-                        &content_registry,
-                    ),
-                    freeze_immune: block_effect_world.entity_type_is_in_tag(
-                        identity.entity_type_id,
-                        "minecraft:freeze_immune_entity_types",
-                        vanilla_entity_type_is_freeze_immune,
-                    ),
-                    ticks_frozen,
-                    delta_movement: transform.delta_movement,
-                    stuck_speed_multiplier: state.0,
-                    remaining_fire_ticks: state.1,
-                    fall_distance: state.2,
-                },
-                policy == VanillaEntityBlockEffectTickPolicy::BoatTwice,
-            );
-            transform.delta_movement = evaluation.delta_movement;
-            block_effects.stuck_speed_multiplier = evaluation.stuck_speed_multiplier;
-            block_effects.remaining_fire_ticks = evaluation.remaining_fire_ticks;
-            block_effects.fall_distance = evaluation.fall_distance;
-            block_effects.in_powder_snow |= evaluation.in_powder_snow;
-            for &position in &evaluation.snowflakes {
-                pending_effects.push(EntityClientMovementEffectState::Particle(
-                    EntityClientMovementParticleState::PowderSnowFlake(
-                        PowderSnowFlakeParticleState {
-                            entity_id: identity.id,
-                            position,
-                        },
-                    ),
-                ));
-            }
-            if ticks_frozen != evaluation.ticks_frozen {
-                if let Some(accessors) = entity_accessors {
-                    upsert_metadata_value(
-                        metadata,
-                        ProtocolEntityDataValue {
-                            data_id: accessors.ticks_frozen_data_id,
-                            serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
-                            value: EntityDataValueKind::Int(evaluation.ticks_frozen),
-                        },
-                    );
-                }
-            }
-            entities += 1;
-            blocks = blocks.saturating_add(evaluation.visited_blocks);
-            callbacks = callbacks.saturating_add(evaluation.applied_callbacks);
-        }
-        if base_tick_reset == EntityBlockEffectBaseTickReset::AfterCallbacks {
-            block_effects.remaining_fire_ticks = block_effects.remaining_fire_ticks.min(0);
-            block_effects.in_powder_snow = false;
-        }
-        if policy != VanillaEntityBlockEffectTickPolicy::ItemWithLastMovements {
-            if let Some(collision_facts) = collision_facts {
-                collision_facts.block_effect_movements.clear_final();
-            }
-        }
-        (entities, blocks, callbacks)
+        apply_block_effect_tick_for_record(
+            entity,
+            pending_effects,
+            &content_registry,
+            policy,
+            client_movement_collisions_by_id,
+            block_effect_world,
+            local_movement,
+            base_tick_reset,
+        )
     }
 
     /// Records the directly controlled vehicle's travel move for the
@@ -341,9 +158,8 @@ impl EntityStore {
                 .contains_key(&bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_WEAVING_ID),
             fire_immune: vanilla_entity_type_is_fire_immune(identity.entity_type_id),
             freeze_immune: step.extra_freeze_immune
-                || block_effect_world.entity_type_is_in_tag(
+                || block_effect_world.entity_type_is_freeze_immune(
                     identity.entity_type_id,
-                    "minecraft:freeze_immune_entity_types",
                     vanilla_entity_type_is_freeze_immune,
                 ),
             ticks_frozen,
@@ -472,4 +288,207 @@ impl EntityStore {
             entity.animations.crossbow_charge_ticks_using_item(0.0)
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_block_effect_tick_for_record(
+    entity: &mut EntityRecord,
+    pending_effects: &mut Vec<EntityClientMovementEffectState>,
+    content_registry: &ContentRegistry,
+    policy: VanillaEntityBlockEffectTickPolicy,
+    client_movement_collisions_by_id: &FxHashMap<
+        i32,
+        super::super::client_movement::EntityClientMovementCollisionResult,
+    >,
+    block_effect_world: &mut crate::client::EntityBlockEffectWorld<'_>,
+    local_movement: Option<EntityBlockEffectMovement>,
+    base_tick_reset: EntityBlockEffectBaseTickReset,
+) -> (usize, usize, usize) {
+    // `LocalAuthoritativeLiving` never runs from the ordered remote pass;
+    // it is reachable only through the local-vehicle entry point, which
+    // supplies the exact travel movement recorded by `Entity.move`.
+    // `AbstractArrowSegments` likewise arrives only from the arrow
+    // movement slot with its explicit per-tick flight segment.
+    debug_assert!(
+        policy != VanillaEntityBlockEffectTickPolicy::None
+            && (!matches!(
+                policy,
+                VanillaEntityBlockEffectTickPolicy::LocalAuthoritativeLiving
+                    | VanillaEntityBlockEffectTickPolicy::AbstractArrowSegments
+            ) || local_movement.is_some())
+    );
+    debug_assert!(block_effect_world.has_loaded_chunks());
+
+    let identity = &entity.identity;
+    let transform = &mut entity.transform;
+    let metadata = &mut entity.metadata;
+    let attributes = &entity.attributes;
+    let mob_effects = &entity.effects;
+    let supporting_block = &mut entity.supporting_block;
+    let mut collision_facts = entity.family.collision_facts_mut();
+    let animations = &entity.animations;
+    if policy == VanillaEntityBlockEffectTickPolicy::DetachedFirework {
+        let detached = vanilla_entity_metadata_firework_rocket_accessors_for_entity_type(
+            identity.entity_type_id,
+        )
+        .is_some_and(|accessors| {
+            metadata
+                .data_values
+                .iter()
+                .find(|value| value.data_id == accessors.attached_to_target_data_id)
+                .and_then(|value| match value.value {
+                    EntityDataValueKind::OptionalUnsignedInt(value) => Some(value),
+                    _ => None,
+                })
+                .unwrap_or(accessors.attached_to_target_default)
+                .is_none()
+        });
+        if !detached {
+            return (0, 0, 0);
+        }
+    }
+
+    let supporting_block_position = supporting_block.main;
+    let block_effects = &mut supporting_block.block_effects;
+
+    let apply_count = usize::from(policy == VanillaEntityBlockEffectTickPolicy::BoatTwice) + 1;
+    // Client-side `Entity.baseTick` clears a private positive fire timer
+    // and resets the powder-snow marker. Most policies run it before any
+    // subclass callback (a boat's two callback passes still share the
+    // resulting same-tick state); a flying arrow runs `super.tick()` after
+    // its effects, and an in-ground arrow never reaches it.
+    if base_tick_reset == EntityBlockEffectBaseTickReset::BeforeCallbacks {
+        block_effects.remaining_fire_ticks = block_effects.remaining_fire_ticks.min(0);
+        block_effects.in_powder_snow = false;
+    }
+    let mut entities = 0usize;
+    let mut blocks = 0usize;
+    let mut callbacks = 0usize;
+    for pass in 0..apply_count {
+        let Some(bounds) = vanilla_bounds_for_entity_data(
+            identity.entity_type_id,
+            identity.data,
+            &metadata.data_values,
+            &attributes.attributes,
+            Some(*animations),
+            metadata.painting_variant_projection.as_ref(),
+        ) else {
+            break;
+        };
+        let entity_accessors = vanilla_entity_metadata_entity_accessors();
+        let ticks_frozen = entity_accessors.map_or(0, |accessors| {
+            entity_data_int(
+                &metadata.data_values,
+                accessors.ticks_frozen_data_id,
+                accessors.ticks_frozen_default,
+            )
+        });
+        let state = (
+            block_effects.stuck_speed_multiplier,
+            block_effects.remaining_fire_ticks,
+            block_effects.fall_distance,
+        );
+        let use_last_movements = policy
+            == VanillaEntityBlockEffectTickPolicy::ItemWithLastMovements
+            && client_movement_collisions_by_id
+                .get(&identity.id)
+                .is_some_and(|collision| collision.movement_skipped);
+        let movements = if let Some(segment) = local_movement {
+            // Vanilla's first call consumes the recorded travel move with
+            // its axis-order original; a boat's second call sees an empty
+            // recorder and falls back to the plain old-to-current segment.
+            if pass == 0 {
+                EntityBlockEffectMovementIter::OneOwned(Some(segment))
+            } else {
+                EntityBlockEffectMovementIter::direct(segment.from, transform.position)
+            }
+        } else if let Some(collision_facts) = collision_facts.as_deref_mut() {
+            let movements = &mut collision_facts.block_effect_movements;
+            if use_last_movements {
+                movements.last_movements()
+            } else {
+                movements.prepare_current(transform.old_position, transform.position)
+            }
+        } else {
+            if use_last_movements {
+                EntityBlockEffectMovementIter::Empty
+            } else {
+                EntityBlockEffectMovementIter::direct(transform.old_position, transform.position)
+            }
+        };
+        let evaluation = block_effect_world.evaluate_with_boat(
+            EntityBlockEffectQuery {
+                position: transform.position,
+                bounds,
+                movements,
+                supporting_block: supporting_block_position,
+                on_ground: transform.on_ground.unwrap_or(false),
+                stepping_carefully: entity_data_pose(&metadata.data_values)
+                    == VANILLA_ENTITY_POSE_CROUCHING_ID,
+                is_living: super::super::content_facts::entity_metadata_is_living(
+                    identity.entity_type_id,
+                    content_registry,
+                ),
+                is_fox_or_bee: matches!(
+                    identity.entity_type_id,
+                    VANILLA_ENTITY_TYPE_FOX_ID | VANILLA_ENTITY_TYPE_BEE_ID
+                ),
+                has_weaving: mob_effects
+                    .effects
+                    .contains_key(&bbb_protocol::mob_effect_types::VANILLA_MOB_EFFECT_WEAVING_ID),
+                fire_immune: super::super::content_facts::entity_is_fire_immune(
+                    identity.entity_type_id,
+                    content_registry,
+                ),
+                freeze_immune: block_effect_world.entity_type_is_freeze_immune(
+                    identity.entity_type_id,
+                    vanilla_entity_type_is_freeze_immune,
+                ),
+                ticks_frozen,
+                delta_movement: transform.delta_movement,
+                stuck_speed_multiplier: state.0,
+                remaining_fire_ticks: state.1,
+                fall_distance: state.2,
+            },
+            policy == VanillaEntityBlockEffectTickPolicy::BoatTwice,
+        );
+        transform.delta_movement = evaluation.delta_movement;
+        block_effects.stuck_speed_multiplier = evaluation.stuck_speed_multiplier;
+        block_effects.remaining_fire_ticks = evaluation.remaining_fire_ticks;
+        block_effects.fall_distance = evaluation.fall_distance;
+        block_effects.in_powder_snow |= evaluation.in_powder_snow;
+        for &position in &evaluation.snowflakes {
+            pending_effects.push(EntityClientMovementEffectState::Particle(
+                EntityClientMovementParticleState::PowderSnowFlake(PowderSnowFlakeParticleState {
+                    entity_id: identity.id,
+                    position,
+                }),
+            ));
+        }
+        if ticks_frozen != evaluation.ticks_frozen {
+            if let Some(accessors) = entity_accessors {
+                upsert_metadata_value(
+                    metadata,
+                    ProtocolEntityDataValue {
+                        data_id: accessors.ticks_frozen_data_id,
+                        serializer_id: VANILLA_ENTITY_DATA_SERIALIZER_INT_ID,
+                        value: EntityDataValueKind::Int(evaluation.ticks_frozen),
+                    },
+                );
+            }
+        }
+        entities += 1;
+        blocks = blocks.saturating_add(evaluation.visited_blocks);
+        callbacks = callbacks.saturating_add(evaluation.applied_callbacks);
+    }
+    if base_tick_reset == EntityBlockEffectBaseTickReset::AfterCallbacks {
+        block_effects.remaining_fire_ticks = block_effects.remaining_fire_ticks.min(0);
+        block_effects.in_powder_snow = false;
+    }
+    if policy != VanillaEntityBlockEffectTickPolicy::ItemWithLastMovements {
+        if let Some(collision_facts) = collision_facts {
+            collision_facts.block_effect_movements.clear_final();
+        }
+    }
+    (entities, blocks, callbacks)
 }

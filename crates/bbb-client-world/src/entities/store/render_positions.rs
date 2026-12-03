@@ -27,14 +27,14 @@ impl EntityStore {
         id: i32,
         old_position: super::super::EntityVec3,
     ) -> Option<bool> {
+        let entity_type_id = self.record(id)?.identity.entity_type_id;
+        if entity_type_id != VANILLA_ENTITY_TYPE_SHULKER_ID {
+            return Some(false);
+        }
         let entity = self.record_mut(id)?;
-        let identity = &entity.identity;
         let mount = &entity.mount;
         let transform = &mut entity.transform;
         let animations = &mut entity.animations;
-        if identity.entity_type_id != VANILLA_ENTITY_TYPE_SHULKER_ID {
-            return Some(false);
-        }
         if mount.vehicle_id.is_none() {
             // Vanilla `Shulker.setPos` keeps the packet codec base untouched,
             // but snaps a non-passenger's canonical position to its attachment

@@ -40,6 +40,7 @@ pub(crate) struct EntityBlockEffectWorld<'a> {
     registries: &'a RegistrySet,
     chunks: &'a ChunkMap,
     weather: EntityBlockEffectWeather,
+    freeze_immune_tag_ids: Option<&'a [i32]>,
     visited_blocks: rustc_hash::FxHashSet<BlockPos>,
     travel_blocks: rustc_hash::FxHashSet<BlockPos>,
     // Vanilla's powder-snow snowflakes read `entity.getX()/getZ()` at
@@ -64,6 +65,10 @@ impl<'a> EntityBlockEffectWorld<'a> {
             registries,
             chunks,
             weather,
+            freeze_immune_tag_ids: registries.holder_ids_for_tag(
+                "minecraft:entity_type",
+                "minecraft:freeze_immune_entity_types",
+            ),
             visited_blocks: rustc_hash::FxHashSet::default(),
             travel_blocks: rustc_hash::FxHashSet::default(),
             snowflake_anchor: None,
@@ -114,25 +119,19 @@ impl<'a> EntityBlockEffectWorld<'a> {
         !self.chunks.is_empty()
     }
 
-    /// Checks synchronized `#minecraft:<tag>` entity-type membership, falling
-    /// back to the generated Vanilla predicate only when the server has not
-    /// sent that tag (`Entity.java:3794-3796`).
-    pub(crate) fn entity_type_is_in_tag(
+    /// Checks synchronized `#minecraft:freeze_immune_entity_types` membership,
+    /// falling back to the generated Vanilla predicate only when the server has
+    /// not sent that tag (`Entity.java:3794-3796`).
+    #[inline]
+    pub(crate) fn entity_type_is_freeze_immune(
         &self,
         entity_type_id: i32,
-        tag: &str,
         fallback: fn(i32) -> bool,
     ) -> bool {
-        if self
-            .registries
-            .holder_ids_for_tag("minecraft:entity_type", tag)
-            .is_some()
-        {
-            return self
-                .registries
-                .holder_is_in_tag("minecraft:entity_type", tag, entity_type_id);
+        match self.freeze_immune_tag_ids {
+            Some(ids) => ids.contains(&entity_type_id),
+            None => fallback(entity_type_id),
         }
-        fallback(entity_type_id)
     }
 
     pub(crate) fn block_state_id_at(&self, pos: BlockPos) -> Option<i32> {
