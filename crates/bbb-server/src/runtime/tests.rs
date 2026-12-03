@@ -1293,6 +1293,10 @@ fn bonus_chest_flag_writes_world_gen_settings_and_places_starter_chest_on_initia
         "--no-mcp",
         "--level-type",
         "flat",
+        "--level-seed",
+        "42",
+        "--generate-structures",
+        "false",
         "--bonus-chest",
     ])
     .unwrap();
@@ -1360,16 +1364,53 @@ fn bonus_chest_flag_writes_world_gen_settings_and_places_starter_chest_on_initia
 
     let min_x = (spawn.x >> 4) << 4;
     let min_z = (spawn.z >> 4) << 4;
-    let mut positions = Vec::with_capacity(256);
-    for x in min_x..min_x + 16 {
-        for z in min_z..min_z + 16 {
-            positions.push(bbb_protocol::packets::BlockPos { x, y: spawn.y, z });
-        }
-    }
     sender
         .try_send(bbb_server_core::world::WorldCommand::Admin {
             envelope: bbb_server_core::admin::AdminEnvelope {
                 operation_id: 2,
+                request_id: "surface".to_string(),
+                principal: "test".to_string(),
+                scope: AdminScope::Read,
+                deadline_tick: 10,
+                now: 0,
+            },
+            request: AdminRequest::WorldSurface {
+                dimension: "minecraft:overworld".to_string(),
+                min_x,
+                min_z,
+                max_x: min_x + 15,
+                max_z: min_z + 15,
+            },
+        })
+        .unwrap();
+    let surface_tick = world.tick(receiver.drain());
+    let positions: Vec<_> = surface_tick
+        .events
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::Admin(outcome) => match outcome.result {
+                Ok(AdminResult::WorldSurface(report)) => Some(
+                    report
+                        .columns
+                        .into_iter()
+                        .filter_map(|column| {
+                            column.top_y.map(|y| bbb_protocol::packets::BlockPos {
+                                x: column.x,
+                                y,
+                                z: column.z,
+                            })
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("WorldSurface outcome");
+    sender
+        .try_send(bbb_server_core::world::WorldCommand::Admin {
+            envelope: bbb_server_core::admin::AdminEnvelope {
+                operation_id: 3,
                 request_id: "blocks".to_string(),
                 principal: "test".to_string(),
                 scope: AdminScope::Read,
