@@ -9,7 +9,7 @@
 日常构建、测试、审计、工作树协作、E2E 与完整门禁在 Windows、macOS、Linux 上统一由零外部依赖的
 `crates/bbb-xtask`（Cargo 别名 `cargo dev`、`cargo worker`、`cargo build-web`、`cargo web-up`）拥有，
 不维护双份 Bash/PowerShell 日常脚本。测试体系按速度与运行依赖分为五层（L0–L4），覆盖
-**服务端 + Web 端 + Windows 客户端 + Linux 客户端**四条固定测试线：
+**服务端 + Web 端 + Windows 客户端 + Linux 客户端 + macOS 客户端**五条固定测试线：
 
 1. **L0 静态检查与多目标编译**：`cargo dev lint [--skip-vanilla]`（`fmt --check`、`git diff --check`、
    `audit-p0`、`py-lint`、`docs-lint`、`anchors`、`clippy --workspace --all-targets`）与 `cargo dev check-targets`（宿主 `--workspace --all-targets`、
@@ -18,8 +18,7 @@
    Rust 测试均可离线运行；完整服务端数据包快照内嵌于仓库，需要本地 Mojang 26.1 资产或反编译源码的校验在缺失时干净跳过，
    在 `BBB_REQUIRE_VANILLA=1`（如 `cargo dev gate`）下强制执行。
 3. **L2 跨端端到端（E2E）可玩门禁**：统一通过 `cargo dev e2e <server|web|client|server-release>` 调度，
-   同时支持本机硬件 GPU 与 GitHub Actions 标准无显卡云运行器（`--software-gpu` / `BBB_SOFTWARE_GPU=1`：
-   Linux Weston + Lavapipe、Windows D3D12 WARP、无头 Chromium SwiftShader WebGPU）。
+   同时支持本机硬件 GPU 与 GitHub Actions 标准云运行器（Linux Weston + Lavapipe、Windows D3D12 WARP 与无头 Chromium SwiftShader WebGPU 使用 `--software-gpu` / `BBB_SOFTWARE_GPU=1`；macOS `macos-latest` 使用原生 Apple Paravirtual Metal，不加 `--software-gpu`）。
 4. **L3 完整门禁（Full Gate）**：`cargo dev gate`（14 步），里程碑结束或发布前支付。
 5. **L4 发布压力与物理硬件验收**：20 人并发/重启/长稳压力（`cargo dev e2e server-release`）、桌面长稳与输入栈门禁、
    物理 GPU 性能基准，只在改动触及对应表面或发布时支付。
@@ -68,7 +67,7 @@ Vanilla 源码只确认功能事实，不证明 BBB 接线；截图“看起来�
 | 性能基准（Criterion / 服务端 / 回放） | `cargo dev bench [--list \| --check \| <name> \| server \| replay]` |
 | 服务端可玩 E2E（L2） | `cargo dev e2e server`（与官方 26.1 差分：`BBB_PLAYABLE_ACCEPT_EULA=1` 下跑 `cargo dev e2e server live`） |
 | Web 客户端 WebGPU E2E（L2） | `cargo dev e2e web`（无显卡云运行器追加 `--software-gpu`；本机开窗调试追加 `--headed`） |
-| 桌面客户端 MCP + 回放 E2E（L2） | `cargo dev e2e client`（Linux 自动起无头 Weston，Windows 原生窗口；无显卡云运行器追加 `--software-gpu`） |
+| 桌面客户端 MCP + 回放 E2E（L2） | `cargo dev e2e client`（Linux 自动起无头 Weston，Windows 与 macOS 原生窗口；Linux/Windows 无显卡云运行器追加 `--software-gpu`，macOS 云运行器使用原生 Metal 不加 `--software-gpu`） |
 | 服务端发布族验收（L4） | `cargo dev e2e server-release [FAMILY ...]` |
 | 运行程序与 MCP 本地建图 | `cargo dev run -p bbb-server -- --bind 127.0.0.1:25565`、`cargo dev world-build [options]`、`cargo dev cargo <args...>` |
 | 桌面客户端构建与启动 | `cargo dev client [--release] [--] [args...]`（自动注入 `BBB_VANILLA_ROOT` 并透传 `bbb-client` 启动参数） |
@@ -107,9 +106,9 @@ second-platform cross-check（`scripts/cross_check.py`）、workspace `cargo tes
 anchors，`docs-lint` 传 `--skip-vanilla`，Python 测试跑 `--suite portable`，仅记录 `mode:portable` 而不推进 `last-gated`）。
 失败用 `cargo dev batch-gate [<good>..<bad>]` 在临时无头工作树中沿第一父链二分查找由通过转为失败的边界提交（二分假设区间内仅存在单一通过→失败跳变；若区间内曾修复并再次引入故障，报告的 `first bad commit` 为二分命中的失败边界而非必然是全区间最早的失败提交）。
 
-## 端到端（E2E）与四条测试线矩阵
+## 端到端（E2E）与五条测试线矩阵
 
-四条产品测试线统一收敛到 `cargo dev` 子命令，既可在本机运行，也可直接映射为 GitHub Actions 标准无显卡云运行器作业：
+五条产品测试线统一收敛到 `cargo dev` 子命令，既可在本机运行，也可直接映射为 GitHub Actions 标准云运行器作业：
 
 | 测试线 | 单元 / 集成（L1） | 端到端 E2E（L2） | 云运行器图形/运行方式 |
 | --- | --- | --- | --- |
@@ -117,6 +116,7 @@ anchors，`docs-lint` 传 `--skip-vanilla`，Python 测试跑 `--suite portable`
 | **Web 客户端与网关** | `bbb-web-host`（HTTP/COOP/COEP、WS 桥、资源构建）+ `wasm32` 编译检查 | `cargo dev e2e web --software-gpu`（`scripts/web_playable_gate.py`） | 无头 Chromium（CDP + COOP/COEP + SharedArrayBuffer + SwiftShader WebGPU + `/mcp` + 异步截图） |
 | **Linux 桌面客户端** | `bbb-client*`、`bbb-render-types`、`bbb-mcp` | `cargo dev e2e client --software-gpu`（`scripts/mcp_playable_gate.py`） | 无头 Weston Wayland + Mesa Lavapipe Vulkan（`BBB_SOFTWARE_GPU=1`）+ OpenAL `null` 驱动 |
 | **Windows 桌面客户端** | `bbb-client*`（含 Win32 平台、图标、MP4 编码单测） | `cargo dev e2e client --software-gpu`（`scripts/mcp_playable_gate.py`） | 原生 Win32 窗口 + Direct3D 12 WARP 软光栅适配器（`BBB_SOFTWARE_GPU=1`）+ OpenAL `null` 驱动 |
+| **macOS 桌面客户端** | `bbb-client*`、`bbb-render-types`（原生 `aarch64-apple-darwin` Clippy 与 Metal 离屏单测） | `cargo dev e2e client`（`scripts/mcp_playable_gate.py`）+ Vanilla arm64 OpenAL 动态库提取校验 | 原生 Cocoa 窗口 + Apple Paravirtual Metal（不加 `--software-gpu`）+ OpenAL `null` 驱动 |
 
 ## Live 与发布级验收
 
@@ -126,7 +126,7 @@ anchors，`docs-lint` 传 `--skip-vanilla`，Python 测试跑 `--suite portable`
   把服务端发往客户端的帧按 tick 窗口存进缓存目录 `client-replay/<场景>/capture`；`replay` 由模拟服务器
   按同样窗口喂给 `--lockstep` 客户端（时钟只随 `sim.step` 前进），输出客户端发往服务端的数据包、截图、
   可听音效与本地文件；`compare` 逐项比对，截图走 `bbb-replay-diff` 并写差异图。Linux 下自动启动
-  无头 Weston，Windows 下直接使用原生窗口。
+  无头 Weston，Windows 与 macOS 下直接使用原生窗口。
 - **桌面客户端 MCP 游玩与回放 E2E**：`cargo dev e2e client`（底层 `scripts/mcp_playable_gate.py`），
   通过真实 MCP 验证输入模式（schema）、移动/挖放/生存背包拖拽的客户端事实与服务端结果、截图失败恢复和图片返回，
   再用同一输入计划完成录制及两轮精确回放比对。

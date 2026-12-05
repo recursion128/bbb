@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       run_software_gpu_e2e:
-        description: "Run software-GPU client & Web E2E jobs (prepares Vanilla 26.1 assets with Java 25)"
+        description: "Run desktop client (Linux/Windows software-GPU, macOS Metal) & Web E2E jobs (prepares Vanilla 26.1 assets with Java 25)"
         type: boolean
         default: false
       build_release_artifacts:
@@ -275,6 +275,93 @@ jobs:
           -p bbb-server-types
           --no-fail-fast --lib --bins --tests
 
+  test-client-macos:
+    name: L1 Desktop Client Clippy & Tests (macOS aarch64-apple-darwin)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Configure target directories
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "BBB_TARGET_ROOT=${{ runner.temp }}"
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$(Join-Path '${{ runner.temp }}' 'bbb-target-main')"
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-10
+          components: rustfmt, clippy, rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Restore Cargo artifacts
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            .local/xtask-target
+            ${{ runner.temp }}/bbb-target-main
+          key: test-client-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          restore-keys: |
+            test-client-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            test-client-macos-${{ runner.os }}-
+            test-server-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            test-server-macos-${{ runner.os }}-
+
+      - name: Bootstrap developer toolchains (portable)
+        run: cargo dev bootstrap --skip-vanilla --skip-cross-target
+
+      - name: Clippy desktop client crates on macOS (aarch64-apple-darwin)
+        run: >
+          cargo dev clippy
+          -p bbb-client
+          -p bbb-client-render
+          -p bbb-client-audio
+          -p bbb-client-assets
+          -p bbb-client-world
+          -p bbb-client-net
+          -p bbb-client-probe
+          -p bbb-client-clock
+          -p bbb-render-types
+          --all-targets
+          -- -D warnings
+
+      - name: Run offline desktop client unit and Metal offscreen tests on macOS
+        run: >
+          cargo dev test
+          -p bbb-client
+          -p bbb-client-render
+          -p bbb-client-audio
+          -p bbb-client-assets
+          -p bbb-client-world
+          -p bbb-client-net
+          -p bbb-client-probe
+          -p bbb-client-clock
+          -p bbb-render-types
+          --no-fail-fast --lib --bins --tests
+
+      - name: Save Cargo artifacts
+        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            .local/xtask-target
+            ${{ runner.temp }}/bbb-target-main
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   e2e-server:
     name: L2 Server Playable E2E (Linux)
     needs: [lint, check-targets]
@@ -404,6 +491,109 @@ jobs:
           path: ${{ runner.temp }}/e2e-client
           if-no-files-found: ignore
 
+  e2e-client-macos:
+    name: L2 Desktop Client Metal E2E (macos-latest)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_software_gpu_e2e == true)
+    needs: [lint, check-targets]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      ALSOFT_DRIVERS: "null"
+    steps:
+      - name: Configure target directories
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "BBB_TARGET_ROOT=${{ runner.temp }}"
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$(Join-Path '${{ runner.temp }}' 'bbb-target-main')"
+          Add-Content -Path $env:GITHUB_ENV -Value "BBB_VANILLA_ROOT=$(Join-Path '${{ runner.temp }}' 'bbb-vanilla')"
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-10
+          components: rustfmt, clippy, rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Install Java 25 for Vanilla 26.1 preparation
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Restore Cargo artifacts
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            .local/xtask-target
+            ${{ runner.temp }}/bbb-target-main
+          key: e2e-client-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          restore-keys: |
+            e2e-client-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            e2e-client-macos-${{ runner.os }}-
+            test-client-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            test-client-macos-${{ runner.os }}-
+            test-server-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            test-server-macos-${{ runner.os }}-
+
+      - name: Restore Vanilla 26.1 workspace cache
+        id: vanilla-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/bbb-vanilla
+          key: vanilla-26.1-${{ runner.os }}-${{ hashFiles('scripts/data/vanilla-26.1.lock.json') }}
+
+      - name: Bootstrap toolchains and Vanilla 26.1 workspace
+        run: cargo dev bootstrap --skip-cross-target
+
+      - name: Save Vanilla 26.1 workspace cache
+        if: steps.vanilla-cache.outputs.cache-primary-key != '' && steps.vanilla-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/bbb-vanilla
+          key: ${{ steps.vanilla-cache.outputs.cache-primary-key }}
+
+      - name: Verify macOS OpenAL dylib extraction from Vanilla 26.1
+        run: >
+          cargo dev test
+          -p bbb-client-assets
+          verified_workspace_materializes_manifest_owned_openal
+          -- --ignored --nocapture
+
+      - name: Run desktop client native Metal MCP + replay E2E
+        run: cargo dev e2e client --out "${{ runner.temp }}/e2e-client"
+
+      - name: Upload desktop client E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-client-macos-latest
+          path: ${{ runner.temp }}/e2e-client
+          if-no-files-found: ignore
+
+      - name: Save Cargo artifacts
+        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            .local/xtask-target
+            ${{ runner.temp }}/bbb-target-main
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   e2e-web-software-gpu:
     name: L2 Web Client Software-GPU E2E (Linux)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_software_gpu_e2e == true)
@@ -497,7 +687,7 @@ jobs:
   release-client:
     name: Release Desktop Client (${{ matrix.target }})
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_release_artifacts == true)
-    needs: [lint, check-targets, test-offline, test-server-macos, e2e-server]
+    needs: [lint, check-targets, test-offline, test-server-macos, test-client-macos, e2e-server]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -600,7 +790,7 @@ jobs:
   release-server:
     name: Release Server & Web Gateway (${{ matrix.target }})
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_release_artifacts == true)
-    needs: [lint, check-targets, test-offline, test-server-macos, e2e-server]
+    needs: [lint, check-targets, test-offline, test-server-macos, test-client-macos, e2e-server]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

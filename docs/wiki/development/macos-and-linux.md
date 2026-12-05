@@ -3,9 +3,9 @@
 bbb 维护两条 POSIX 声明发布行：Linux x86_64 / Wayland / Vulkan 与 macOS aarch64 /
 Cocoa / Metal。跨平台类型检查（cross-check）只能提前发现类型错误；正式平台验收收据必须由对应
 主机的真实窗口、GPU、音频与输入链路产生。**两条 POSIX 行中只有 Linux 行进入客户端交付判定**（账本中的
-`platform-macos-release` 范围裁决）：GitHub Actions 的 `macos-latest` 运行服务端、管理端与 Web 网关 CI 及
-`aarch64-apple-darwin` 服务端发布构建，但项目没有受维护的 macOS 桌面图形界面与辅助功能（Accessibility）物理主机运行器用于 `bbb-client` 平台验收，因此 macOS 客户端行不进入交付判定；
-macOS 构建、跨平台类型检查与本页的 macOS 合同保留，裁决被推翻且出现受维护的 macOS 物理桌面运行器时重开。
+`platform-macos-release` 范围裁决）：GitHub Actions 的 `macos-latest` 运行服务端、管理端与 Web 网关 CI（`test-server-macos`）及
+`aarch64-apple-darwin` 服务端发布构建，并运行原生 macOS 桌面客户端 Clippy 与离线单元/Metal 离屏测试（`test-client-macos`）以及定时/手动 Metal 原生 E2E 与 Vanilla OpenAL 动态库提取校验（`e2e-client-macos`）；但项目没有受维护的 macOS 桌面图形界面与辅助功能（Accessibility）物理主机运行器用于 `bbb-client` 真实硬件平台验收，因此 macOS 客户端行不进入发布打包与物理宿主交付判定；
+macOS 客户端持续 CI 验证、跨平台类型检查与本页的 macOS 合同保留，裁决被推翻且出现受维护的 macOS 物理桌面运行器时重开。
 
 Windows x86_64 原生客户端同样属于交付范围，与 macOS/Linux 共用统一的 `cargo dev` 开发与门禁入口，
 平台特性与本机验收详见 [Windows 客户端](windows-client.md)；其自动化主机验收收据（`platform-windows-release`）
@@ -64,7 +64,7 @@ target 缓存路径、worker 工作线租约与禁止生成仓库内本地 `targ
 ## macOS 系统调用归属
 
 AppKit 调用收敛在 `bbb-client` 的 `platform_macos` 模块。`bbb-client` 的依赖闭包含需要
-Apple 工具链的构建脚本，跨主机类型检查不编译这些调用，只有 macOS 主机检查覆盖它们。
+Apple 工具链的构建脚本，跨主机类型检查不编译这些调用，由 `.github/workflows/ci.yml` 的 `test-client-macos` 与本地 macOS 主机检查持续覆盖它们。
 
 `bbb_client::platform` 是 URI/路径打开和 BBB 客户端配置存储默认位置的唯一
 平台分派所有者。`PlatformTarget` 区分 `Windows`、`MacOs` 与 `Unix`；新增平台差异必须进入该所有者，
