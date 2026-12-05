@@ -101,6 +101,18 @@ def _copy_or_download(
     return "downloaded"
 
 
+def _tail_log(path: Path, *, max_lines: int = 40, max_bytes: int = 8192) -> str:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+    if len(data) > max_bytes:
+        data = data[-max_bytes:]
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    tail = "\n".join(lines[-max_lines:]).strip()
+    return f"\n--- {path.name} tail ---\n{tail}" if tail else ""
+
+
 def _run_decompiler(
     lock: dict[str, Any],
     staged_downloads: Path,
@@ -118,6 +130,8 @@ def _run_decompiler(
     )
     command = [
         java,
+        "-Djava.awt.headless=true",
+        "-XX:MaxRAMPercentage=65.0",
         "-jar",
         str(staged_downloads / lock["vineflower"]["path"]),
         *arguments,
@@ -134,10 +148,16 @@ def _run_decompiler(
                 timeout=lock["decompile"].get("timeout_seconds", 1800),
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise DecompileFailure(f"Vineflower failed to run ({error}); see {log_path}") from error
+            tail = _tail_log(log_path)
+            raise DecompileFailure(
+                f"Vineflower failed to run ({error}); see {log_path}{tail}"
+            ) from error
     if completed.returncode != 0:
-        raise DecompileFailure(f"Vineflower exited with {completed.returncode}; see {log_path}")
-    return command
+        tail = _tail_log(log_path)
+        raise DecompileFailure(
+            f"Vineflower exited with {completed.returncode}; see {log_path}{tail}"
+        )
+    return arguments
 
 
 def _remove_path(path: Path) -> None:
@@ -266,7 +286,7 @@ def prepare_workspace(
                 for future in as_completed(future_artifacts):
                     artifact = future_artifacts[future]
                     receipts[artifact["path"]] = future.result()
-            command = _run_decompiler(
+            decompile_arguments = _run_decompiler(
                 lock,
                 staged_downloads,
                 staged_sources,
@@ -296,7 +316,7 @@ def prepare_workspace(
                 },
                 "vineflower": {
                     "sha256": file_hash(staged_downloads / lock["vineflower"]["path"], "sha256"),
-                    "arguments": command[3:-2],
+                    "arguments": decompile_arguments,
                     "jobs": jobs,
                     "log": str(log_path),
                 },
