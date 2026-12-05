@@ -914,6 +914,7 @@ impl Renderer {
             return (0, 0);
         };
         let mut buffers_bound = false;
+        let mut bound_vertex_base = None;
         let mut draw_calls = 0u64;
         let mut pipeline_switches = 0u64;
         let mut active_phase = None;
@@ -1031,14 +1032,24 @@ impl Renderer {
                 }
             }
             if !buffers_bound {
-                pass.set_vertex_buffer(0, vertex_arena.slice(..));
                 pass.set_vertex_buffer(1, instance_buffer.slice(..));
                 pass.set_index_buffer(index_arena.slice(..), wgpu::IndexFormat::Uint32);
                 buffers_bound = true;
             }
+            let (rebind, local_base_vertex) = crate::frame_buffers::rebase_indexed_base_vertex(
+                &mut bound_vertex_base,
+                owner.base_vertex,
+                owner.index_count,
+            );
+            if let Some(next_base) = rebind {
+                let byte_offset = u64::from(next_base)
+                    * std::mem::size_of::<crate::item_models::residency::ItemModelResidentVertex>()
+                        as u64;
+                pass.set_vertex_buffer(0, vertex_arena.slice(byte_offset..));
+            }
             pass.draw_indexed(
                 owner.first_index..owner.first_index.saturating_add(owner.index_count),
-                owner.base_vertex,
+                local_base_vertex,
                 draw.first_instance..draw.first_instance.saturating_add(draw.instance_count),
             );
             draw_calls = draw_calls.saturating_add(1);

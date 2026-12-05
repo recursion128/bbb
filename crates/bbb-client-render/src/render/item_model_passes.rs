@@ -271,6 +271,7 @@ impl Renderer {
             return;
         };
         let mut buffers_bound = false;
+        let mut bound_vertex_base = None;
         let mut active_phase = None;
         let mut active_group0: Option<*const wgpu::BindGroup> = None;
         let mut active_group1: Option<*const wgpu::BindGroup> = None;
@@ -495,15 +496,25 @@ impl Renderer {
                 active_scissor = Some(scissor);
             }
             if !buffers_bound {
-                pass.set_vertex_buffer(0, vertex_arena.slice(..));
                 pass.set_vertex_buffer(1, instance_buffer.slice(..));
                 pass.set_index_buffer(index_arena.slice(..), wgpu::IndexFormat::Uint32);
                 buffers_bound = true;
             }
+            let (rebind, local_base_vertex) = crate::frame_buffers::rebase_indexed_base_vertex(
+                &mut bound_vertex_base,
+                owner.base_vertex,
+                owner.index_count,
+            );
+            if let Some(next_base) = rebind {
+                let byte_offset = u64::from(next_base)
+                    * std::mem::size_of::<crate::item_models::residency::ItemModelResidentVertex>()
+                        as u64;
+                pass.set_vertex_buffer(0, vertex_arena.slice(byte_offset..));
+            }
             let indices = owner.first_index..owner.first_index.saturating_add(owner.index_count);
             let instances =
                 draw.first_instance..draw.first_instance.saturating_add(draw.instance_count);
-            pass.draw_indexed(indices, owner.base_vertex, instances);
+            pass.draw_indexed(indices, local_base_vertex, instances);
             stats.item_model_draw_calls = stats.item_model_draw_calls.saturating_add(1);
         }
         if active_scissor.is_some_and(|scissor| scissor != full_scissor) {

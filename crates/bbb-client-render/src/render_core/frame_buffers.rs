@@ -509,6 +509,43 @@ impl StagedCommands {
     }
 }
 
+/// Keeps non-MDI `draw_indexed` `base_vertex` values within a 16-bit window by
+/// rebasing vertex buffer slot 0 via a slice offset when needed.
+///
+/// Apple's paravirtualized Metal driver truncates `drawIndexedPrimitives`
+/// `baseVertex` values `>= 65,536` to 16 bits, silently mis-addressing or
+/// dropping indexed draws in large vertex arenas.
+pub(crate) fn rebase_indexed_base_vertex(
+    bound_vertex_base: &mut Option<u32>,
+    base_vertex: i32,
+    index_count: u32,
+) -> (Option<u32>, i32) {
+    const MAX_BASE_VERTEX_WINDOW: u32 = 1 << 16;
+    let Ok(base) = u32::try_from(base_vertex) else {
+        let rebind = (*bound_vertex_base != Some(0)).then_some(0);
+        *bound_vertex_base = Some(0);
+        return (rebind, base_vertex);
+    };
+    if let Some(bound) = *bound_vertex_base {
+        if base == bound
+            || (base > bound
+                && base - bound < MAX_BASE_VERTEX_WINDOW
+                && (base - bound).saturating_add(index_count) <= MAX_BASE_VERTEX_WINDOW)
+        {
+            return (None, (base - bound) as i32);
+        }
+    }
+    let next_base = if base < MAX_BASE_VERTEX_WINDOW
+        && base.saturating_add(index_count) <= MAX_BASE_VERTEX_WINDOW
+    {
+        0
+    } else {
+        base
+    };
+    *bound_vertex_base = Some(next_base);
+    (Some(next_base), (base - next_base) as i32)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameDataUpload {
     pub bytes: u64,

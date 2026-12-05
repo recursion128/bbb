@@ -275,9 +275,16 @@ impl GpuArena {
 
     fn used_slice(&self) -> Option<wgpu::BufferSlice<'_>> {
         // Binding the unused tail makes wgpu initialize it on the page's first draw.
+        self.used_slice_from(0)
+    }
+
+    fn used_slice_from(&self, start: u32) -> Option<wgpu::BufferSlice<'_>> {
+        debug_assert!(start <= self.end);
+        let start_bytes = u64::from(start) * self.element_size;
+        let end_bytes = u64::from(self.end) * self.element_size;
         self.buffer
             .as_ref()
-            .map(|buffer| buffer.slice(..u64::from(self.end) * self.element_size))
+            .map(|buffer| buffer.slice(start_bytes..end_bytes))
     }
 }
 
@@ -376,10 +383,17 @@ impl TerrainFadeBuffer {
         let dirty = std::mem::take(&mut self.dirty);
         let bytes = bytemuck::cast_slice(&self.values);
         if bytes.len() as u64 > self.buffer.as_ref().map_or(0, wgpu::Buffer::size) {
+            let usage = if cfg!(test) {
+                wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC
+            } else {
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST
+            };
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("bbb-terrain-section-fade-buffer"),
                 size: (bytes.len() as u64).max(wgpu::COPY_BUFFER_ALIGNMENT),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage,
                 mapped_at_creation: false,
             });
             staging.write_bytes(encoder, &buffer, 0, bytes);
@@ -1578,9 +1592,6 @@ impl TerrainResidency {
                     let Some(vertices_buf) = buffers.vertices.buffer.as_ref() else {
                         continue;
                     };
-                    let Some(vertices_slice) = buffers.vertices.used_slice() else {
-                        continue;
-                    };
                     let (Some(indices_buf), Some(indices)) = (if buffers.shared_quads {
                         let buf = self.quad_indices_buffer(buffers.index_u16);
                         (buf, buf.map(|b| b.slice(..)))
@@ -1592,15 +1603,27 @@ impl TerrainResidency {
                     }) else {
                         continue;
                     };
-                    bundle_encoder.set_vertex_buffer(0, vertices_slice);
                     if !buffers.shared_quads || bound_shared_u16 != Some(buffers.index_u16) {
                         bundle_encoder.set_index_buffer(indices, buffers.index_format());
                     }
                     bound_shared_u16 = buffers.shared_quads.then_some(buffers.index_u16);
+                    let mut bound_vertex_base = None;
                     for draw in &arena.draws[range.clone()] {
+                        let (rebind, local_base_vertex) =
+                            crate::frame_buffers::rebase_indexed_base_vertex(
+                                &mut bound_vertex_base,
+                                draw.base_vertex,
+                                draw.index_count,
+                            );
+                        if let Some(next_base) = rebind {
+                            let Some(slice) = buffers.vertices.used_slice_from(next_base) else {
+                                continue;
+                            };
+                            bundle_encoder.set_vertex_buffer(0, slice);
+                        }
                         bundle_encoder.draw_indexed(
                             draw.first_index..draw.first_index + draw.index_count,
-                            draw.base_vertex,
+                            local_base_vertex,
                             draw.first_instance..draw.first_instance + draw.instance_count,
                         );
                     }
@@ -1641,10 +1664,9 @@ impl TerrainResidency {
         let mut bound_shared_u16 = None;
         for (page, range) in &arena.runs {
             let buffers = &arena.pages[*page];
-            let Some(vertices_slice) = buffers.vertices.used_slice() else {
+            if buffers.vertices.buffer.is_none() {
                 continue;
-            };
-            pass.set_vertex_buffer(0, vertices_slice);
+            }
             if !buffers.shared_quads || bound_shared_u16 != Some(buffers.index_u16) {
                 let Some(indices) = (if buffers.shared_quads {
                     self.quad_indices_buffer(buffers.index_u16)
@@ -1662,13 +1684,30 @@ impl TerrainResidency {
                 .as_ref()
                 .filter(|_| range.len() >= MIN_INDIRECT_DRAW_RUN)
             {
+                let Some(vertices_slice) = buffers.vertices.used_slice() else {
+                    continue;
+                };
+                pass.set_vertex_buffer(0, vertices_slice);
                 let offset = range.start * std::mem::size_of::<DrawIndexedIndirectArgs>();
                 pass.multi_draw_indexed_indirect(indirect, offset as u64, range.len() as u32);
             } else {
+                let mut bound_vertex_base = None;
                 for draw in &arena.draws[range.clone()] {
+                    let (rebind, local_base_vertex) =
+                        crate::frame_buffers::rebase_indexed_base_vertex(
+                            &mut bound_vertex_base,
+                            draw.base_vertex,
+                            draw.index_count,
+                        );
+                    if let Some(next_base) = rebind {
+                        let Some(slice) = buffers.vertices.used_slice_from(next_base) else {
+                            continue;
+                        };
+                        pass.set_vertex_buffer(0, slice);
+                    }
                     pass.draw_indexed(
                         draw.first_index..draw.first_index + draw.index_count,
-                        draw.base_vertex,
+                        local_base_vertex,
                         draw.first_instance..draw.first_instance + draw.instance_count,
                     );
                 }
@@ -1899,6 +1938,25 @@ impl TerrainResidency {
     #[cfg(test)]
     pub(super) fn fade(&self, owner: TerrainSectionMeshOwner) -> Option<f32> {
         Some(self.fades.values[*self.slot_of.get(&owner)? as usize].visibility)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fade_buffer(&self) -> Option<wgpu::Buffer> {
+        self.fades.buffer.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn slot_of(&self, owner: TerrainSectionMeshOwner) -> Option<u32> {
+        self.slot_of.get(&owner).copied()
+    }
+
+    #[cfg(test)]
+    pub(super) fn solid_bundle_present(&self) -> bool {
+        self.layers[TerrainLayer::Solid as usize]
+            .bundle_cache
+            .borrow()
+            .bundle
+            .is_some()
     }
 
     #[cfg(test)]

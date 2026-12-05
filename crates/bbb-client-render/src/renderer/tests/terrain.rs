@@ -1067,3 +1067,462 @@ fn large_sections_over_65536_vertices_fall_back_to_u32_terrain_indices() {
         "quad at indices 65,536..=65,539 must render via u32 fallback, got {pixel:?}"
     );
 }
+
+#[test]
+fn large_terrain_arena_grow_and_high_base_vertex_render_and_readback() {
+    fn read_gpu_buffer(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Vec<u8> {
+        let size = buffer.size();
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-terrain-readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test-terrain-readback"),
+        });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+        queue.submit(Some(encoder.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range().unwrap().to_vec();
+        staging.unmap();
+        bytes
+    }
+
+    let mut report = Vec::<String>::new();
+    let mut failed = false;
+
+    // Sub-probe A: StagingBelt + GpuArena::grow (2 MiB -> 4 MiB -> 8 MiB) + holes + fades readback.
+    {
+        let Some(mut renderer) = crate::Renderer::new_offscreen_with_indirect_draws(64, 64, false)
+        else {
+            return;
+        };
+        renderer.set_clear_color(crate::ClearColor {
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        });
+        renderer.set_camera_pose(Some(CameraPose {
+            position: [0.0, 0.0, -3.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        }));
+        renderer
+            .upload_terrain_texture_atlas(1, 1, &[255; 4])
+            .expect("white terrain atlas");
+
+        let make_sig_mesh = |section_id: u32, quad_count: usize| -> TerrainSectionMeshLayers {
+            let mut vertices = Vec::with_capacity(quad_count * 4);
+            for i in 0..(quad_count * 4) {
+                let tag = section_id.wrapping_mul(131).wrapping_add(i as u32);
+                vertices.push(TerrainGpuVertex {
+                    pos_light: [
+                        (tag & 0x7fff) as i16,
+                        ((tag >> 1) & 0x7fff) as i16,
+                        ((tag >> 2) & 0x7fff) as i16,
+                        ((tag >> 3) & 0x7fff) as i16,
+                    ],
+                    color: [
+                        (section_id & 0xff) as u8,
+                        ((section_id >> 8) & 0xff) as u8,
+                        (i & 0xff) as u8,
+                        255,
+                    ],
+                    uv: [(tag & 0xffff) as u16, ((tag >> 4) & 0xffff) as u16],
+                });
+            }
+            TerrainSectionMeshLayers {
+                opaque: vec![TerrainSectionMesh {
+                    section_y: 0,
+                    mesh: TerrainMesh {
+                        vertices,
+                        indices: Vec::new(),
+                        shared_quad_indices: true,
+                        source_sections: 1,
+                        opaque_faces: quad_count,
+                        ..TerrainMesh::default()
+                    },
+                }],
+                source_sections: 1,
+                ..TerrainSectionMeshLayers::default()
+            }
+        };
+
+        let mut expected_meshes: Vec<(TerrainSectionMeshOwner, Vec<TerrainGpuVertex>)> = Vec::new();
+        let total_sections = 380u32;
+        for batch in 0..20u32 {
+            let start = batch * 19;
+            let end = (start + 19).min(total_sections);
+            let mut batch_layers = Vec::new();
+            for id in start..end {
+                let owner = section(id as i32, 0);
+                let layers = make_sig_mesh(id + 1, 256); // 1024 vertices each
+                expected_meshes.push((owner, layers.opaque[0].mesh.vertices.clone()));
+                batch_layers.push((owner, 1u64, layers));
+            }
+            let removed: Vec<_> = if batch == 10 {
+                (20..40).map(|id| section(id, 0)).collect()
+            } else {
+                Vec::new()
+            };
+            if !removed.is_empty() {
+                expected_meshes.retain(|(o, _)| !removed.contains(o));
+            }
+            renderer.update_terrain_section_mesh_layer_refs(
+                expected_meshes.len(),
+                batch_layers
+                    .iter()
+                    .map(|(o, rev, l)| (*o, *rev, l, [0.0; 3])),
+                removed,
+            );
+        }
+        // Upload a late 32-vertex section (like (0, 4, 0) in E2E) after 8 MiB growth.
+        let late_owner = section(999, 0);
+        let late_layers = make_sig_mesh(999, 8);
+        expected_meshes.push((late_owner, late_layers.opaque[0].mesh.vertices.clone()));
+        renderer.update_terrain_section_mesh_layer_refs(
+            expected_meshes.len(),
+            [(late_owner, 1, &late_layers, [0.0; 3])],
+            [],
+        );
+
+        let visible_owners: Vec<_> = expected_meshes
+            .iter()
+            .step_by(20)
+            .map(|(o, _)| *o)
+            .chain(std::iter::once(late_owner))
+            .collect();
+        renderer.set_terrain_section_states(1, &visible(&visible_owners, 1.0));
+        for _ in 0..4 {
+            let _ = renderer.render_offscreen_frame().expect("probe A frame");
+        }
+
+        let (vbuf, _ibuf) = renderer
+            .terrain
+            .layer_buffers(TerrainLayer::Solid, late_owner)
+            .expect("solid vertex buffer");
+        let gpu_vbytes = read_gpu_buffer(&renderer.device, &renderer.queue, &vbuf);
+        let gpu_verts: &[TerrainGpuVertex] = bytemuck::cast_slice(&gpu_vbytes);
+        let mut mismatched_sections = 0usize;
+        let mut sample_mismatches = Vec::new();
+        for (owner, expected) in &expected_meshes {
+            let (first_vertex, _) = renderer
+                .terrain
+                .mesh_range(*owner, TerrainLayer::Solid)
+                .expect("resident solid mesh");
+            let actual = &gpu_verts[first_vertex as usize..first_vertex as usize + expected.len()];
+            if actual != expected.as_slice() {
+                mismatched_sections += 1;
+                if sample_mismatches.len() < 5 {
+                    let diff_idx = actual
+                        .iter()
+                        .zip(expected)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(0);
+                    sample_mismatches.push(format!(
+                        "owner=({},{}) first_vertex={} diff_idx={} got={:?} want={:?}",
+                        owner.chunk.chunk_x,
+                        owner.section_y,
+                        first_vertex,
+                        diff_idx,
+                        actual[diff_idx],
+                        expected[diff_idx]
+                    ));
+                }
+            }
+        }
+        let fade_buf = renderer.terrain.fade_buffer().expect("fade buffer");
+        let gpu_fbytes = read_gpu_buffer(&renderer.device, &renderer.queue, &fade_buf);
+        let gpu_fades: &[crate::gpu::TerrainSectionInstance] = bytemuck::cast_slice(&gpu_fbytes);
+        let mut mismatched_fades = 0usize;
+        for (owner, _) in &expected_meshes {
+            let slot = renderer.terrain.slot_of(*owner).expect("slot") as usize;
+            let want_origin = [owner.chunk.chunk_x * 16, owner.section_y * 16, 0];
+            let got = gpu_fades[slot];
+            if got.origin_blocks != want_origin || got.visibility != 1.0 {
+                mismatched_fades += 1;
+            }
+        }
+        report.push(format!(
+            "ProbeA(readback): sections={} vbuf_bytes={} mismatched_sections={} mismatched_fades={} samples={:?}",
+            expected_meshes.len(),
+            vbuf.size(),
+            mismatched_sections,
+            mismatched_fades,
+            sample_mismatches
+        ));
+        if mismatched_sections > 0 || mismatched_fades > 0 {
+            failed = true;
+        }
+    }
+
+    // Sub-probe B: base_vertex render matrix (u16 shared quads vs u32 non-shared) x (direct vs RenderBundle).
+    for use_u32 in [false, true] {
+        let Some(mut renderer) = crate::Renderer::new_offscreen_with_indirect_draws(64, 64, false)
+        else {
+            return;
+        };
+        renderer.set_clear_color(crate::ClearColor {
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        });
+        renderer.set_camera_pose(Some(CameraPose {
+            position: [0.0, 0.0, -3.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        }));
+        renderer
+            .upload_terrain_texture_atlas(1, 1, &[255; 4])
+            .expect("white terrain atlas");
+
+        let make_red_quad = |filler_quads: usize| -> TerrainSectionMeshLayers {
+            let red = |position| {
+                TerrainGpuVertex::pack(
+                    position,
+                    [0.5; 2],
+                    0x00F0_00F0,
+                    TerrainTint { r: 255, g: 0, b: 0 },
+                    1.0,
+                    1.0,
+                )
+            };
+            let mut vertices = Vec::with_capacity((filler_quads + 2) * 4);
+            // Both windings so front/back face culling never hides the quad.
+            vertices.extend_from_slice(&[
+                red([-1.5, -1.5, 0.0]),
+                red([1.5, -1.5, 0.0]),
+                red([1.5, 1.5, 0.0]),
+                red([-1.5, 1.5, 0.0]),
+                red([-1.5, -1.5, 0.0]),
+                red([-1.5, 1.5, 0.0]),
+                red([1.5, 1.5, 0.0]),
+                red([1.5, -1.5, 0.0]),
+            ]);
+            for _ in 0..filler_quads {
+                vertices.extend_from_slice(&[
+                    terrain_vertex([0.0, 0.0, -8.0]),
+                    terrain_vertex([0.0, 0.0, -8.0]),
+                    terrain_vertex([0.0, 0.0, -8.0]),
+                    terrain_vertex([0.0, 0.0, -8.0]),
+                ]);
+            }
+            let (indices, shared_quad_indices) = if use_u32 {
+                // Odd index count forces use_u16 = false on this page.
+                (
+                    vec![0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4, 0, 0, 0],
+                    false,
+                )
+            } else {
+                (Vec::new(), true)
+            };
+            TerrainSectionMeshLayers {
+                opaque: vec![TerrainSectionMesh {
+                    section_y: 0,
+                    mesh: TerrainMesh {
+                        vertices,
+                        indices,
+                        shared_quad_indices,
+                        source_sections: 1,
+                        opaque_faces: filler_quads + 2,
+                        ..TerrainMesh::default()
+                    },
+                }],
+                source_sections: 1,
+                ..TerrainSectionMeshLayers::default()
+            }
+        };
+
+        let target_offsets = [0usize, 20_000, 65_520, 70_000, 140_000, 270_000];
+        let mut probe_owners = Vec::new();
+        let mut next_chunk_x = 0i32;
+        let mut total_verts = 0usize;
+        for &target in &target_offsets {
+            while total_verts < target {
+                let remaining = target - total_verts;
+                let filler_quads = (remaining / 4).clamp(1, 2_500);
+                let owner = section(next_chunk_x, 1);
+                next_chunk_x += 1;
+                let mut layers = make_red_quad(filler_quads);
+                layers.opaque[0].section_y = 1;
+                total_verts += layers.opaque[0].mesh.vertices.len();
+                renderer.update_terrain_section_mesh_layer_refs(
+                    next_chunk_x as usize,
+                    [(owner, 1, &layers, [0.0; 3])],
+                    [],
+                );
+            }
+            let probe_chunk_x = probe_owners.len() as i32;
+            let probe_owner = section(probe_chunk_x, 0);
+            let layers = make_red_quad(0);
+            total_verts += layers.opaque[0].mesh.vertices.len();
+            renderer.update_terrain_section_mesh_layer_refs(
+                (next_chunk_x as usize) + probe_owners.len() + 1,
+                [(probe_owner, 1, &layers, [0.0; 3])],
+                [],
+            );
+            probe_owners.push(probe_owner);
+        }
+
+        let mut state_rev = 1u64;
+        for &probe_owner in &probe_owners {
+            let (base_vertex, _) = renderer
+                .terrain
+                .mesh_range(probe_owner, TerrainLayer::Solid)
+                .expect("probe mesh range");
+            renderer.set_camera_pose(Some(CameraPose {
+                position: [(probe_owner.chunk.chunk_x * 16) as f32, 0.0, -3.0],
+                y_rot: 0.0,
+                x_rot: 0.0,
+                eye_height: 0.0,
+            }));
+            renderer.set_terrain_section_states(state_rev, &visible(&[probe_owner], 1.0));
+            state_rev += 1;
+            let frame1 = renderer.render_offscreen_frame().expect("direct frame");
+            let px1 = frame1.pixel(32, 32);
+            let _ = renderer.render_offscreen_frame().expect("frame 2");
+            let _ = renderer.render_offscreen_frame().expect("frame 3");
+            let frame4 = renderer.render_offscreen_frame().expect("bundle frame");
+            let px4 = frame4.pixel(32, 32);
+            let bundle_ok = renderer.terrain.solid_bundle_present();
+            let ok1 = px1[0] > 180 && px1[2] < 50;
+            let ok4 = px4[0] > 180 && px4[2] < 50;
+            report.push(format!(
+                "ProbeB(use_u32={use_u32}): base_vertex={base_vertex} direct_px={px1:?}(ok={ok1}) bundle_px={px4:?}(ok={ok4},bundle={bundle_ok})"
+            ));
+            if !ok1 || !ok4 {
+                failed = true;
+            }
+        }
+
+        // Simultaneous multi-draw switching across low (< 65,536) and high (>= 270,000) base_vertex
+        // windows inside one render pass and one cached RenderBundle.
+        let low_owner = section(20, 2);
+        let high_owner = section(19, 2);
+        let make_shifted_quad = |section_y: i32, x_min: f32, x_max: f32, tint: TerrainTint| {
+            let v = |position| TerrainGpuVertex::pack(position, [0.5; 2], 0x00F0_00F0, tint, 1.0, 1.0);
+            let vertices = vec![
+                v([x_min, -1.5, 0.0]),
+                v([x_max, -1.5, 0.0]),
+                v([x_max, 1.5, 0.0]),
+                v([x_min, 1.5, 0.0]),
+                v([x_min, -1.5, 0.0]),
+                v([x_min, 1.5, 0.0]),
+                v([x_max, 1.5, 0.0]),
+                v([x_max, -1.5, 0.0]),
+            ];
+            let (indices, shared_quad_indices) = if use_u32 {
+                (vec![0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4, 0, 0, 0], false)
+            } else {
+                (Vec::new(), true)
+            };
+            TerrainSectionMeshLayers {
+                opaque: vec![TerrainSectionMesh {
+                    section_y,
+                    mesh: TerrainMesh {
+                        vertices,
+                        indices,
+                        shared_quad_indices,
+                        source_sections: 1,
+                        opaque_faces: 2,
+                        ..TerrainMesh::default()
+                    },
+                }],
+                source_sections: 1,
+                ..TerrainSectionMeshLayers::default()
+            }
+        };
+        // Free probe_owners[0] at base_vertex 0 so low_owner allocates inside the low window while
+        // high_owner allocates at the end (> 270,000).
+        let low_layers = make_shifted_quad(2, 0.25, 2.0, TerrainTint { r: 255, g: 0, b: 0 });
+        let high_layers =
+            make_shifted_quad(2, 14.0, 15.75, TerrainTint { r: 0, g: 255, b: 0 });
+        renderer.update_terrain_section_mesh_layer_refs(
+            501,
+            [
+                (low_owner, 1, &low_layers, [0.0; 3]),
+                (high_owner, 1, &high_layers, [0.0; 3]),
+            ],
+            [probe_owners[0]],
+        );
+        let (low_base, _) = renderer
+            .terrain
+            .mesh_range(low_owner, TerrainLayer::Solid)
+            .expect("low multi-draw range");
+        let (high_base, _) = renderer
+            .terrain
+            .mesh_range(high_owner, TerrainLayer::Solid)
+            .expect("high multi-draw range");
+        assert!(low_base < 65_536 && high_base >= 270_000);
+        renderer.set_camera_pose(Some(CameraPose {
+            position: [20.0 * 16.0, 32.0, -3.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        }));
+        renderer.set_terrain_section_states(state_rev, &visible(&[high_owner, low_owner], 1.0));
+        state_rev += 1;
+        let mf1 = renderer.render_offscreen_frame().expect("multi direct");
+        let _ = renderer.render_offscreen_frame().expect("multi f2");
+        let _ = renderer.render_offscreen_frame().expect("multi f3");
+        let mf4 = renderer.render_offscreen_frame().expect("multi bundle");
+        // Camera looks +Z, so +X (low_owner, red) projects to left and -X (high_owner, green) to right.
+        let (m1_left, m1_right) = (mf1.pixel(16, 32), mf1.pixel(48, 32));
+        let (m4_left, m4_right) = (mf4.pixel(16, 32), mf4.pixel(48, 32));
+        let m1_ok = m1_left[0] > 180 && m1_right[1] > 180;
+        let m4_ok = m4_left[0] > 180 && m4_right[1] > 180;
+        report.push(format!(
+            "ProbeB-multi(use_u32={use_u32}): low={low_base} high={high_base} direct=({m1_left:?},{m1_right:?},ok={m1_ok}) bundle=({m4_left:?},{m4_right:?},ok={m4_ok})"
+        ));
+        if !m1_ok || !m4_ok {
+            failed = true;
+        }
+
+        // Late upload after bundle was compiled.
+        let late_owner = section(6, 0);
+        let late_layers = make_red_quad(0);
+        renderer.update_terrain_section_mesh_layer_refs(
+            502,
+            [(late_owner, 1, &late_layers, [0.0; 3])],
+            [],
+        );
+        let (late_base, _) = renderer
+            .terrain
+            .mesh_range(late_owner, TerrainLayer::Solid)
+            .expect("late probe range");
+        renderer.set_camera_pose(Some(CameraPose {
+            position: [(late_owner.chunk.chunk_x * 16) as f32, 0.0, -3.0],
+            y_rot: 0.0,
+            x_rot: 0.0,
+            eye_height: 0.0,
+        }));
+        renderer.set_terrain_section_states(state_rev, &visible(&[late_owner], 1.0));
+        let frame1 = renderer.render_offscreen_frame().expect("late direct");
+        let px1 = frame1.pixel(32, 32);
+        let _ = renderer.render_offscreen_frame().expect("late f2");
+        let _ = renderer.render_offscreen_frame().expect("late f3");
+        let frame4 = renderer.render_offscreen_frame().expect("late bundle");
+        let px4 = frame4.pixel(32, 32);
+        let ok1 = px1[0] > 180 && px1[2] < 50;
+        let ok4 = px4[0] > 180 && px4[2] < 50;
+        report.push(format!(
+            "ProbeB-late(use_u32={use_u32}): base_vertex={late_base} direct_px={px1:?}(ok={ok1}) bundle_px={px4:?}(ok={ok4})"
+        ));
+        if !ok1 || !ok4 {
+            failed = true;
+        }
+    }
+
+    assert!(!failed, "Metal terrain probe failed:\n{}", report.join("\n"));
+}
