@@ -72,7 +72,7 @@ fn debug_options_screen_search_tracks_editbox_cursor_selection_and_word_keys() {
         ElementState::Released,
     ));
     assert!(input.handle_debug_options_screen_key(
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Pressed,
     ));
     assert!(input.handle_debug_options_screen_text_input("alpha beta gamma"));
@@ -104,7 +104,7 @@ fn debug_options_screen_search_tracks_editbox_cursor_selection_and_word_keys() {
         ElementState::Pressed,
     ));
     assert!(input.handle_debug_options_screen_key(
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Released,
     ));
     assert!(input

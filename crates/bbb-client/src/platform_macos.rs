@@ -15,23 +15,18 @@ pub struct MetalLayerPresentation {
 #[cfg(target_os = "macos")]
 #[repr(C)]
 struct CoreGraphicsSize {
-    width: CoreGraphicsFloat,
-    height: CoreGraphicsFloat,
+    width: f64,
+    height: f64,
 }
 
-#[cfg(all(target_os = "macos", target_pointer_width = "32"))]
-type CoreGraphicsFloat = f32;
-#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-type CoreGraphicsFloat = f64;
-
-// SAFETY: CoreGraphics CGSize is a C struct containing two CGFloat values.
+// SAFETY: CoreGraphics CGSize on 64-bit macOS is a C struct containing two f64 values.
 #[cfg(target_os = "macos")]
 unsafe impl objc2::encode::Encode for CoreGraphicsSize {
     const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct(
         "CGSize",
         &[
-            <CoreGraphicsFloat as objc2::encode::Encode>::ENCODING,
-            <CoreGraphicsFloat as objc2::encode::Encode>::ENCODING,
+            <f64 as objc2::encode::Encode>::ENCODING,
+            <f64 as objc2::encode::Encode>::ENCODING,
         ],
     );
 }
@@ -42,13 +37,10 @@ unsafe impl objc2::encode::Encode for CoreGraphicsSize {
 pub fn metal_layer_presentation(ns_view: NonNull<c_void>) -> Result<MetalLayerPresentation> {
     use anyhow::Context;
     use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject, MainThreadMarker};
-    use std::ffi::CStr;
 
     MainThreadMarker::new().context("Metal layer probe is not on the macOS main thread")?;
-    let metal_class = AnyClass::get(
-        CStr::from_bytes_with_nul(b"CAMetalLayer\0").expect("static CAMetalLayer class name"),
-    )
-    .context("CAMetalLayer class is unavailable")?;
+    let metal_class =
+        AnyClass::get(c"CAMetalLayer").context("CAMetalLayer class is unavailable")?;
     // SAFETY: `ns_view` comes from winit's live AppKit raw window handle and this
     // function is restricted to the main thread for the NSView lookup.
     let view = unsafe { ns_view.cast::<AnyObject>().as_ref() };
@@ -92,8 +84,8 @@ pub fn metal_layer_presentation(ns_view: NonNull<c_void>) -> Result<MetalLayerPr
         )
     };
     Ok(MetalLayerPresentation {
-        drawable_width: f64::from(drawable_size.width),
-        drawable_height: f64::from(drawable_size.height),
+        drawable_width: drawable_size.width,
+        drawable_height: drawable_size.height,
         maximum_drawable_count,
     })
 }

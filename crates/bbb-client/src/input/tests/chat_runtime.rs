@@ -181,9 +181,9 @@ fn chat_runtime_real_keys_preserve_utf16_selection_and_filtered_scroll_history()
         ),
         (4, 4, 1)
     );
-    session.event(KeyCode::ControlLeft, ElementState::Pressed);
+    session.event(TEXT_EDIT_SHORTCUT_KEY, ElementState::Pressed);
     session.key(KeyCode::KeyA);
-    session.event(KeyCode::ControlLeft, ElementState::Released);
+    session.event(TEXT_EDIT_SHORTCUT_KEY, ElementState::Released);
     let all = session.view();
     assert_eq!((all.cursor, all.selection, all.display_start), (4, 0, 0));
     session.type_text("A");
@@ -206,9 +206,9 @@ fn chat_runtime_consecutive_edits_keep_viewport_that_final_cursor_cannot_reconst
         ),
         (4, 4, 1)
     );
-    session.event(KeyCode::ControlLeft, ElementState::Pressed);
+    session.event(TEXT_EDIT_SHORTCUT_KEY, ElementState::Pressed);
     session.key(KeyCode::KeyA);
-    session.event(KeyCode::ControlLeft, ElementState::Released);
+    session.event(TEXT_EDIT_SHORTCUT_KEY, ElementState::Released);
     assert_eq!(session.view().cursor, 4);
     assert_eq!(session.view().display_start, 0);
     session.key(KeyCode::ArrowLeft);
@@ -410,9 +410,9 @@ fn chat_runtime_same_display_text_raw_edit_exits_draft_and_saves_new_units() {
     assert!(
         matches!(&session.input.screen.chat_entry().unwrap().owner, CommandEntryKind::Chat(screen) if screen.is_draft)
     );
-    session.event(KeyCode::ControlLeft, ElementState::Pressed);
+    session.event(TEXT_EDIT_SHORTCUT_KEY, ElementState::Pressed);
     session.key(KeyCode::KeyA);
-    session.event(KeyCode::ControlLeft, ElementState::Released);
+    session.event(TEXT_EDIT_SHORTCUT_KEY, ElementState::Released);
     session.type_text("�");
     assert_eq!(session.view().value, [0xfffd]);
     assert!(

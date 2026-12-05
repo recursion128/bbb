@@ -1216,7 +1216,7 @@ fn command_entry_control_word_keys_edit_text() {
         &mut counters,
         &mut world,
         &commands,
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Pressed,
     );
     handle_key_input(
@@ -1264,7 +1264,7 @@ fn command_entry_control_word_keys_edit_text() {
         &mut counters,
         &mut world,
         &commands,
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Released,
     );
 
