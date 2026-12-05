@@ -73,15 +73,31 @@ impl CacheTimestamp {
         }
     }
 
-    fn elapsed(self) -> Duration {
+    fn elapsed_since(self, now: Self) -> Duration {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.instant.elapsed()
+            now.instant.saturating_duration_since(self.instant)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let diff = (js_sys::Date::now() - self.millis).max(0.0);
+            let diff = (now.millis - self.millis).max(0.0);
             Duration::from_millis(diff as u64)
+        }
+    }
+
+    #[cfg(test)]
+    fn advance(self, delta: Duration) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self {
+                instant: self.instant + delta,
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self {
+                millis: self.millis + delta.as_secs_f64() * 1000.0,
+            }
         }
     }
 }
@@ -94,8 +110,7 @@ struct CachedProfileEntry<T> {
 }
 
 impl<T> CachedProfileEntry<T> {
-    fn new(value: Option<T>) -> Self {
-        let now = CacheTimestamp::now();
+    fn new_at(value: Option<T>, now: CacheTimestamp) -> Self {
         Self {
             value,
             cached_at: now,
@@ -103,17 +118,17 @@ impl<T> CachedProfileEntry<T> {
         }
     }
 
-    fn is_fresh(&self, positive_ttl: Duration, negative_ttl: Duration) -> bool {
+    fn is_fresh_at(&self, now: CacheTimestamp, positive_ttl: Duration, negative_ttl: Duration) -> bool {
         if self.value.is_some() {
-            self.last_accessed.elapsed() < positive_ttl
+            self.last_accessed.elapsed_since(now) < positive_ttl
         } else {
-            self.cached_at.elapsed() < negative_ttl
+            self.cached_at.elapsed_since(now) < negative_ttl
         }
     }
 
-    fn touch_if_positive(&mut self) {
+    fn touch_if_positive_at(&mut self, now: CacheTimestamp) {
         if self.value.is_some() {
-            self.last_accessed = CacheTimestamp::now();
+            self.last_accessed = now;
         }
     }
 }
@@ -171,20 +186,24 @@ impl ProfileResolutionCache {
     }
 
     fn cached_name(&mut self, name: &str) -> Option<Option<Uuid>> {
+        self.cached_name_at(name, CacheTimestamp::now())
+    }
+
+    fn cached_name_at(&mut self, name: &str, now: CacheTimestamp) -> Option<Option<Uuid>> {
         let key = JavaString::from(name);
         let entry = self.by_name.get_mut(&key)?;
-        if !entry.is_fresh(self.positive_ttl, self.negative_ttl) {
+        if !entry.is_fresh_at(now, self.positive_ttl, self.negative_ttl) {
             self.by_name.remove(&key);
             self.name_order.retain(|existing| existing != &key);
             return None;
         }
-        entry.touch_if_positive();
+        entry.touch_if_positive_at(now);
         Some(entry.value)
     }
 
-    fn insert_name_entry(&mut self, key: JavaString, value: Option<Uuid>) {
+    fn insert_name_entry_at(&mut self, key: JavaString, value: Option<Uuid>, now: CacheTimestamp) {
         if let Some(existing) = self.by_name.get_mut(&key) {
-            *existing = CachedProfileEntry::new(value);
+            *existing = CachedProfileEntry::new_at(value, now);
             return;
         }
         while self.by_name.len() >= self.max_entries {
@@ -194,47 +213,69 @@ impl ProfileResolutionCache {
             self.by_name.remove(&oldest);
         }
         self.name_order.push_back(key.clone());
-        self.by_name.insert(key, CachedProfileEntry::new(value));
+        self.by_name
+            .insert(key, CachedProfileEntry::new_at(value, now));
     }
 
     fn record_name(&mut self, queried_name: &str, fetched: Option<NameAndId>) -> Option<Uuid> {
+        self.record_name_at(queried_name, fetched, CacheTimestamp::now())
+    }
+
+    fn record_name_at(
+        &mut self,
+        queried_name: &str,
+        fetched: Option<NameAndId>,
+        now: CacheTimestamp,
+    ) -> Option<Uuid> {
         let uuid = fetched.as_ref().map(|entry| entry.uuid);
-        self.insert_name_entry(queried_name.into(), uuid);
+        self.insert_name_entry_at(queried_name.into(), uuid, now);
         if let Some(entry) = fetched {
-            self.insert_name_entry(entry.name, Some(entry.uuid));
+            self.insert_name_entry_at(entry.name, Some(entry.uuid), now);
         }
         uuid
     }
 
     fn cached_id(&mut self, id: Uuid) -> Option<Option<ResolvedGameProfile>> {
+        self.cached_id_at(id, CacheTimestamp::now())
+    }
+
+    fn cached_id_at(
+        &mut self,
+        id: Uuid,
+        now: CacheTimestamp,
+    ) -> Option<Option<ResolvedGameProfile>> {
         let entry = self.by_id.get_mut(&id)?;
-        if !entry.is_fresh(self.positive_ttl, self.negative_ttl) {
+        if !entry.is_fresh_at(now, self.positive_ttl, self.negative_ttl) {
             self.by_id.remove(&id);
             self.id_order.retain(|existing| *existing != id);
             return None;
         }
-        entry.touch_if_positive();
+        entry.touch_if_positive_at(now);
         Some(entry.value.clone())
     }
 
     #[cfg(test)]
-    fn has_id(&self, id: Uuid) -> bool {
+    fn has_id_at(&self, id: Uuid, now: CacheTimestamp) -> bool {
         self.by_id
             .get(&id)
-            .is_some_and(|entry| entry.is_fresh(self.positive_ttl, self.negative_ttl))
+            .is_some_and(|entry| entry.is_fresh_at(now, self.positive_ttl, self.negative_ttl))
     }
 
     #[cfg(test)]
-    fn get_id(&self, id: Uuid) -> Option<ResolvedGameProfile> {
+    fn get_id_at(&self, id: Uuid, now: CacheTimestamp) -> Option<ResolvedGameProfile> {
         self.by_id
             .get(&id)
-            .filter(|entry| entry.is_fresh(self.positive_ttl, self.negative_ttl))
+            .filter(|entry| entry.is_fresh_at(now, self.positive_ttl, self.negative_ttl))
             .and_then(|entry| entry.value.clone())
     }
 
     fn record_id(&mut self, id: Uuid, profile: Option<ResolvedGameProfile>) {
+        self.record_id_at(id, profile, CacheTimestamp::now());
+    }
+
+    fn record_id_at(&mut self, id: Uuid, profile: Option<ResolvedGameProfile>, now: CacheTimestamp) {
         if let Some(existing) = self.by_id.get_mut(&id) {
-            *existing = CachedProfileEntry::new(profile);
+            *existing = CachedProfileEntry::new_at(profile, now);
             return;
         }
         while self.by_id.len() >= self.max_entries {
@@ -244,19 +285,28 @@ impl ProfileResolutionCache {
             self.by_id.remove(&oldest);
         }
         self.id_order.push_back(id);
-        self.by_id.insert(id, CachedProfileEntry::new(profile));
+        self.by_id
+            .insert(id, CachedProfileEntry::new_at(profile, now));
     }
 
     fn try_lookup(&mut self, key: &ProfileResolutionKey) -> Option<Option<ResolvedGameProfile>> {
+        self.try_lookup_at(key, CacheTimestamp::now())
+    }
+
+    fn try_lookup_at(
+        &mut self,
+        key: &ProfileResolutionKey,
+        now: CacheTimestamp,
+    ) -> Option<Option<ResolvedGameProfile>> {
         match key {
-            ProfileResolutionKey::Uuid(id) => self.cached_id(*id),
+            ProfileResolutionKey::Uuid(id) => self.cached_id_at(*id, now),
             ProfileResolutionKey::Name(name) => {
                 if !is_resolvable_player_name(name) {
                     return Some(None);
                 }
-                match self.cached_name(name)? {
+                match self.cached_name_at(name, now)? {
                     None => Some(None),
-                    Some(id) => self.cached_id(id),
+                    Some(id) => self.cached_id_at(id, now),
                 }
             }
         }
@@ -2017,40 +2067,44 @@ mod tests {
     #[test]
     fn profile_cache_evicts_over_limit_and_expires_negative_entries() {
         let mut cache = ProfileResolutionCache::with_limits(2, Duration::from_millis(25));
+        let t0 = CacheTimestamp::now();
         let u1 = Uuid::from_u128(1);
         let u2 = Uuid::from_u128(2);
         let u3 = Uuid::from_u128(3);
-        cache.record_name(
+        cache.record_name_at(
             "alpha",
             Some(NameAndId {
                 uuid: u1,
                 name: "alpha".into(),
             }),
+            t0,
         );
-        cache.record_name(
+        cache.record_name_at(
             "beta",
             Some(NameAndId {
                 uuid: u2,
                 name: "beta".into(),
             }),
+            t0,
         );
-        cache.record_name(
+        cache.record_name_at(
             "gamma",
             Some(NameAndId {
                 uuid: u3,
                 name: "gamma".into(),
             }),
+            t0,
         );
         assert!(cache.by_name.len() <= 2);
-        assert!(cache.cached_name("alpha").is_none());
-        assert_eq!(cache.cached_name("gamma"), Some(Some(u3)));
+        assert!(cache.cached_name_at("alpha", t0).is_none());
+        assert_eq!(cache.cached_name_at("gamma", t0), Some(Some(u3)));
 
         // Negative entry hits immediately, then expires after TTL.
-        cache.record_id(u1, None);
-        assert!(cache.has_id(u1));
-        assert_eq!(cache.get_id(u1), None);
-        thread::sleep(Duration::from_millis(40));
-        assert!(!cache.has_id(u1));
+        cache.record_id_at(u1, None, t0);
+        assert!(cache.has_id_at(u1, t0));
+        assert_eq!(cache.get_id_at(u1, t0), None);
+        let t1 = t0.advance(Duration::from_millis(40));
+        assert!(!cache.has_id_at(u1, t1));
     }
 
     #[tokio::test]
@@ -2228,39 +2282,44 @@ mod tests {
             Duration::from_millis(200),
             Duration::from_secs(5),
         );
+        let t0 = CacheTimestamp::now();
         let uuid = Uuid::from_u128(0xdead_beef);
         let profile = ResolvedGameProfile {
             uuid,
             name: "Alex".into(),
             properties: Vec::new(),
         };
-        cache.record_name(
+        cache.record_name_at(
             "Alex",
             Some(NameAndId {
                 uuid,
                 name: "Alex".into(),
             }),
+            t0,
         );
-        cache.record_id(uuid, Some(profile.clone()));
+        cache.record_id_at(uuid, Some(profile.clone()), t0);
 
         // Access within TTL refreshes idle expiry (Vanilla expireAfterAccess).
-        thread::sleep(Duration::from_millis(110));
+        let t1 = t0.advance(Duration::from_millis(110));
         assert_eq!(
-            cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
+            cache.try_lookup_at(&ProfileResolutionKey::Name("Alex".to_string()), t1),
             Some(Some(profile.clone()))
         );
-        thread::sleep(Duration::from_millis(110));
+        let t2 = t1.advance(Duration::from_millis(110));
         assert_eq!(
-            cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)),
+            cache.try_lookup_at(&ProfileResolutionKey::Uuid(uuid), t2),
             Some(Some(profile))
         );
 
         // Staying idle past positive TTL expires both name and UUID entries and
         // prunes their eviction-order queues so stale keys cannot evict refreshed ones.
-        thread::sleep(Duration::from_millis(240));
-        assert_eq!(cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)), None);
+        let t3 = t2.advance(Duration::from_millis(240));
         assert_eq!(
-            cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
+            cache.try_lookup_at(&ProfileResolutionKey::Uuid(uuid), t3),
+            None
+        );
+        assert_eq!(
+            cache.try_lookup_at(&ProfileResolutionKey::Name("Alex".to_string()), t3),
             None
         );
         assert!(cache.name_order.is_empty());
