@@ -1,0 +1,210 @@
+name: macOS Client CI Trial
+
+on:
+  push:
+    branches: [ci/macos-client-trial]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-client-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_UNSTABLE_CHECKSUM_FRESHNESS: "true"
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+  RUST_MIN_STACK: "16777216"
+  UV_VERSION: "0.13.10"
+
+jobs:
+  macos-client-trial:
+    name: macOS Client Trial (aarch64-apple-darwin)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Configure target and Vanilla directories
+        run: |
+          echo "BBB_TARGET_ROOT=${RUNNER_TEMP}" >> "${GITHUB_ENV}"
+          echo "CARGO_TARGET_DIR=${RUNNER_TEMP}/bbb-target-main" >> "${GITHUB_ENV}"
+          echo "BBB_VANILLA_ROOT=${RUNNER_TEMP}/bbb-vanilla" >> "${GITHUB_ENV}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Inspect macOS runner GPU and display environment
+        run: |
+          sw_vers
+          uname -a
+          launchctl managername || true
+          system_profiler SPDisplaysDataType || true
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-10
+          components: rustfmt, clippy, rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Install Java 25 for Vanilla 26.1 preparation
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Restore Cargo artifacts
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            .local/xtask-target
+            ${{ runner.temp }}/bbb-target-main
+          key: macos-client-trial-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          restore-keys: |
+            macos-client-trial-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            macos-client-trial-${{ runner.os }}-
+            test-server-macos-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+            test-server-macos-${{ runner.os }}-
+
+      - name: Restore Vanilla 26.1 workspace cache
+        id: vanilla-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/bbb-vanilla
+          key: vanilla-26.1-${{ runner.os }}-${{ hashFiles('scripts/data/vanilla-26.1.lock.json') }}
+
+      - name: Bootstrap toolchains and Vanilla 26.1 workspace
+        run: cargo dev bootstrap --skip-cross-target
+
+      - name: Save Vanilla 26.1 workspace cache
+        if: steps.vanilla-cache.outputs.cache-primary-key != '' && steps.vanilla-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/bbb-vanilla
+          key: ${{ steps.vanilla-cache.outputs.cache-primary-key }}
+
+      - name: L0 Check macOS client crates
+        id: client-check
+        run: >
+          cargo dev check
+          -p bbb-client
+          -p bbb-client-render
+          -p bbb-client-audio
+          -p bbb-client-assets
+          -p bbb-client-world
+          -p bbb-client-net
+          -p bbb-client-probe
+          -p bbb-client-clock
+          -p bbb-render-types
+          --all-targets
+
+      - name: L0 Clippy macOS client crates
+        id: client-clippy
+        continue-on-error: true
+        run: >
+          cargo dev clippy
+          -p bbb-client
+          -p bbb-client-render
+          -p bbb-client-audio
+          -p bbb-client-assets
+          -p bbb-client-world
+          -p bbb-client-net
+          -p bbb-client-probe
+          -p bbb-client-clock
+          -p bbb-render-types
+          --all-targets
+          -- -D warnings
+
+      - name: L1 Run macOS client unit and Metal offscreen tests
+        id: client-tests
+        continue-on-error: true
+        run: >
+          cargo dev test
+          -p bbb-client
+          -p bbb-client-render
+          -p bbb-client-audio
+          -p bbb-client-assets
+          -p bbb-client-world
+          -p bbb-client-net
+          -p bbb-client-probe
+          -p bbb-client-clock
+          -p bbb-render-types
+          --no-fail-fast --lib --bins --tests
+
+      - name: L1 Verify macOS OpenAL dylib extraction from Vanilla 26.1
+        id: client-openal
+        continue-on-error: true
+        run: >
+          cargo dev test
+          -p bbb-client-assets
+          verified_workspace_materializes_manifest_owned_openal
+          -- --ignored --nocapture
+
+      - name: L2 Run macOS desktop client native Metal E2E
+        id: client-e2e
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          ALSOFT_DRIVERS: "null"
+          RUST_LOG: "info"
+        run: cargo dev e2e client --out "${{ runner.temp }}/e2e-client"
+
+      - name: Summarize macOS E2E client logs
+        if: always()
+        run: |
+          set +e
+          if [ -d "${RUNNER_TEMP}/e2e-client" ]; then
+            echo "=== e2e-client tree ==="
+            find "${RUNNER_TEMP}/e2e-client" -maxdepth 3 | sort
+            for log in $(find "${RUNNER_TEMP}/e2e-client" -name "client.log" | sort); do
+              echo "=== ${log} (tail -n 120) ==="
+              tail -n 120 "${log}"
+            done
+          else
+            echo "No e2e-client output directory created."
+          fi
+
+      - name: Upload macOS client E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-client-macos-trial
+          path: ${{ runner.temp }}/e2e-client
+          if-no-files-found: ignore
+
+      - name: Save Cargo artifacts
+        if: always() && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            .local/xtask-target
+            ${{ runner.temp }}/bbb-target-main
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Verify all trial stages passed
+        run: |
+          echo "check:  ${{ steps.client-check.outcome }}"
+          echo "clippy: ${{ steps.client-clippy.outcome }}"
+          echo "tests:  ${{ steps.client-tests.outcome }}"
+          echo "openal: ${{ steps.client-openal.outcome }}"
+          echo "e2e:    ${{ steps.client-e2e.outcome }}"
+          if [ "${{ steps.client-clippy.outcome }}" != "success" ] \
+            || [ "${{ steps.client-tests.outcome }}" != "success" ] \
+            || [ "${{ steps.client-openal.outcome }}" != "success" ] \
+            || [ "${{ steps.client-e2e.outcome }}" != "success" ]; then
+            exit 1
+          fi
