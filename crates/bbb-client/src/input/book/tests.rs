@@ -34,9 +34,15 @@ fn select_all(
     world: &mut WorldStore,
     measurer: &impl CommandSuggestionTextMeasurer,
 ) {
-    input.control_left_down = true;
+    #[cfg(target_os = "macos")]
+    let shortcut_key = KeyCode::SuperLeft;
+    #[cfg(not(target_os = "macos"))]
+    let shortcut_key = KeyCode::ControlLeft;
+    input.set_key_down(shortcut_key, true);
+    input.set_control_key(shortcut_key, true);
     book_key(input, world, KeyCode::KeyA, measurer);
-    input.control_left_down = false;
+    input.set_key_down(shortcut_key, false);
+    input.set_control_key(shortcut_key, false);
 }
 
 #[test]

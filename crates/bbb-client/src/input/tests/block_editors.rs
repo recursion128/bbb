@@ -343,7 +343,7 @@ fn test_block_editor_preserves_hidden_message_cycles_modes_and_done_sends_once()
         &mut counters,
         &mut world,
         &commands,
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Pressed,
     );
     handle_key_input(
@@ -537,7 +537,7 @@ fn test_instance_block_editor_initializes_queries_and_applies_only_present_respo
         &mut counters,
         &mut world,
         &commands,
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Pressed,
     );
     handle_key_input(
@@ -700,7 +700,7 @@ fn test_instance_block_editor_buttons_send_clamped_exact_actions_and_close_once(
         &mut counters,
         &mut world,
         &commands,
-        PhysicalKey::Code(KeyCode::ControlLeft),
+        PhysicalKey::Code(TEXT_EDIT_SHORTCUT_KEY),
         ElementState::Pressed,
     );
     handle_key_input(

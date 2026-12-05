@@ -29,7 +29,11 @@ async fn native_key_text_edits_chat_without_shortcut_or_release_duplicates() {
             }
         }
         assert_eq!(String::from_utf16_lossy(&driver.view(context).value), "nY");
-        driver.key(context, KeyCode::ControlLeft, ElementState::Pressed);
+        #[cfg(target_os = "macos")]
+        let shortcut_key = KeyCode::SuperLeft;
+        #[cfg(not(target_os = "macos"))]
+        let shortcut_key = KeyCode::ControlLeft;
+        driver.key(context, shortcut_key, ElementState::Pressed);
         driver.send(
             context,
             SimulationCommand::Key {
@@ -44,7 +48,7 @@ async fn native_key_text_edits_chat_without_shortcut_or_release_duplicates() {
             driver.send(context, text);
         }
         driver.key(context, KeyCode::KeyV, ElementState::Released);
-        driver.key(context, KeyCode::ControlLeft, ElementState::Released);
+        driver.key(context, shortcut_key, ElementState::Released);
         assert_eq!(
             String::from_utf16_lossy(&driver.view(context).value),
             "nY你好"

@@ -1201,8 +1201,14 @@ mod tests {
             section_y: 0,
         };
 
+        // Apple Metal hardware quantizes the fractional trilinear mip weight
+        // more coarsely than desktop DX12/Vulkan/software paths (up to ~1/64
+        // of a full 0..255 mip jump).
+        let max_channel_error: u8 = if cfg!(target_os = "macos") { 4 } else { 1 };
         let cutout_alpha = TERRAIN_CUTOUT_ALPHA_THRESHOLD.parse::<f32>().unwrap() * 255.0;
-        let cutout_alpha_quantization = cutout_alpha.floor() as u8..=cutout_alpha.ceil() as u8;
+        let cutout_alpha_quantization = (cutout_alpha.floor() as u8)
+            .saturating_sub(max_channel_error - 1)
+            ..=(cutout_alpha.ceil() as u8).saturating_add(max_channel_error - 1);
         let mut solid_frames = Vec::new();
         for (layer, alpha_cutout) in [
             (TerrainLayer::Solid, None),
@@ -1324,7 +1330,7 @@ mod tests {
                 eprintln!("RGSS {layer:?}, UV span {uv_span}, far z {far_z}: maximum byte error {maximum_error}");
                 if layer == TerrainLayer::Solid {
                     assert!(
-                        maximum_error <= 1,
+                        maximum_error <= max_channel_error,
                         "Solid, UV span {uv_span}, far z {far_z}"
                     );
                     solid_frames.push((actual, expected));
@@ -1357,7 +1363,7 @@ mod tests {
                                 actual
                                     .iter()
                                     .zip(expected)
-                                    .all(|(&a, b)| a.abs_diff(b) <= 1),
+                                    .all(|(&a, b)| a.abs_diff(b) <= max_channel_error),
                                 "Cutout color, UV span {uv_span}, far z {far_z}, pixel {pixel}"
                             );
                         }

@@ -2223,8 +2223,11 @@ mod tests {
 
     #[test]
     fn profile_cache_expires_positive_name_and_uuid_entries_after_idle_ttl() {
-        let mut cache =
-            ProfileResolutionCache::with_ttls(8, Duration::from_millis(45), Duration::from_secs(5));
+        let mut cache = ProfileResolutionCache::with_ttls(
+            8,
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+        );
         let uuid = Uuid::from_u128(0xdead_beef);
         let profile = ResolvedGameProfile {
             uuid,
@@ -2241,12 +2244,12 @@ mod tests {
         cache.record_id(uuid, Some(profile.clone()));
 
         // Access within TTL refreshes idle expiry (Vanilla expireAfterAccess).
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(110));
         assert_eq!(
             cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
             Some(Some(profile.clone()))
         );
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(110));
         assert_eq!(
             cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)),
             Some(Some(profile))
@@ -2254,7 +2257,7 @@ mod tests {
 
         // Staying idle past positive TTL expires both name and UUID entries and
         // prunes their eviction-order queues so stale keys cannot evict refreshed ones.
-        thread::sleep(Duration::from_millis(60));
+        thread::sleep(Duration::from_millis(240));
         assert_eq!(cache.try_lookup(&ProfileResolutionKey::Uuid(uuid)), None);
         assert_eq!(
             cache.try_lookup(&ProfileResolutionKey::Name("Alex".to_string())),
